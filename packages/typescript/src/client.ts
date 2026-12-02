@@ -2,6 +2,7 @@ import {
   installServerToAgent,
   listMcpAgents,
   uninstallServerFromAgent,
+  type McpAgentInfo,
 } from './mcp-agents'
 import {
   attachProviderMcp,
@@ -20,7 +21,6 @@ import {
   type AgentQuotaSnapshot,
   type AgentStreamEvent,
   type AgentTurnRequest,
-  type McpAgentInfo,
 } from './providers/types'
 
 export interface HostObservation {
@@ -79,11 +79,8 @@ export class AgentClient {
     return getProvider(providerId)
   }
 
-  async listProviders(
-    cfg: AgentProviderConfig,
-    mcpUrl: string | null = null
-  ): Promise<AgentProviderDescriptor[]> {
-    return await listProviderStatuses(cfg, this.serverName, mcpUrl)
+  async listProviders(cfg: AgentProviderConfig): Promise<AgentProviderDescriptor[]> {
+    return await listProviderStatuses(cfg, this.serverName)
   }
 
   async listModels(providerId: string, cfg: AgentProviderConfig): Promise<AgentModelOption[]> {

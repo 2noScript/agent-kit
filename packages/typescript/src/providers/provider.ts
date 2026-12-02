@@ -16,8 +16,7 @@ export interface AgentProvider {
   capabilities(): AgentProviderCapabilities
   inspectStatus(
     cfg: AgentProviderConfig,
-    mcpServerName: string,
-    mcpUrl: string | null
+    mcpServerName: string
   ): Promise<AgentProviderDescriptor>
   listModels(cfg: AgentProviderConfig): Promise<AgentModelOption[]>
   inspectQuota(

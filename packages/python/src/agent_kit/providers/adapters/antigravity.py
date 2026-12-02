@@ -62,7 +62,6 @@ class AntigravityProvider:
         self,
         cfg: AgentProviderConfig,
         mcp_server_name: str,
-        mcp_url: str | None = None,
     ) -> AgentProviderDescriptor:
         binary = resolve_binary("agy", _AGY_EXTRA_DIRS)
         if not binary:

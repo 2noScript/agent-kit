@@ -59,7 +59,6 @@ class CodexProvider:
         self,
         cfg: AgentProviderConfig,
         mcp_server_name: str,
-        mcp_url: str | None = None,
     ) -> AgentProviderDescriptor:
         binary = resolve_binary("codex", _CODEX_EXTRA_DIRS)
         if not binary:

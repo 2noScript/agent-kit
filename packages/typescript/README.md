@@ -15,7 +15,6 @@ bun run build
 import {
   AgentClient,
   AgentConsoleService,
-  getProviderMetadata,
   planHumanTyping,
   upsertTomlMcpSection,
 } from '@2noscript/agent-kit'
@@ -31,7 +30,7 @@ const providers = await client.listProviders({
   autoApproveTools: false,
 })
 
-const meta = getProviderMetadata('grok-cli')
+const grok = client.provider('grok-cli')
 const toml = upsertTomlMcpSection('grok-cli', '', 'my-app', 'http://127.0.0.1:4100/mcp/token')
 const keystrokes = planHumanTyping('hello', 75)
 AgentConsoleService.reportProgress('Ready', 1, 1)

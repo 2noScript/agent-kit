@@ -78,7 +78,6 @@ impl AgentProvider for HttpProvider {
         &'a self,
         cfg: &'a AgentProviderConfig,
         _mcp_server_name: &'a str,
-        _mcp_url: Option<&'a str>,
     ) -> BoxFuture<'a, AgentProviderDescriptor> {
         let id = self.id.to_string();
         let display_name = self.display_name.to_string();
@@ -223,6 +222,12 @@ pub async fn complete_json(
     user_prompt: &str,
 ) -> Result<(Value, AgentQuotaSnapshot), String> {
     let protocol = resolve_protocol(&cfg.provider)?;
+    if cfg.provider != "custom" && cfg.api_key.trim().is_empty() {
+        return Err(format!(
+            "API key is required for HTTP provider '{}'",
+            cfg.provider
+        ));
+    }
     let started = std::time::Instant::now();
     let req = protocol.completion_request(client, cfg, system_prompt, user_prompt);
     let (val, headers) = send_json_request(req, &cfg.provider).await?;

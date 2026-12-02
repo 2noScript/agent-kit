@@ -4,7 +4,6 @@ use futures_util::future::BoxFuture;
 use serde_json::Value;
 use tokio::sync::{mpsc, watch};
 
-use crate::console::AgentConsoleService;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 use crate::mcp_agents::{
     install_server_to_agent, list_mcp_agents, uninstall_server_from_agent, McpAgentInfo,
@@ -136,9 +135,8 @@ impl AgentClient {
     pub async fn list_providers(
         &self,
         cfg: &AgentProviderConfig,
-        mcp_url: Option<&str>,
     ) -> Vec<AgentProviderDescriptor> {
-        providers::list_provider_statuses(cfg, &self.mcp_server_name, mcp_url).await
+        providers::list_provider_statuses(cfg, &self.mcp_server_name).await
     }
 
     /// Lists available models for the requested provider.
@@ -312,11 +310,6 @@ impl AgentClient {
         }
 
         Ok(HostLoopOutcome::ReachedMaxSteps)
-    }
-
-    /// Returns the human-in-the-loop console coordinator service.
-    pub fn console(&self) -> AgentConsoleService {
-        AgentConsoleService
     }
 }
 

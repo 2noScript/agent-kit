@@ -1,5 +1,5 @@
-pub mod adapters;
-pub mod cli_common;
+pub(crate) mod adapters;
+pub(crate) mod cli_common;
 pub mod provider;
 pub mod types;
 
@@ -76,11 +76,10 @@ pub fn get_provider(id: &str) -> Result<&'static dyn AgentProvider, String> {
 pub async fn list_provider_statuses(
     cfg: &AgentProviderConfig,
     mcp_server_name: &str,
-    mcp_url: Option<&str>,
 ) -> Vec<AgentProviderDescriptor> {
     let mut out = Vec::with_capacity(registry().len());
     for provider in registry() {
-        out.push(provider.inspect_status(cfg, mcp_server_name, mcp_url).await);
+        out.push(provider.inspect_status(cfg, mcp_server_name).await);
     }
     out
 }

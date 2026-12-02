@@ -52,7 +52,6 @@ class OpenCodeProvider:
         self,
         cfg: AgentProviderConfig,
         mcp_server_name: str,
-        mcp_url: str | None = None,
     ) -> AgentProviderDescriptor:
         binary = resolve_binary("opencode", _OPENCODE_EXTRA_DIRS)
         return make_cli_descriptor(

@@ -1,7 +1,14 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
-import type { McpAgentInfo } from './providers/types'
+
+export interface McpAgentInfo {
+  id: string
+  displayName: string
+  category: string
+  connected: boolean
+  detected: boolean
+}
 
 type ConfigFormat = 'json' | 'toml' | 'yaml'
 

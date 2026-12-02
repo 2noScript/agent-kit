@@ -4,6 +4,7 @@ use agent_kit::console::AgentConsoleService;
 use agent_kit::human_input::{plan_human_hold, plan_human_typing, TypingAction};
 use agent_kit::providers::types::{
     detect_quota_exhaustion_snapshot, quota_status_for_percent, AgentProviderConfig,
+    AgentStreamEvent,
 };
 use agent_kit::{
     AgentClient, AgentHostLoopConfig, AgentToolHost, HostLoopEvent, HostLoopOutcome,
@@ -142,4 +143,75 @@ async fn host_loop_stops_on_immediate_pause() {
         rx.recv().await,
         Some(HostLoopEvent::Step { action, .. }) if action == "ask_human"
     ));
+}
+
+struct CompletionHost;
+
+impl AgentToolHost for CompletionHost {
+    fn observe<'a>(&'a self, _step_idx: usize) -> BoxFuture<'a, Result<HostObservation, String>> {
+        Box::pin(async move {
+            Ok(HostObservation {
+                url: None,
+                prompt_context: "ready".to_string(),
+                immediate_pause: None,
+            })
+        })
+    }
+
+    fn build_prompts(
+        &self,
+        goal: &str,
+        _history: &[String],
+        obs: &HostObservation,
+    ) -> (String, String) {
+        ("system".to_string(), format!("{goal}: {}", obs.prompt_context))
+    }
+
+    fn execute_plan<'a>(
+        &'a self,
+        _step_idx: usize,
+        _observation: &'a HostObservation,
+        _plan: Value,
+    ) -> BoxFuture<'a, Result<HostStepOutcome, String>> {
+        Box::pin(async move { unreachable!("should fail fast before execute_plan") })
+    }
+}
+
+#[tokio::test]
+async fn http_host_loop_fails_fast_without_api_key_and_events_serialize() {
+    let ev = AgentStreamEvent::Completed {
+        answer: "ok".to_string(),
+        session_id: Some("s-1".to_string()),
+    };
+    let json = serde_json::to_value(&ev).expect("serialize event");
+    assert_eq!(json["type"], "completed");
+    let decoded: AgentStreamEvent = serde_json::from_value(json).expect("deserialize event");
+    assert!(matches!(decoded, AgentStreamEvent::Completed { answer, .. } if answer == "ok"));
+
+    let client = AgentClient::new("test-suite");
+    let http = reqwest::Client::new();
+    let cfg = AgentProviderConfig {
+        provider: "openai".to_string(),
+        api_key: "   ".to_string(),
+        ..Default::default()
+    };
+    let (tx, _rx) = mpsc::unbounded_channel();
+    let (_cancel_tx, cancel_rx) = watch::channel(false);
+
+    let err = client
+        .run_host_loop(
+            &http,
+            &cfg,
+            &CompletionHost,
+            AgentHostLoopConfig {
+                goal: "Check".to_string(),
+                max_steps: 2,
+                initial_history: Vec::new(),
+            },
+            tx,
+            cancel_rx,
+        )
+        .await
+        .expect_err("empty api_key must fail fast");
+    assert!(err.contains("API key is required"));
 }

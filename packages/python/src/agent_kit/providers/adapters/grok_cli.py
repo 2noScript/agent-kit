@@ -43,6 +43,38 @@ def _grok_home_dir() -> Path:
     return Path(custom) if custom else Path.home() / ".grok"
 
 
+def parse_grok_default_model_from_toml(raw: str) -> str | None:
+    in_models = False
+    for line in raw.splitlines():
+        trimmed = line.strip()
+        if not trimmed or trimmed.startswith("#"):
+            continue
+        if trimmed.startswith("["):
+            in_models = trimmed == "[models]"
+            continue
+        if not in_models or not trimmed.startswith("default"):
+            continue
+        if "=" not in trimmed:
+            continue
+        lhs, rhs = trimmed.split("=", 1)
+        if lhs.strip() != "default":
+            continue
+        cleaned = rhs.strip().strip('"').strip("'")
+        if cleaned:
+            return cleaned
+    return None
+
+
+def _read_configured_grok_default_model() -> str | None:
+    cfg_path = _grok_home_dir() / "config.toml"
+    if not cfg_path.is_file():
+        return None
+    try:
+        return parse_grok_default_model_from_toml(cfg_path.read_text(encoding="utf-8"))
+    except OSError:
+        return None
+
+
 def parse_grok_models_output(raw: str) -> list[AgentModelOption]:
     models: list[AgentModelOption] = []
     cli_default: str | None = None
@@ -141,8 +173,8 @@ class GrokCliProvider:
         self,
         cfg: AgentProviderConfig,
         mcp_server_name: str,
-        mcp_url: str | None = None,
     ) -> AgentProviderDescriptor:
+        default_model = _read_configured_grok_default_model() or _DEFAULT_MODEL
         binary = resolve_binary("grok", _GROK_EXTRA_DIRS)
         if not binary:
             return make_cli_descriptor(
@@ -152,7 +184,7 @@ class GrokCliProvider:
                 auth_state=ProviderAuthState.NOT_INSTALLED,
                 binary_path=None,
                 status_detail="Grok CLI not found on this machine",
-                default_model=_DEFAULT_MODEL,
+                default_model=default_model,
                 install_command=_INSTALL_CMD,
                 login_command="grok login",
             )
@@ -172,7 +204,7 @@ class GrokCliProvider:
             auth_state=ProviderAuthState.READY if (has_auth or has_key) else ProviderAuthState.NOT_AUTHENTICATED,
             binary_path=binary,
             status_detail=detail,
-            default_model=_DEFAULT_MODEL,
+            default_model=default_model,
             install_command=_INSTALL_CMD,
             login_command="grok login",
         )

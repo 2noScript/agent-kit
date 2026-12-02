@@ -77,7 +77,6 @@ class HttpProvider:
         self,
         cfg: AgentProviderConfig,
         mcp_server_name: str,
-        mcp_url: str | None = None,
     ) -> AgentProviderDescriptor:
         configured = cfg.provider == self._id
         has_key = configured and bool(cfg.api_key.strip())
@@ -162,6 +161,8 @@ def complete_json(
     user_prompt: str,
 ) -> tuple[dict[str, Any], AgentQuotaSnapshot]:
     protocol = resolve_protocol(cfg.provider)
+    if cfg.provider != "custom" and not cfg.api_key.strip():
+        raise RuntimeError(f"API key is required for HTTP provider '{cfg.provider}'")
     started = time.monotonic()
     val, headers = _send_json_request(
         protocol.completion_request(cfg, system_prompt, user_prompt),

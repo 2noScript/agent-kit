@@ -16,7 +16,6 @@ from agent_kit import (
     config_path_for,
     detect_quota_exhaustion_snapshot,
     get_provider,
-    get_provider_metadata,
     plan_human_hold,
     plan_human_typing,
     upsert_toml_mcp_section,
@@ -25,6 +24,7 @@ from agent_kit.providers.adapters.claude import ClaudeParseState, handle_claude_
 from agent_kit.providers.adapters.grok_cli import (
     GrokParseState,
     handle_grok_event,
+    parse_grok_default_model_from_toml,
     parse_grok_models_output,
 )
 from agent_kit.providers.adapters.http.protocols import resolve_protocol
@@ -61,17 +61,19 @@ class AgentKitPythonTests(unittest.TestCase):
             "custom",
         ):
             self.assertEqual(get_provider(pid).id(), pid)
-        self.assertEqual(get_provider_metadata("grok-cli").default_model, "grok-4.6")
-        self.assertEqual(get_provider_metadata("grok").default_base_url, "https://api.x.ai/v1")
+        self.assertEqual(get_provider("grok-cli").display_name(), "Grok CLI")
         with self.assertRaises(KeyError):
             get_provider("unknown-agent")
 
-    def test_builds_http_protocol_requests_and_rejects_unknown(self) -> None:
+    def test_builds_http_protocol_requests_and_fails_fast_without_api_key(self) -> None:
         cfg = AgentProviderConfig(provider="grok", model="grok-3", api_key="xai-key")
         req = resolve_protocol("grok").completion_request(cfg, "sys", "usr")
         self.assertEqual(req.url, "https://api.x.ai/v1/chat/completions")
         with self.assertRaises(ValueError):
             resolve_protocol("unknown-http")
+        client = AgentClient("test-app")
+        with self.assertRaisesRegex(RuntimeError, "API key is required"):
+            client.complete_json(AgentProviderConfig(provider="grok", model="grok-3", api_key="  "), "sys", "usr")
 
     def test_parses_claude_and_grok_streaming_events(self) -> None:
         events: list[str] = []
@@ -87,6 +89,7 @@ class AgentKitPythonTests(unittest.TestCase):
         self.assertEqual("".join(grok_state.chunks), "Hello")
         self.assertEqual(events, ["step", "answer_delta", "session_started"])
 
+        self.assertEqual(parse_grok_default_model_from_toml('[models]\ndefault = "grok-4.6-beta"\n'), "grok-4.6-beta")
         models = parse_grok_models_output("Default model: grok-4.6\nAvailable models:\n  * grok-4.6 (default)\n  - grok-4.5\n")
         self.assertEqual([(m.id, m.is_default) for m in models], [("grok-4.6", True), ("grok-4.5", False)])
 

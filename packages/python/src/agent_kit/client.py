@@ -117,12 +117,8 @@ class AgentClient:
     def provider(self, provider_id: str) -> AgentProvider:
         return get_provider(provider_id)
 
-    def list_providers(
-        self,
-        cfg: AgentProviderConfig,
-        mcp_url: str | None = None,
-    ) -> list[AgentProviderDescriptor]:
-        return list_provider_statuses(cfg, self._mcp_server_name, mcp_url)
+    def list_providers(self, cfg: AgentProviderConfig) -> list[AgentProviderDescriptor]:
+        return list_provider_statuses(cfg, self._mcp_server_name)
 
     def list_models(self, provider_id: str, cfg: AgentProviderConfig) -> list[AgentModelOption]:
         return list_provider_models(provider_id, cfg)

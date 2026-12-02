@@ -145,6 +145,9 @@ export async function completeJson(
   userPrompt: string
 ): Promise<{ json: Record<string, unknown>; quota: AgentQuotaSnapshot }> {
   const protocol = resolveProtocol(cfg.provider)
+  if (cfg.provider !== 'custom' && !cfg.apiKey.trim()) {
+    throw new Error(`API key is required for HTTP provider '${cfg.provider}'`)
+  }
   const startedMs = Date.now()
   const { body, headers } = await sendJsonRequest(
     protocol.completionRequest(cfg, systemPrompt, userPrompt),

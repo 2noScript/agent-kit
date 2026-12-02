@@ -8,46 +8,13 @@ import { OpenCodeProvider } from './adapters/opencode'
 import type { AgentProvider } from './provider'
 import type {
   AgentModelOption,
-  AgentProviderCapabilities,
   AgentProviderConfig,
   AgentProviderDescriptor,
   AgentQuotaSnapshot,
-  ProviderKind,
 } from './types'
 
 export * from './types'
 export * from './provider'
-
-export interface ProviderMetadata {
-  id: string
-  displayName: string
-  kind: ProviderKind
-  defaultModel: string
-  defaultBaseUrl: string | null
-  capabilities: AgentProviderCapabilities
-}
-
-const DEFAULT_BASE_URLS: Record<string, string | null> = {
-  openai: 'https://api.openai.com/v1',
-  anthropic: 'https://api.anthropic.com',
-  gemini: 'https://generativelanguage.googleapis.com/v1beta',
-  grok: 'https://api.x.ai/v1',
-  custom: null,
-}
-
-const DEFAULT_MODELS: Record<string, string> = {
-  'claude-code': 'sonnet',
-  codex: 'gpt-5.4',
-  antigravity: '',
-  opencode: '',
-  'gemini-cli': 'gemini-2.5-pro',
-  'grok-cli': 'grok-4.6',
-  openai: 'gpt-4o-mini',
-  anthropic: 'claude-3-5-sonnet-latest',
-  gemini: 'gemini-2.0-flash',
-  grok: 'grok-3',
-  custom: 'gpt-4o-mini',
-}
 
 const REGISTRY: readonly AgentProvider[] = [
   new ClaudeCodeProvider(),
@@ -63,15 +30,6 @@ const REGISTRY: readonly AgentProvider[] = [
   new HttpProvider('custom', 'Custom OpenAI-Compatible', 'gpt-4o-mini', false),
 ]
 
-export const PROVIDER_CATALOG: readonly ProviderMetadata[] = REGISTRY.map((p) => ({
-  id: p.id(),
-  displayName: p.displayName(),
-  kind: p.kind(),
-  defaultModel: DEFAULT_MODELS[p.id()] ?? '',
-  defaultBaseUrl: DEFAULT_BASE_URLS[p.id()] ?? null,
-  capabilities: p.capabilities(),
-}))
-
 /** Resolve a registered provider strictly by canonical ID (zero fallback across providers). */
 export function getProvider(id: string): AgentProvider {
   const target = id.trim()
@@ -82,21 +40,11 @@ export function getProvider(id: string): AgentProvider {
   return found
 }
 
-export function getProviderMetadata(id: string): ProviderMetadata {
-  const target = id.trim()
-  const match = PROVIDER_CATALOG.find((p) => p.id === target)
-  if (!match) {
-    throw new Error(`Unknown agent provider: ${id}`)
-  }
-  return match
-}
-
 export async function listProviderStatuses(
   cfg: AgentProviderConfig,
-  mcpServerName: string,
-  mcpUrl: string | null = null
+  mcpServerName: string
 ): Promise<AgentProviderDescriptor[]> {
-  return await Promise.all(REGISTRY.map((p) => p.inspectStatus(cfg, mcpServerName, mcpUrl)))
+  return await Promise.all(REGISTRY.map((p) => p.inspectStatus(cfg, mcpServerName)))
 }
 
 export function attachProviderMcp(id: string, mcpServerName: string, mcpUrl: string): void {

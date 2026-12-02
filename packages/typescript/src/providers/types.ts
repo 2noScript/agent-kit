@@ -102,14 +102,6 @@ export type AgentStreamEvent =
   | { type: 'completed'; answer: string; sessionId: string | null }
   | { type: 'failed'; error: string }
 
-export interface McpAgentInfo {
-  id: string
-  displayName: string
-  category: string
-  connected: boolean
-  detected: boolean
-}
-
 export function quotaStatusForPercent(
   remainingPercent: number | null,
   explicit?: string | null

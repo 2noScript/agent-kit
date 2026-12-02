@@ -29,6 +29,35 @@ function grokHomeDir(): string {
   return process.env.GROK_HOME?.trim() || join(homedir(), '.grok')
 }
 
+export function parseGrokDefaultModelFromToml(raw: string): string | null {
+  let inModels = false
+  for (const line of raw.split(/\r?\n/)) {
+    const trimmed = line.trim()
+    if (!trimmed || trimmed.startsWith('#')) continue
+    if (trimmed.startsWith('[')) {
+      inModels = trimmed === '[models]'
+      continue
+    }
+    if (!inModels || !trimmed.startsWith('default')) continue
+    const eqIdx = trimmed.indexOf('=')
+    if (eqIdx < 0) continue
+    if (trimmed.slice(0, eqIdx).trim() !== 'default') continue
+    const rhs = trimmed.slice(eqIdx + 1).trim().replace(/^['"]|['"]$/g, '')
+    if (rhs) return rhs
+  }
+  return null
+}
+
+function readConfiguredGrokDefaultModel(): string | null {
+  const path = join(grokHomeDir(), 'config.toml')
+  if (!existsSync(path)) return null
+  try {
+    return parseGrokDefaultModelFromToml(readFileSync(path, 'utf8'))
+  } catch {
+    return null
+  }
+}
+
 export function parseGrokModelsOutput(raw: string): AgentModelOption[] {
   const models: AgentModelOption[] = []
   let cliDefault: string | null = null
@@ -68,6 +97,7 @@ export class GrokCliProvider implements AgentProvider {
   capabilities = () => CLI_CAPABILITIES
 
   async inspectStatus(_cfg: AgentProviderConfig, mcpServerName: string): Promise<AgentProviderDescriptor> {
+    const defaultModel = readConfiguredGrokDefaultModel() ?? DEFAULT_MODEL
     const binary = resolveBinary('grok', GROK_EXTRA_DIRS)
     if (!binary) {
       return makeCliDescriptor({
@@ -77,7 +107,7 @@ export class GrokCliProvider implements AgentProvider {
         authState: 'not_installed',
         binaryPath: null,
         statusDetail: 'Grok CLI not found on this machine',
-        defaultModel: DEFAULT_MODEL,
+        defaultModel,
         installCommand: INSTALL_CMD,
         loginCommand: 'grok login',
       })
@@ -95,7 +125,7 @@ export class GrokCliProvider implements AgentProvider {
         : hasKey
           ? 'Using XAI_API_KEY environment variable'
           : 'Installed, sign in via `grok login` or set XAI_API_KEY',
-      defaultModel: DEFAULT_MODEL,
+      defaultModel,
       installCommand: INSTALL_CMD,
       loginCommand: 'grok login',
     })

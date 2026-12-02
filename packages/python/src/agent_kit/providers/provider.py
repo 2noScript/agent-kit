@@ -25,7 +25,6 @@ class AgentProvider(Protocol):
         self,
         cfg: AgentProviderConfig,
         mcp_server_name: str,
-        mcp_url: str | None = None,
     ) -> AgentProviderDescriptor: ...
 
     def list_models(self, cfg: AgentProviderConfig) -> list[AgentModelOption]: ...

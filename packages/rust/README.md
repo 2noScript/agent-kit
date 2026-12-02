@@ -29,7 +29,7 @@ async fn run_example() -> Result<(), String> {
     let client = AgentClient::new("my-app");
     let cfg = AgentProviderConfig::default();
 
-    let providers = client.list_providers(&cfg, None).await;
+    let providers = client.list_providers(&cfg).await;
     for p in providers {
         println!("{}: {:?} ({})", p.id, p.auth_state, p.status_detail);
     }

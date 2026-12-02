@@ -52,7 +52,6 @@ class GeminiCliProvider:
         self,
         cfg: AgentProviderConfig,
         mcp_server_name: str,
-        mcp_url: str | None = None,
     ) -> AgentProviderDescriptor:
         binary = resolve_binary("gemini")
         if not binary:

@@ -407,7 +407,6 @@ impl AgentProvider for CodexProvider {
         &'a self,
         _cfg: &'a AgentProviderConfig,
         mcp_server_name: &'a str,
-        _mcp_url: Option<&'a str>,
     ) -> BoxFuture<'a, AgentProviderDescriptor> {
         let id = self.id().to_string();
         let display_name = self.display_name().to_string();

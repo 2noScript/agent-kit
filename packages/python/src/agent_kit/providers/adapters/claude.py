@@ -148,7 +148,6 @@ class ClaudeCodeProvider:
         self,
         cfg: AgentProviderConfig,
         mcp_server_name: str,
-        mcp_url: str | None = None,
     ) -> AgentProviderDescriptor:
         binary = resolve_binary("claude", _CLAUDE_EXTRA_DIRS)
         if not binary:

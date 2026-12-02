@@ -6,16 +6,20 @@ import {
   configPathFor,
   detectQuotaExhaustionSnapshot,
   getProvider,
-  getProviderMetadata,
   planHumanHold,
   planHumanTyping,
   upsertTomlMcpSection,
   type AgentProviderConfig,
   type AgentToolHost,
   type HostLoopEvent,
+  type McpAgentInfo,
 } from '../src/index'
 import { handleClaudeEvent } from '../src/providers/adapters/claude'
-import { handleGrokEvent, parseGrokModelsOutput } from '../src/providers/adapters/grok-cli'
+import {
+  handleGrokEvent,
+  parseGrokDefaultModelFromToml,
+  parseGrokModelsOutput,
+} from '../src/providers/adapters/grok-cli'
 import { resolveProtocol } from '../src/providers/adapters/http/protocols'
 
 describe('agent-kit TypeScript SDK', () => {
@@ -35,12 +39,19 @@ describe('agent-kit TypeScript SDK', () => {
     ]) {
       expect(getProvider(id).id()).toBe(id)
     }
-    expect(getProviderMetadata('grok-cli').defaultModel).toBe('grok-4.6')
-    expect(getProviderMetadata('grok').defaultBaseUrl).toBe('https://api.x.ai/v1')
+    expect(getProvider('grok-cli').displayName()).toBe('Grok CLI')
     expect(() => getProvider('unknown-agent')).toThrow('Unknown agent provider')
+    const sampleMcpInfo: McpAgentInfo = {
+      id: 'grok-cli',
+      displayName: 'Grok CLI',
+      category: 'cli',
+      connected: false,
+      detected: false,
+    }
+    expect(sampleMcpInfo.id).toBe('grok-cli')
   })
 
-  test('builds HTTP protocol requests and rejects unsupported HTTP providers', () => {
+  test('builds HTTP protocol requests and fails fast without API key', async () => {
     const cfg: AgentProviderConfig = {
       provider: 'grok',
       baseUrl: '',
@@ -53,6 +64,11 @@ describe('agent-kit TypeScript SDK', () => {
     const grokProto = resolveProtocol('grok')
     expect(grokProto.completionRequest(cfg, 'sys', 'usr').url).toBe('https://api.x.ai/v1/chat/completions')
     expect(() => resolveProtocol('unknown-http')).toThrow('Unsupported HTTP LLM provider')
+
+    const client = new AgentClient('test-app')
+    await expect(
+      client.completeJson({ ...cfg, apiKey: '  ' }, 'sys', 'usr')
+    ).rejects.toThrow("API key is required for HTTP provider 'grok'")
   })
 
   test('parses Claude and Grok CLI streaming events cleanly', () => {
@@ -65,6 +81,7 @@ describe('agent-kit TypeScript SDK', () => {
     expect(grokState.chunks.join('')).toBe('Hello')
     expect(events).toEqual(['step', 'answer_delta', 'session_started'])
 
+    expect(parseGrokDefaultModelFromToml('[models]\ndefault = "grok-4.6-beta"\n')).toBe('grok-4.6-beta')
     const models = parseGrokModelsOutput('Default model: grok-4.6\nAvailable models:\n  * grok-4.6 (default)\n  - grok-4.5\n')
     expect(models.map((m) => [m.id, m.isDefault])).toEqual([
       ['grok-4.6', true],

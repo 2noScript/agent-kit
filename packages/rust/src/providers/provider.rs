@@ -25,7 +25,6 @@ pub trait AgentProvider: Send + Sync {
         &'a self,
         cfg: &'a AgentProviderConfig,
         mcp_server_name: &'a str,
-        mcp_url: Option<&'a str>,
     ) -> BoxFuture<'a, AgentProviderDescriptor>;
 
     /// Discover selectable models for this platform (CLI query, HTTP `/models`, or documented aliases).
