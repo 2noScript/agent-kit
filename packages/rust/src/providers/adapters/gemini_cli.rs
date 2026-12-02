@@ -1,7 +1,6 @@
 use std::env;
 use std::path::PathBuf;
 
-use chrono::Utc;
 use futures_util::future::BoxFuture;
 use serde_json::Value;
 use tokio::process::Command;
@@ -14,7 +13,7 @@ use crate::providers::provider::AgentProvider;
 use crate::providers::types::{
     compute_tokens_per_sec, detect_quota_exhaustion_snapshot, AgentModelOption,
     AgentProviderCapabilities, AgentProviderConfig, AgentProviderDescriptor, AgentQuotaSnapshot,
-    AgentStreamEvent, AgentTurnRequest, ProviderAuthState, ProviderKind,
+    AgentQuotaUsage, AgentStreamEvent, AgentTurnRequest, ProviderAuthState, ProviderKind,
 };
 
 #[derive(Default)]
@@ -159,11 +158,21 @@ impl AgentProvider for GeminiCliProvider {
 
     fn inspect_quota<'a>(
         &'a self,
-        _cfg: &'a AgentProviderConfig,
+        cfg: &'a AgentProviderConfig,
         cached: Option<&'a AgentQuotaSnapshot>,
-    ) -> BoxFuture<'a, Option<AgentQuotaSnapshot>> {
-        let cached_owned = cached.cloned();
-        Box::pin(async move { cached_owned })
+    ) -> BoxFuture<'a, AgentQuotaSnapshot> {
+        let cached_owned = cached.filter(|s| s.has_telemetry()).cloned();
+        let model = (!cfg.model.trim().is_empty()).then(|| cfg.model.trim().to_string());
+        Box::pin(async move {
+            cached_owned.unwrap_or_else(|| {
+                AgentQuotaSnapshot::unavailable(
+                    "gemini-cli",
+                    model.as_deref(),
+                    "unsupported",
+                    "Gemini CLI does not expose live quota telemetry; token usage is captured after running a turn.",
+                )
+            })
+        })
     }
 
     fn execute_turn<'a>(
@@ -341,29 +350,23 @@ fn handle_gemini_json(
                     _ => None,
                 });
             if let Some(used) = used_tokens {
+                let usage = AgentQuotaUsage {
+                    used_tokens: Some(used),
+                    input_tokens,
+                    output_tokens,
+                    tokens_per_sec: state
+                        .started_at
+                        .and_then(|s| compute_tokens_per_sec(output_tokens, s)),
+                    total_cost_usd: None,
+                };
                 let _ = events.send(AgentStreamEvent::QuotaUpdated {
-                    quota: AgentQuotaSnapshot {
-                        provider_id: "gemini-cli".to_string(),
-                        model_id: state.model_id.clone(),
-                        source: "cli_stream".to_string(),
-                        status: "ok".to_string(),
-                        remaining_percent: None,
-                        windows: Vec::new(),
-                        tokens_per_sec: state
-                            .started_at
-                            .and_then(|s| compute_tokens_per_sec(output_tokens, s)),
-                        summary: format!("Last turn: {used} tok"),
-                        used_tokens: Some(used),
-                        input_tokens,
-                        output_tokens,
-                        total_cost_usd: None,
-                        requests_remaining: None,
-                        requests_limit: None,
-                        tokens_remaining: None,
-                        tokens_limit: None,
-                        reset_at: None,
-                        updated_at: Utc::now().timestamp(),
-                    },
+                    quota: AgentQuotaSnapshot::from_usage(
+                        "gemini-cli",
+                        state.model_id.clone(),
+                        "cli_stream",
+                        usage,
+                        format!("Last turn: {used} tok"),
+                    ),
                 });
             }
             if val.get("status").and_then(|v| v.as_str()) == Some("error") {

@@ -2,7 +2,8 @@ use chrono::Utc;
 use serde_json::Value;
 
 use crate::providers::types::{
-    compute_tokens_per_sec, quota_status_for_percent, AgentQuotaSnapshot, AgentQuotaWindow,
+    compute_tokens_per_sec, quota_status_for_percent, AgentQuotaSnapshot, AgentQuotaUsage,
+    AgentQuotaWindow,
 };
 
 fn header_u64(headers: &reqwest::header::HeaderMap, name: &str) -> Option<u64> {
@@ -162,6 +163,16 @@ pub(super) fn build_http_quota_snapshot(
     let status = quota_status_for_percent(remaining_percent, None);
     let tokens_per_sec = compute_tokens_per_sec(output_tokens, started);
 
+    let usage = AgentQuotaUsage {
+        used_tokens,
+        input_tokens,
+        output_tokens,
+        tokens_per_sec,
+        total_cost_usd: None,
+    }
+    .into_non_empty();
+    let available = remaining_percent.is_some() || !windows.is_empty() || usage.is_some();
+
     let mut parts = Vec::new();
     for w in &windows {
         if let Some(pct) = w.remaining_percent {
@@ -175,7 +186,7 @@ pub(super) fn build_http_quota_snapshot(
         parts.push(format!("{tps:.1} tok/s"));
     }
     let summary = if parts.is_empty() {
-        "Connected via API (provider did not emit rate-limit headers)".to_string()
+        "Connected via API (provider did not emit rate-limit headers or usage)".to_string()
     } else {
         parts.join(" · ")
     };
@@ -183,21 +194,14 @@ pub(super) fn build_http_quota_snapshot(
     AgentQuotaSnapshot {
         provider_id: provider_id.to_string(),
         model_id: Some(model_id.to_string()),
+        available,
         source: "provider_api".to_string(),
         status,
         remaining_percent,
         windows,
-        tokens_per_sec,
-        summary,
-        used_tokens,
-        input_tokens,
-        output_tokens,
-        total_cost_usd: None,
-        requests_remaining: req_rem,
-        requests_limit: req_lim,
-        tokens_remaining: tok_rem,
-        tokens_limit: tok_lim,
         reset_at,
+        usage,
+        summary,
         updated_at: Utc::now().timestamp(),
     }
 }

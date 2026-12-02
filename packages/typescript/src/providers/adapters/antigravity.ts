@@ -13,13 +13,15 @@ import {
   runStreamingCli,
 } from '../cli-common'
 import type { AgentProvider } from '../provider'
-import type {
-  AgentModelOption,
-  AgentProviderConfig,
-  AgentProviderDescriptor,
-  AgentQuotaSnapshot,
-  AgentStreamEvent,
-  AgentTurnRequest,
+import {
+  hasQuotaTelemetry,
+  unavailableQuotaSnapshot,
+  type AgentModelOption,
+  type AgentProviderConfig,
+  type AgentProviderDescriptor,
+  type AgentQuotaSnapshot,
+  type AgentStreamEvent,
+  type AgentTurnRequest,
 } from '../types'
 
 function hasAntigravityProfile(): boolean {
@@ -90,8 +92,14 @@ export class AntigravityProvider implements AgentProvider {
     return models
   }
 
-  async inspectQuota(_cfg: AgentProviderConfig, cached: AgentQuotaSnapshot | null): Promise<AgentQuotaSnapshot | null> {
-    return cached
+  async inspectQuota(cfg: AgentProviderConfig, cached: AgentQuotaSnapshot | null): Promise<AgentQuotaSnapshot> {
+    if (hasQuotaTelemetry(cached) && cached) return cached
+    return unavailableQuotaSnapshot(
+      'antigravity',
+      cfg.model,
+      'provider_api',
+      'Antigravity quota telemetry is currently unavailable.'
+    )
   }
 
   async executeTurn(

@@ -64,5 +64,5 @@ def inspect_provider_quota(
     provider_id: str,
     cfg: AgentProviderConfig,
     cached: AgentQuotaSnapshot | None = None,
-) -> AgentQuotaSnapshot | None:
+) -> AgentQuotaSnapshot:
     return get_provider(provider_id).inspect_quota(cfg, cached)

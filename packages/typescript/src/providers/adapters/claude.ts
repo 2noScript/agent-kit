@@ -11,6 +11,9 @@ import {
 import type { AgentProvider } from '../provider'
 import {
   computeTokensPerSec,
+  hasQuotaTelemetry,
+  unavailableQuotaSnapshot,
+  usageQuotaSnapshot,
   type AgentModelOption,
   type AgentProviderConfig,
   type AgentProviderDescriptor,
@@ -79,8 +82,14 @@ export class ClaudeCodeProvider implements AgentProvider {
     ]
   }
 
-  async inspectQuota(_cfg: AgentProviderConfig, cached: AgentQuotaSnapshot | null): Promise<AgentQuotaSnapshot | null> {
-    return cached
+  async inspectQuota(cfg: AgentProviderConfig, cached: AgentQuotaSnapshot | null): Promise<AgentQuotaSnapshot> {
+    if (hasQuotaTelemetry(cached) && cached) return cached
+    return unavailableQuotaSnapshot(
+      'claude-code',
+      cfg.model,
+      'unsupported',
+      'Claude Code CLI does not expose live quota; token/cost telemetry is captured after running a turn.'
+    )
   }
 
   async executeTurn(
@@ -211,31 +220,24 @@ export function handleClaudeEvent(
     if (usedTokens !== null || totalCostUsd !== null) {
       onEvent({
         type: 'quota_updated',
-        quota: {
-          providerId: 'claude-code',
-          modelId: state.modelId,
-          source: 'cli_stream',
-          status: 'ok',
-          remainingPercent: null,
-          windows: [],
-          tokensPerSec: computeTokensPerSec(outputTokens, state.startedMs),
-          summary: [
+        quota: usageQuotaSnapshot(
+          'claude-code',
+          state.modelId,
+          'cli_stream',
+          {
+            usedTokens,
+            inputTokens,
+            outputTokens,
+            tokensPerSec: computeTokensPerSec(outputTokens, state.startedMs),
+            totalCostUsd,
+          },
+          [
             usedTokens !== null ? `Last turn: ${usedTokens} tok` : '',
             totalCostUsd !== null ? `$${totalCostUsd.toFixed(4)}` : '',
           ]
             .filter(Boolean)
-            .join(' · '),
-          usedTokens,
-          inputTokens,
-          outputTokens,
-          totalCostUsd,
-          requestsRemaining: null,
-          requestsLimit: null,
-          tokensRemaining: null,
-          tokensLimit: null,
-          resetAt: null,
-          updatedAt: Math.floor(Date.now() / 1_000),
-        },
+            .join(' · ')
+        ),
       })
     }
     const resStr = typeof val.result === 'string' ? val.result.trim() : ''

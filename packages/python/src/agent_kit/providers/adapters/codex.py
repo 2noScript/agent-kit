@@ -129,8 +129,15 @@ class CodexProvider:
             raise RuntimeError("Codex model catalog returned no entries")
         return out
 
-    def inspect_quota(self, cfg: AgentProviderConfig, cached: AgentQuotaSnapshot | None = None) -> AgentQuotaSnapshot | None:
-        return cached
+    def inspect_quota(self, cfg: AgentProviderConfig, cached: AgentQuotaSnapshot | None = None) -> AgentQuotaSnapshot:
+        if cached is not None and cached.has_telemetry():
+            return cached
+        return AgentQuotaSnapshot.unavailable(
+            "codex",
+            cfg.model,
+            "provider_api",
+            "Codex quota telemetry is currently unavailable.",
+        )
 
     def execute_turn(
         self,

@@ -45,9 +45,13 @@ fn console_human_input_and_quota_helpers_behave_deterministically() {
     assert_eq!(quota_status_for_percent(Some(0.0), None), "exhausted");
     assert_eq!(quota_status_for_percent(Some(15.0), None), "warning");
     assert_eq!(quota_status_for_percent(Some(80.0), None), "ok");
+    assert_eq!(quota_status_for_percent(None, None), "unavailable");
 
-    let snap = detect_quota_exhaustion_snapshot("grok", Some("grok-3"), "provider_api", "429 limit");
-    assert_eq!(snap.expect("exhausted").status, "exhausted");
+    let snap = detect_quota_exhaustion_snapshot("grok", Some("grok-3"), "provider_api", "429 limit")
+        .expect("exhausted");
+    assert_eq!(snap.status, "exhausted");
+    assert!(snap.available);
+    assert_eq!(snap.remaining_percent, Some(0.0));
 
     let typing = plan_human_typing("hello", Some(80.0));
     let rendered: String = typing
@@ -80,6 +84,23 @@ async fn inspect_provider_complete_json_fail_fast_and_events_serialize() {
         .expect("inspect_provider");
     assert_eq!(desc.id, "custom");
     assert!(client.inspect_provider("nonexistent", &custom_cfg).await.is_err());
+
+    let claude_quota = client
+        .inspect_quota("claude-code", &custom_cfg, None)
+        .await
+        .expect("inspect_quota claude-code");
+    assert!(!claude_quota.available);
+    assert_eq!(claude_quota.source, "unsupported");
+    assert_eq!(claude_quota.status, "unavailable");
+    assert!(claude_quota.windows.is_empty());
+    assert_eq!(claude_quota.usage, None);
+
+    let custom_quota = client
+        .inspect_quota("custom", &custom_cfg, None)
+        .await
+        .expect("inspect_quota custom");
+    assert!(!custom_quota.available);
+    assert_eq!(custom_quota.status, "unavailable");
 
     let ev = AgentStreamEvent::SessionStarted {
         session_id: "s-1".to_string(),

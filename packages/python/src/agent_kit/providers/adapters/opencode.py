@@ -78,8 +78,15 @@ class OpenCodeProvider:
             raise RuntimeError("`opencode models` returned no model entries")
         return models
 
-    def inspect_quota(self, cfg: AgentProviderConfig, cached: AgentQuotaSnapshot | None = None) -> AgentQuotaSnapshot | None:
-        return cached
+    def inspect_quota(self, cfg: AgentProviderConfig, cached: AgentQuotaSnapshot | None = None) -> AgentQuotaSnapshot:
+        if cached is not None and cached.has_telemetry():
+            return cached
+        return AgentQuotaSnapshot.unavailable(
+            "opencode",
+            cfg.model,
+            "unsupported",
+            "OpenCode CLI does not expose live quota; token/cost telemetry is captured after running a turn.",
+        )
 
     def execute_turn(
         self,

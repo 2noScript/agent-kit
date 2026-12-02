@@ -230,8 +230,15 @@ class GrokCliProvider:
                     m.effort_levels = [str(e["value"]) for e in info["reasoning_efforts"] if isinstance(e, dict) and e.get("value")]
         return models
 
-    def inspect_quota(self, cfg: AgentProviderConfig, cached: AgentQuotaSnapshot | None = None) -> AgentQuotaSnapshot | None:
-        return cached
+    def inspect_quota(self, cfg: AgentProviderConfig, cached: AgentQuotaSnapshot | None = None) -> AgentQuotaSnapshot:
+        if cached is not None and cached.has_telemetry():
+            return cached
+        return AgentQuotaSnapshot.unavailable(
+            "grok-cli",
+            cfg.model,
+            "unsupported",
+            "Grok CLI does not expose standalone quota telemetry.",
+        )
 
     def execute_turn(
         self,

@@ -67,7 +67,7 @@ export class AgentClient {
     providerId: string,
     cfg: AgentProviderConfig,
     cached: AgentQuotaSnapshot | null = null
-  ): Promise<AgentQuotaSnapshot | null> {
+  ): Promise<AgentQuotaSnapshot> {
     return await inspectProviderQuota(providerId, cfg, cached)
   }
 

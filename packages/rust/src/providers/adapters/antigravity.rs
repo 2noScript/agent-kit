@@ -19,8 +19,8 @@ use crate::providers::provider::AgentProvider;
 use crate::providers::types::{
     compute_tokens_per_sec, detect_quota_exhaustion_snapshot, quota_snapshot_from_rate_limit_info,
     quota_status_for_percent, AgentModelOption, AgentProviderCapabilities, AgentProviderConfig,
-    AgentProviderDescriptor, AgentQuotaSnapshot, AgentQuotaWindow, AgentStreamEvent,
-    AgentTurnRequest, ProviderAuthState, ProviderKind,
+    AgentProviderDescriptor, AgentQuotaSnapshot, AgentQuotaUsage, AgentQuotaWindow,
+    AgentStreamEvent, AgentTurnRequest, ProviderAuthState, ProviderKind,
 };
 
 const AGY_CACHE_TTL: Duration = Duration::from_secs(300);
@@ -184,6 +184,7 @@ pub(crate) fn parse_agy_catalog(raw: &str) -> AgyModelCatalog {
         let quota = pct.map(|p| AgentQuotaSnapshot {
             provider_id: "antigravity".to_string(),
             model_id: Some(base_id.to_string()),
+            available: true,
             source: "cli_stream".to_string(),
             status: quota_status_for_percent(Some(p), None),
             remaining_percent: Some(p),
@@ -195,17 +196,9 @@ pub(crate) fn parse_agy_catalog(raw: &str) -> AgyModelCatalog {
                 reset_at: None,
                 detail: Some(rest.clone()),
             }],
-            tokens_per_sec: None,
-            summary: rest.clone(),
-            used_tokens: None,
-            input_tokens: None,
-            output_tokens: None,
-            total_cost_usd: None,
-            requests_remaining: None,
-            requests_limit: None,
-            tokens_remaining: None,
-            tokens_limit: None,
             reset_at: None,
+            usage: None,
+            summary: rest.clone(),
             updated_at: Utc::now().timestamp(),
         });
 
@@ -526,21 +519,14 @@ pub(crate) fn parse_agy_quota_json(raw: &str) -> Result<AgyQuotaCatalog, String>
             snapshot: AgentQuotaSnapshot {
                 provider_id: "antigravity".to_string(),
                 model_id: None,
-                source: "cli_usage".to_string(),
+                available: true,
+                source: "provider_api".to_string(),
                 status,
                 remaining_percent: min_pct,
                 windows,
-                tokens_per_sec: None,
-                summary,
-                used_tokens: None,
-                input_tokens: None,
-                output_tokens: None,
-                total_cost_usd: None,
-                requests_remaining: None,
-                requests_limit: None,
-                tokens_remaining: None,
-                tokens_limit: None,
                 reset_at,
+                usage: None,
+                summary,
                 updated_at: now,
             },
         });
@@ -761,13 +747,13 @@ impl AgentProvider for AntigravityProvider {
         &'a self,
         cfg: &'a AgentProviderConfig,
         cached: Option<&'a AgentQuotaSnapshot>,
-    ) -> BoxFuture<'a, Option<AgentQuotaSnapshot>> {
+    ) -> BoxFuture<'a, AgentQuotaSnapshot> {
         let model_id = if cfg.provider == self.id() && !cfg.model.trim().is_empty() {
             Some(split_effort_suffix(cfg.model.trim()).0.to_string())
         } else {
             None
         };
-        let cached_owned = cached.cloned();
+        let cached_owned = cached.filter(|s| s.has_telemetry()).cloned();
 
         Box::pin(async move {
             if let Some(binary) = resolve_cli_binary("antigravity") {
@@ -789,14 +775,10 @@ impl AgentProvider for AntigravityProvider {
                         if let Some(ref c) = cached_owned {
                             let same_model = live.model_id.is_none() || c.model_id == live.model_id;
                             if same_model {
-                                live.used_tokens = c.used_tokens;
-                                live.input_tokens = c.input_tokens;
-                                live.output_tokens = c.output_tokens;
-                                live.total_cost_usd = c.total_cost_usd;
-                                live.tokens_per_sec = c.tokens_per_sec;
+                                live.usage = c.usage.clone();
                             }
                         }
-                        return Some(live);
+                        return live;
                     }
                 }
 
@@ -808,17 +790,20 @@ impl AgentProvider for AntigravityProvider {
                         .and_then(|item| item.quota.clone())
                     {
                         if let Some(ref c) = cached_owned {
-                            quota.used_tokens = c.used_tokens;
-                            quota.input_tokens = c.input_tokens;
-                            quota.output_tokens = c.output_tokens;
-                            quota.total_cost_usd = c.total_cost_usd;
-                            quota.tokens_per_sec = c.tokens_per_sec;
+                            quota.usage = c.usage.clone();
                         }
-                        return Some(quota);
+                        return quota;
                     }
                 }
             }
-            cached_owned
+            cached_owned.unwrap_or_else(|| {
+                AgentQuotaSnapshot::unavailable(
+                    "antigravity",
+                    model_id.as_deref(),
+                    "provider_api",
+                    "Antigravity quota telemetry is currently unavailable.",
+                )
+            })
         })
     }
 
@@ -1105,7 +1090,14 @@ fn handle_agy_json(
                         .started_at
                         .and_then(|s| compute_tokens_per_sec(output_tokens, s))
                 });
-            if used_tokens.is_some() || total_cost_usd.is_some() {
+            let usage = AgentQuotaUsage {
+                used_tokens,
+                input_tokens,
+                output_tokens,
+                tokens_per_sec,
+                total_cost_usd,
+            };
+            if !usage.is_empty() {
                 let mut parts = Vec::new();
                 if let Some(tok) = used_tokens {
                     parts.push(format!("Last turn: {tok} tok"));
@@ -1114,26 +1106,13 @@ fn handle_agy_json(
                     parts.push(format!("${cost:.4}"));
                 }
                 let _ = events.send(AgentStreamEvent::QuotaUpdated {
-                    quota: AgentQuotaSnapshot {
-                        provider_id: "antigravity".to_string(),
-                        model_id: state.model_id.clone(),
-                        source: "cli_stream".to_string(),
-                        status: "ok".to_string(),
-                        remaining_percent: None,
-                        windows: Vec::new(),
-                        tokens_per_sec,
-                        summary: parts.join(" · "),
-                        used_tokens,
-                        input_tokens,
-                        output_tokens,
-                        total_cost_usd,
-                        requests_remaining: None,
-                        requests_limit: None,
-                        tokens_remaining: None,
-                        tokens_limit: None,
-                        reset_at: None,
-                        updated_at: Utc::now().timestamp(),
-                    },
+                    quota: AgentQuotaSnapshot::from_usage(
+                        "antigravity",
+                        state.model_id.clone(),
+                        "cli_stream",
+                        usage,
+                        parts.join(" · "),
+                    ),
                 });
             }
             let is_error = val

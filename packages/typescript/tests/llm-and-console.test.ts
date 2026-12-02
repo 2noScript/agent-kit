@@ -160,6 +160,18 @@ describe('AgentConsole isolation & OpenAI-compatible HTTP LLM / TurnResult', () 
       expect(autoSidRes.sessionId.trim().length).toBeGreaterThan(0)
       expect(autoSidRes.answer).toBe('Total is 5')
 
+      const customQuota = await client.inspectQuota('custom', cfg)
+      expect(customQuota.available).toBe(false)
+      expect(customQuota.source).toBe('unsupported')
+      expect(customQuota.status).toBe('unavailable')
+      expect(customQuota.windows).toEqual([])
+      expect(customQuota.usage).toBeNull()
+
+      const claudeQuota = await client.inspectQuota('claude-code', cfg)
+      expect(claudeQuota.available).toBe(false)
+      expect(claudeQuota.source).toBe('unsupported')
+      expect(claudeQuota.status).toBe('unavailable')
+
       callCount = 0
       await expect(
         client.runLlm(cfg, { messages: [{ role: 'user', content: 'Add 2 and 3' }] }, null)

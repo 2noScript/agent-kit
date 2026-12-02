@@ -62,6 +62,6 @@ export async function inspectProviderQuota(
   id: string,
   cfg: AgentProviderConfig,
   cached: AgentQuotaSnapshot | null = null
-): Promise<AgentQuotaSnapshot | null> {
+): Promise<AgentQuotaSnapshot> {
   return await getProvider(id).inspectQuota(cfg, cached)
 }

@@ -331,11 +331,21 @@ impl AgentProvider for GrokCliProvider {
 
     fn inspect_quota<'a>(
         &'a self,
-        _cfg: &'a AgentProviderConfig,
+        cfg: &'a AgentProviderConfig,
         cached: Option<&'a AgentQuotaSnapshot>,
-    ) -> BoxFuture<'a, Option<AgentQuotaSnapshot>> {
-        let cached_owned = cached.cloned();
-        Box::pin(async move { cached_owned })
+    ) -> BoxFuture<'a, AgentQuotaSnapshot> {
+        let cached_owned = cached.filter(|s| s.has_telemetry()).cloned();
+        let model = (!cfg.model.trim().is_empty()).then(|| cfg.model.trim().to_string());
+        Box::pin(async move {
+            cached_owned.unwrap_or_else(|| {
+                AgentQuotaSnapshot::unavailable(
+                    "grok-cli",
+                    model.as_deref(),
+                    "unsupported",
+                    "Grok CLI does not expose standalone quota telemetry.",
+                )
+            })
+        })
     }
 
     fn execute_turn<'a>(

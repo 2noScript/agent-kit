@@ -153,20 +153,22 @@ impl AgentProvider for HttpProvider {
 
     fn inspect_quota<'a>(
         &'a self,
-        _cfg: &'a AgentProviderConfig,
+        cfg: &'a AgentProviderConfig,
         cached: Option<&'a AgentQuotaSnapshot>,
-    ) -> BoxFuture<'a, Option<AgentQuotaSnapshot>> {
-        let cached_owned = cached.cloned();
+    ) -> BoxFuture<'a, AgentQuotaSnapshot> {
+        let cached_owned = cached.filter(|s| s.has_telemetry()).cloned();
+        let model = (!cfg.model.trim().is_empty()).then(|| cfg.model.trim().to_string());
+        let id = self.id;
 
         Box::pin(async move {
-            let snap = cached_owned?;
-            if snap.remaining_percent.is_none()
-                && snap.requests_remaining.is_none()
-                && snap.tokens_remaining.is_none()
-            {
-                return None;
-            }
-            Some(snap)
+            cached_owned.unwrap_or_else(|| {
+                AgentQuotaSnapshot::unavailable(
+                    id,
+                    model.as_deref(),
+                    "unsupported",
+                    "HTTP provider does not expose standalone quota; rate-limit headers and token usage are captured on responses.",
+                )
+            })
         })
     }
 

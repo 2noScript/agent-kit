@@ -69,7 +69,7 @@ class AgentClient:
         provider_id: str,
         cfg: AgentProviderConfig,
         cached: AgentQuotaSnapshot | None = None,
-    ) -> AgentQuotaSnapshot | None:
+    ) -> AgentQuotaSnapshot:
         return inspect_provider_quota(provider_id, cfg, cached)
 
     def list_mcp_agents(self) -> list[McpAgentInfo]:

@@ -12,13 +12,15 @@ import {
   runStreamingCli,
 } from '../cli-common'
 import type { AgentProvider } from '../provider'
-import type {
-  AgentModelOption,
-  AgentProviderConfig,
-  AgentProviderDescriptor,
-  AgentQuotaSnapshot,
-  AgentStreamEvent,
-  AgentTurnRequest,
+import {
+  hasQuotaTelemetry,
+  unavailableQuotaSnapshot,
+  type AgentModelOption,
+  type AgentProviderConfig,
+  type AgentProviderDescriptor,
+  type AgentQuotaSnapshot,
+  type AgentStreamEvent,
+  type AgentTurnRequest,
 } from '../types'
 
 function grokHomeDir(): string {
@@ -155,8 +157,14 @@ export class GrokCliProvider implements AgentProvider {
     return models
   }
 
-  async inspectQuota(_cfg: AgentProviderConfig, cached: AgentQuotaSnapshot | null): Promise<AgentQuotaSnapshot | null> {
-    return cached
+  async inspectQuota(cfg: AgentProviderConfig, cached: AgentQuotaSnapshot | null): Promise<AgentQuotaSnapshot> {
+    if (hasQuotaTelemetry(cached) && cached) return cached
+    return unavailableQuotaSnapshot(
+      'grok-cli',
+      cfg.model,
+      'unsupported',
+      'Grok CLI does not expose standalone quota telemetry.'
+    )
   }
 
   async executeTurn(

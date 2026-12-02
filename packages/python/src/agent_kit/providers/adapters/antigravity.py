@@ -105,8 +105,15 @@ class AntigravityProvider:
             raise RuntimeError("`agy models list` returned no model entries")
         return models
 
-    def inspect_quota(self, cfg: AgentProviderConfig, cached: AgentQuotaSnapshot | None = None) -> AgentQuotaSnapshot | None:
-        return cached
+    def inspect_quota(self, cfg: AgentProviderConfig, cached: AgentQuotaSnapshot | None = None) -> AgentQuotaSnapshot:
+        if cached is not None and cached.has_telemetry():
+            return cached
+        return AgentQuotaSnapshot.unavailable(
+            "antigravity",
+            cfg.model,
+            "provider_api",
+            "Antigravity quota telemetry is currently unavailable.",
+        )
 
     def execute_turn(
         self,

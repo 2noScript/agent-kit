@@ -12,13 +12,15 @@ import {
   runStreamingCli,
 } from '../cli-common'
 import type { AgentProvider } from '../provider'
-import type {
-  AgentModelOption,
-  AgentProviderConfig,
-  AgentProviderDescriptor,
-  AgentQuotaSnapshot,
-  AgentStreamEvent,
-  AgentTurnRequest,
+import {
+  hasQuotaTelemetry,
+  unavailableQuotaSnapshot,
+  type AgentModelOption,
+  type AgentProviderConfig,
+  type AgentProviderDescriptor,
+  type AgentQuotaSnapshot,
+  type AgentStreamEvent,
+  type AgentTurnRequest,
 } from '../types'
 
 export class GeminiCliProvider implements AgentProvider {
@@ -69,8 +71,14 @@ export class GeminiCliProvider implements AgentProvider {
     ]
   }
 
-  async inspectQuota(_cfg: AgentProviderConfig, cached: AgentQuotaSnapshot | null): Promise<AgentQuotaSnapshot | null> {
-    return cached
+  async inspectQuota(cfg: AgentProviderConfig, cached: AgentQuotaSnapshot | null): Promise<AgentQuotaSnapshot> {
+    if (hasQuotaTelemetry(cached) && cached) return cached
+    return unavailableQuotaSnapshot(
+      'gemini-cli',
+      cfg.model,
+      'unsupported',
+      'Gemini CLI does not expose live quota telemetry; token usage is captured after running a turn.'
+    )
   }
 
   async executeTurn(

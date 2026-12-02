@@ -92,8 +92,15 @@ class GeminiCliProvider:
             AgentModelOption("gemini-2.5-flash", "Gemini 2.5 Flash", "Fast & higher rate quota", False),
         ]
 
-    def inspect_quota(self, cfg: AgentProviderConfig, cached: AgentQuotaSnapshot | None = None) -> AgentQuotaSnapshot | None:
-        return cached
+    def inspect_quota(self, cfg: AgentProviderConfig, cached: AgentQuotaSnapshot | None = None) -> AgentQuotaSnapshot:
+        if cached is not None and cached.has_telemetry():
+            return cached
+        return AgentQuotaSnapshot.unavailable(
+            "gemini-cli",
+            cfg.model,
+            "unsupported",
+            "Gemini CLI does not expose live quota telemetry; token usage is captured after running a turn.",
+        )
 
     def execute_turn(
         self,

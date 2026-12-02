@@ -33,12 +33,12 @@ pub trait AgentProvider: Send + Sync {
         cfg: &'a AgentProviderConfig,
     ) -> BoxFuture<'a, Result<Vec<AgentModelOption>, String>>;
 
-    /// Return real quota/usage telemetry when supported and available (None otherwise).
+    /// Return unified quota/usage telemetry (always returns `AgentQuotaSnapshot`, with `available: false` when absent).
     fn inspect_quota<'a>(
         &'a self,
         cfg: &'a AgentProviderConfig,
         cached: Option<&'a AgentQuotaSnapshot>,
-    ) -> BoxFuture<'a, Option<AgentQuotaSnapshot>>;
+    ) -> BoxFuture<'a, AgentQuotaSnapshot>;
 
     /// Execute one turn through this platform and stream normalized `AgentStreamEvent`s.
     fn execute_turn<'a>(

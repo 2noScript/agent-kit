@@ -32,7 +32,7 @@ class ProviderAuthState(StrEnum):
     UNAVAILABLE = "unavailable"
 
 
-QuotaStatus = Literal["ok", "warning", "exhausted"]
+QuotaStatus = Literal["ok", "warning", "exhausted", "unavailable"]
 QuotaSource = Literal["provider_api", "cli_stream", "local_usage", "unsupported"]
 
 
@@ -50,31 +50,95 @@ class AgentQuotaWindow:
     id: str
     label: str
     remaining_percent: float | None = None
-    status: QuotaStatus = "ok"
+    status: QuotaStatus = "unavailable"
     reset_at: str | None = None
     detail: str | None = None
+
+
+@dataclass(slots=True)
+class AgentQuotaUsage:
+    used_tokens: int | None = None
+    input_tokens: int | None = None
+    output_tokens: int | None = None
+    tokens_per_sec: float | None = None
+    total_cost_usd: float | None = None
+
+    def is_empty(self) -> bool:
+        return (
+            self.used_tokens is None
+            and self.input_tokens is None
+            and self.output_tokens is None
+            and self.tokens_per_sec is None
+            and self.total_cost_usd is None
+        )
+
+    def into_non_empty(self) -> AgentQuotaUsage | None:
+        return None if self.is_empty() else self
 
 
 @dataclass(slots=True)
 class AgentQuotaSnapshot:
     provider_id: str
     model_id: str | None
+    available: bool
     source: QuotaSource
     status: QuotaStatus
     remaining_percent: float | None
     windows: list[AgentQuotaWindow] = field(default_factory=list)
-    tokens_per_sec: float | None = None
-    summary: str = ""
-    used_tokens: int | None = None
-    input_tokens: int | None = None
-    output_tokens: int | None = None
-    total_cost_usd: float | None = None
-    requests_remaining: int | None = None
-    requests_limit: int | None = None
-    tokens_remaining: int | None = None
-    tokens_limit: int | None = None
     reset_at: str | None = None
+    usage: AgentQuotaUsage | None = None
+    summary: str = ""
     updated_at: int = field(default_factory=lambda: int(datetime.now(timezone.utc).timestamp()))
+
+    def has_telemetry(self) -> bool:
+        return self.available and (
+            self.remaining_percent is not None or len(self.windows) > 0 or self.usage is not None
+        )
+
+    @classmethod
+    def unavailable(
+        cls,
+        provider_id: str,
+        model_id: str | None,
+        source: QuotaSource,
+        summary: str,
+    ) -> AgentQuotaSnapshot:
+        clean_model = model_id.strip() if isinstance(model_id, str) and model_id.strip() else None
+        return cls(
+            provider_id=provider_id,
+            model_id=clean_model,
+            available=False,
+            source=source,
+            status="unavailable",
+            remaining_percent=None,
+            windows=[],
+            reset_at=None,
+            usage=None,
+            summary=summary,
+        )
+
+    @classmethod
+    def from_usage(
+        cls,
+        provider_id: str,
+        model_id: str | None,
+        source: QuotaSource,
+        usage: AgentQuotaUsage,
+        summary: str,
+    ) -> AgentQuotaSnapshot:
+        clean_usage = usage.into_non_empty()
+        return cls(
+            provider_id=provider_id,
+            model_id=model_id,
+            available=clean_usage is not None,
+            source=source,
+            status="unavailable",
+            remaining_percent=None,
+            windows=[],
+            reset_at=None,
+            usage=clean_usage,
+            summary=summary,
+        )
 
 
 @dataclass(slots=True)
@@ -265,7 +329,10 @@ def quota_status_for_percent(
             return "exhausted"
         if remaining_percent <= 20.0:
             return "warning"
-    return "ok"
+        return "ok"
+    if explicit == "allowed":
+        return "ok"
+    return "unavailable"
 
 
 def detect_quota_exhaustion_snapshot(
@@ -290,6 +357,7 @@ def detect_quota_exhaustion_snapshot(
     return AgentQuotaSnapshot(
         provider_id=provider_id,
         model_id=model_id,
+        available=True,
         source=source,
         status="exhausted",
         remaining_percent=0.0,

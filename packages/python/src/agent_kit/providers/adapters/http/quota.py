@@ -5,6 +5,7 @@ from typing import Any
 
 from ...types import (
     AgentQuotaSnapshot,
+    AgentQuotaUsage,
     AgentQuotaWindow,
     compute_tokens_per_sec,
     quota_status_for_percent,
@@ -118,6 +119,14 @@ def build_http_quota_snapshot(
     remaining_percent = min(rem_values) if rem_values else None
     status = quota_status_for_percent(remaining_percent)
     tps = compute_tokens_per_sec(output_tokens if isinstance(output_tokens, int) else None, started_monotonic)
+    usage_summary = AgentQuotaUsage(
+        used_tokens=used_tokens if isinstance(used_tokens, int) else None,
+        input_tokens=input_tokens if isinstance(input_tokens, int) else None,
+        output_tokens=output_tokens if isinstance(output_tokens, int) else None,
+        tokens_per_sec=tps,
+        total_cost_usd=None,
+    ).into_non_empty()
+    available = remaining_percent is not None or len(windows) > 0 or usage_summary is not None
 
     parts = [f"{w.label} {w.remaining_percent:.0f}%" for w in windows if w.remaining_percent is not None]
     if isinstance(used_tokens, int):
@@ -128,18 +137,12 @@ def build_http_quota_snapshot(
     return AgentQuotaSnapshot(
         provider_id=provider_id,
         model_id=model_id,
+        available=available,
         source="provider_api",
         status=status,
         remaining_percent=remaining_percent,
         windows=windows,
-        tokens_per_sec=tps,
-        summary=" · ".join(parts) if parts else "Connected via API (provider did not emit rate-limit headers)",
-        used_tokens=used_tokens if isinstance(used_tokens, int) else None,
-        input_tokens=input_tokens if isinstance(input_tokens, int) else None,
-        output_tokens=output_tokens if isinstance(output_tokens, int) else None,
-        requests_remaining=req_rem,
-        requests_limit=req_lim,
-        tokens_remaining=tok_rem,
-        tokens_limit=tok_lim,
         reset_at=reset_at,
+        usage=usage_summary,
+        summary=" · ".join(parts) if parts else "Connected via API (provider did not emit rate-limit headers or usage)",
     )

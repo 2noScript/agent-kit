@@ -82,12 +82,12 @@ pub async fn list_provider_models(
     provider.list_models(cfg).await
 }
 
-/// Inspect quota/usage telemetry for a platform through the unified trait.
+/// Inspect unified quota/usage telemetry for a platform through the unified trait.
 pub async fn inspect_provider_quota(
     id: &str,
     cfg: &AgentProviderConfig,
     cached: Option<&AgentQuotaSnapshot>,
-) -> Result<Option<AgentQuotaSnapshot>, String> {
+) -> Result<AgentQuotaSnapshot, String> {
     let provider = get_provider(id)?;
     Ok(provider.inspect_quota(cfg, cached).await)
 }

@@ -33,7 +33,7 @@ class AgentProvider(Protocol):
         self,
         cfg: AgentProviderConfig,
         cached: AgentQuotaSnapshot | None = None,
-    ) -> AgentQuotaSnapshot | None: ...
+    ) -> AgentQuotaSnapshot: ...
 
     def execute_turn(
         self,

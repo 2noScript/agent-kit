@@ -22,7 +22,7 @@ export interface AgentProvider {
   inspectQuota(
     cfg: AgentProviderConfig,
     cached: AgentQuotaSnapshot | null
-  ): Promise<AgentQuotaSnapshot | null>
+  ): Promise<AgentQuotaSnapshot>
   executeTurn(
     req: AgentTurnRequest,
     onEvent: (event: AgentStreamEvent) => void,

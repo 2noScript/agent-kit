@@ -15,33 +15,37 @@ export interface AgentProviderCapabilities {
   requiresApiKey: boolean
 }
 
+export type QuotaStatus = 'ok' | 'warning' | 'exhausted' | 'unavailable'
+export type QuotaSource = 'provider_api' | 'cli_stream' | 'local_usage' | 'unsupported'
+
 export interface AgentQuotaWindow {
   id: string
   label: string
   remainingPercent: number | null
-  status: 'ok' | 'warning' | 'exhausted'
+  status: QuotaStatus
   resetAt: string | null
   detail: string | null
+}
+
+export interface AgentQuotaUsage {
+  usedTokens: number | null
+  inputTokens: number | null
+  outputTokens: number | null
+  tokensPerSec: number | null
+  totalCostUsd: number | null
 }
 
 export interface AgentQuotaSnapshot {
   providerId: string
   modelId: string | null
-  source: 'provider_api' | 'cli_stream' | 'local_usage' | 'unsupported'
-  status: 'ok' | 'warning' | 'exhausted'
+  available: boolean
+  source: QuotaSource
+  status: QuotaStatus
   remainingPercent: number | null
   windows: AgentQuotaWindow[]
-  tokensPerSec: number | null
-  summary: string
-  usedTokens: number | null
-  inputTokens: number | null
-  outputTokens: number | null
-  totalCostUsd: number | null
-  requestsRemaining: number | null
-  requestsLimit: number | null
-  tokensRemaining: number | null
-  tokensLimit: number | null
   resetAt: string | null
+  usage: AgentQuotaUsage | null
+  summary: string
   updatedAt: number
 }
 
@@ -150,14 +154,82 @@ export type AgentStreamEvent =
 export function quotaStatusForPercent(
   remainingPercent: number | null,
   explicit?: string | null
-): 'ok' | 'warning' | 'exhausted' {
+): QuotaStatus {
   if (explicit === 'rejected' || explicit === 'exhausted') return 'exhausted'
   if (explicit === 'allowed_warning' || explicit === 'warning') return 'warning'
   if (remainingPercent !== null) {
     if (remainingPercent <= 0) return 'exhausted'
     if (remainingPercent <= 20) return 'warning'
+    return 'ok'
   }
-  return 'ok'
+  if (explicit === 'allowed') return 'ok'
+  return 'unavailable'
+}
+
+export function nonEmptyQuotaUsage(usage: AgentQuotaUsage): AgentQuotaUsage | null {
+  if (
+    usage.usedTokens === null &&
+    usage.inputTokens === null &&
+    usage.outputTokens === null &&
+    usage.tokensPerSec === null &&
+    usage.totalCostUsd === null
+  ) {
+    return null
+  }
+  return usage
+}
+
+export function hasQuotaTelemetry(snapshot: AgentQuotaSnapshot | null | undefined): boolean {
+  return Boolean(
+    snapshot &&
+      snapshot.available &&
+      (snapshot.remainingPercent !== null || snapshot.windows.length > 0 || snapshot.usage !== null)
+  )
+}
+
+export function unavailableQuotaSnapshot(
+  providerId: string,
+  modelId: string | null,
+  source: QuotaSource,
+  summary: string
+): AgentQuotaSnapshot {
+  const cleanModel = modelId?.trim() ? modelId.trim() : null
+  return {
+    providerId,
+    modelId: cleanModel,
+    available: false,
+    source,
+    status: 'unavailable',
+    remainingPercent: null,
+    windows: [],
+    resetAt: null,
+    usage: null,
+    summary,
+    updatedAt: Math.floor(Date.now() / 1_000),
+  }
+}
+
+export function usageQuotaSnapshot(
+  providerId: string,
+  modelId: string | null,
+  source: QuotaSource,
+  usage: AgentQuotaUsage,
+  summary: string
+): AgentQuotaSnapshot {
+  const cleanUsage = nonEmptyQuotaUsage(usage)
+  return {
+    providerId,
+    modelId,
+    available: cleanUsage !== null,
+    source,
+    status: 'unavailable',
+    remainingPercent: null,
+    windows: [],
+    resetAt: null,
+    usage: cleanUsage,
+    summary,
+    updatedAt: Math.floor(Date.now() / 1_000),
+  }
 }
 
 export function computeTokensPerSec(outputTokens: number | null, startedMs: number): number | null {
@@ -191,6 +263,7 @@ export function detectQuotaExhaustionSnapshot(
   return {
     providerId,
     modelId,
+    available: true,
     source,
     status: 'exhausted',
     remainingPercent: 0,
@@ -204,17 +277,9 @@ export function detectQuotaExhaustionSnapshot(
         detail: errText.slice(0, 120),
       },
     ],
-    tokensPerSec: null,
-    summary: errText.slice(0, 160),
-    usedTokens: null,
-    inputTokens: null,
-    outputTokens: null,
-    totalCostUsd: null,
-    requestsRemaining: null,
-    requestsLimit: null,
-    tokensRemaining: null,
-    tokensLimit: null,
     resetAt: null,
+    usage: null,
+    summary: errText.slice(0, 160),
     updatedAt: now,
   }
 }

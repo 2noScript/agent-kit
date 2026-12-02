@@ -141,18 +141,17 @@ class HttpProvider:
 
     def inspect_quota(
         self,
-        _cfg: AgentProviderConfig,
+        cfg: AgentProviderConfig,
         cached: AgentQuotaSnapshot | None,
-    ) -> AgentQuotaSnapshot | None:
-        if cached is None:
-            return None
-        if (
-            cached.remaining_percent is None
-            and cached.requests_remaining is None
-            and cached.tokens_remaining is None
-        ):
-            return None
-        return cached
+    ) -> AgentQuotaSnapshot:
+        if cached is not None and cached.has_telemetry():
+            return cached
+        return AgentQuotaSnapshot.unavailable(
+            self._id,
+            cfg.model,
+            "unsupported",
+            "HTTP provider does not expose standalone quota; rate-limit headers and token usage are captured on responses.",
+        )
 
     def execute_turn(
         self,

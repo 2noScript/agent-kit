@@ -158,9 +158,21 @@ class AgentKitPythonTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Unknown MCP agent"):
             client.has_mcp_server("unknown-agent")
 
+        claude_quota = client.inspect_quota("claude-code", AgentProviderConfig(provider="claude-code"))
+        self.assertFalse(claude_quota.available)
+        self.assertEqual(claude_quota.source, "unsupported")
+        self.assertEqual(claude_quota.status, "unavailable")
+        self.assertEqual(claude_quota.windows, [])
+        self.assertIsNone(claude_quota.usage)
+
+        custom_quota = client.inspect_quota("custom", AgentProviderConfig(provider="custom"))
+        self.assertFalse(custom_quota.available)
+        self.assertEqual(custom_quota.status, "unavailable")
+
         snap = detect_quota_exhaustion_snapshot("grok", "grok-3", "provider_api", "HTTP 429 rate limit")
         self.assertIsNotNone(snap)
         assert snap is not None
+        self.assertTrue(snap.available)
         self.assertEqual(snap.status, "exhausted")
 
 

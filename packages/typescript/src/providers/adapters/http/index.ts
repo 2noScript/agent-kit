@@ -2,7 +2,9 @@ import { getHttpProviderSpec } from '../../../catalog'
 import type { AgentProvider } from '../../provider'
 import {
   detectQuotaExhaustionSnapshot,
+  hasQuotaTelemetry,
   nextGeneratedSessionId,
+  unavailableQuotaSnapshot,
   type AgentLlmMessage,
   type AgentLlmRequest,
   type AgentModelOption,
@@ -118,18 +120,16 @@ export class HttpProvider implements AgentProvider {
   }
 
   async inspectQuota(
-    _cfg: AgentProviderConfig,
+    cfg: AgentProviderConfig,
     cached: AgentQuotaSnapshot | null
-  ): Promise<AgentQuotaSnapshot | null> {
-    if (!cached) return null
-    if (
-      cached.remainingPercent === null &&
-      cached.requestsRemaining === null &&
-      cached.tokensRemaining === null
-    ) {
-      return null
-    }
-    return cached
+  ): Promise<AgentQuotaSnapshot> {
+    if (hasQuotaTelemetry(cached) && cached) return cached
+    return unavailableQuotaSnapshot(
+      this.providerId,
+      cfg.model,
+      'unsupported',
+      'HTTP provider does not expose standalone quota; rate-limit headers and token usage are captured on responses.'
+    )
   }
 
   async executeTurn(

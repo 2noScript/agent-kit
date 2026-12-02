@@ -24,6 +24,7 @@ from ..types import (
     AgentProviderConfig,
     AgentProviderDescriptor,
     AgentQuotaSnapshot,
+    AgentQuotaUsage,
     AgentStreamEvent,
     AgentTurnRequest,
     AnswerDeltaEvent,
@@ -106,18 +107,18 @@ def handle_claude_event(
                 parts.append(f"${cost:.4f}")
             on_event(
                 QuotaUpdatedEvent(
-                    quota=AgentQuotaSnapshot(
+                    quota=AgentQuotaSnapshot.from_usage(
                         provider_id="claude-code",
                         model_id=state.model_id,
                         source="cli_stream",
-                        status="ok",
-                        remaining_percent=None,
-                        tokens_per_sec=compute_tokens_per_sec(out_tok, state.started_monotonic),
+                        usage=AgentQuotaUsage(
+                            used_tokens=used_tok,
+                            input_tokens=inp_tok,
+                            output_tokens=out_tok,
+                            tokens_per_sec=compute_tokens_per_sec(out_tok, state.started_monotonic),
+                            total_cost_usd=float(cost) if cost is not None else None,
+                        ),
                         summary=" · ".join(parts),
-                        used_tokens=used_tok,
-                        input_tokens=inp_tok,
-                        output_tokens=out_tok,
-                        total_cost_usd=float(cost) if cost is not None else None,
                     )
                 )
             )
@@ -198,8 +199,15 @@ class ClaudeCodeProvider:
         self,
         cfg: AgentProviderConfig,
         cached: AgentQuotaSnapshot | None = None,
-    ) -> AgentQuotaSnapshot | None:
-        return cached
+    ) -> AgentQuotaSnapshot:
+        if cached is not None and cached.has_telemetry():
+            return cached
+        return AgentQuotaSnapshot.unavailable(
+            "claude-code",
+            cfg.model,
+            "unsupported",
+            "Claude Code CLI does not expose live quota; token/cost telemetry is captured after running a turn.",
+        )
 
     def execute_turn(
         self,

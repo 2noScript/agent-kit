@@ -107,13 +107,13 @@ impl AgentClient {
         providers::list_provider_models(provider_id, cfg).await
     }
 
-    /// Inspects real quota telemetry for the requested provider.
+    /// Inspects unified quota/usage telemetry for the requested provider.
     pub async fn inspect_quota(
         &self,
         provider_id: &str,
         cfg: &AgentProviderConfig,
         cached: Option<&AgentQuotaSnapshot>,
-    ) -> Result<Option<AgentQuotaSnapshot>, String> {
+    ) -> Result<AgentQuotaSnapshot, String> {
         providers::inspect_provider_quota(provider_id, cfg, cached).await
     }
 

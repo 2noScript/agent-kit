@@ -1,4 +1,10 @@
-import { computeTokensPerSec, quotaStatusForPercent, type AgentQuotaSnapshot, type AgentQuotaWindow } from '../../types'
+import {
+  computeTokensPerSec,
+  nonEmptyQuotaUsage,
+  quotaStatusForPercent,
+  type AgentQuotaSnapshot,
+  type AgentQuotaWindow,
+} from '../../types'
 
 function headerInt(headers: Headers, name: string): number | null {
   const raw = headers.get(name)?.trim()
@@ -123,6 +129,14 @@ export function buildHttpQuotaSnapshot(
   }
   const status = quotaStatusForPercent(remainingPercent)
   const tokensPerSec = computeTokensPerSec(outputTokens, startedMs)
+  const usageSummary = nonEmptyQuotaUsage({
+    usedTokens,
+    inputTokens,
+    outputTokens,
+    tokensPerSec,
+    totalCostUsd: null,
+  })
+  const available = remainingPercent !== null || windows.length > 0 || usageSummary !== null
 
   const parts: string[] = []
   for (const w of windows) {
@@ -134,21 +148,17 @@ export function buildHttpQuotaSnapshot(
   return {
     providerId,
     modelId,
+    available,
     source: 'provider_api',
     status,
     remainingPercent,
     windows,
-    tokensPerSec,
-    summary: parts.length > 0 ? parts.join(' · ') : 'Connected via API (provider did not emit rate-limit headers)',
-    usedTokens,
-    inputTokens,
-    outputTokens,
-    totalCostUsd: null,
-    requestsRemaining: reqRem,
-    requestsLimit: reqLim,
-    tokensRemaining: tokRem,
-    tokensLimit: tokLim,
     resetAt,
+    usage: usageSummary,
+    summary:
+      parts.length > 0
+        ? parts.join(' · ')
+        : 'Connected via API (provider did not emit rate-limit headers or usage)',
     updatedAt: Math.floor(Date.now() / 1_000),
   }
 }

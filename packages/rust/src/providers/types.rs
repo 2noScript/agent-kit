@@ -48,10 +48,39 @@ pub struct AgentQuotaWindow {
     pub id: String,
     pub label: String,
     pub remaining_percent: Option<f64>,
-    /// "ok" | "warning" | "exhausted"
+    /// "ok" | "warning" | "exhausted" | "unavailable"
     pub status: String,
     pub reset_at: Option<String>,
     pub detail: Option<String>,
+}
+
+/// Optional token, throughput, and cost usage metrics reported for a turn or session.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentQuotaUsage {
+    pub used_tokens: Option<u64>,
+    pub input_tokens: Option<u64>,
+    pub output_tokens: Option<u64>,
+    pub tokens_per_sec: Option<f64>,
+    pub total_cost_usd: Option<f64>,
+}
+
+impl AgentQuotaUsage {
+    pub fn is_empty(&self) -> bool {
+        self.used_tokens.is_none()
+            && self.input_tokens.is_none()
+            && self.output_tokens.is_none()
+            && self.tokens_per_sec.is_none()
+            && self.total_cost_usd.is_none()
+    }
+
+    pub fn into_non_empty(self) -> Option<Self> {
+        if self.is_empty() {
+            None
+        } else {
+            Some(self)
+        }
+    }
 }
 
 /// Model option returned by an `AgentProvider` for selection in Chat / Settings.
@@ -68,38 +97,88 @@ pub struct AgentModelOption {
     pub quota: Option<AgentQuotaSnapshot>,
 }
 
-/// Real quota / rate-limit / token telemetry observed from a provider CLI or HTTP headers.
+/// Unified quota / rate-limit / token telemetry snapshot returned by `inspect_quota` and stream events.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AgentQuotaSnapshot {
     pub provider_id: String,
     pub model_id: Option<String>,
+    #[serde(default)]
+    pub available: bool,
     /// "provider_api" | "cli_stream" | "local_usage" | "unsupported"
     pub source: String,
-    /// "ok" | "warning" | "exhausted"
+    /// "ok" | "warning" | "exhausted" | "unavailable"
     #[serde(default = "default_quota_status")]
     pub status: String,
     /// Remaining capacity percentage (0..=100) only when genuinely reported by provider headers/CLI.
     pub remaining_percent: Option<f64>,
     #[serde(default)]
     pub windows: Vec<AgentQuotaWindow>,
-    #[serde(default)]
-    pub tokens_per_sec: Option<f64>,
-    pub summary: String,
-    pub used_tokens: Option<u64>,
-    pub input_tokens: Option<u64>,
-    pub output_tokens: Option<u64>,
-    pub total_cost_usd: Option<f64>,
-    pub requests_remaining: Option<u64>,
-    pub requests_limit: Option<u64>,
-    pub tokens_remaining: Option<u64>,
-    pub tokens_limit: Option<u64>,
     pub reset_at: Option<String>,
+    #[serde(default)]
+    pub usage: Option<AgentQuotaUsage>,
+    pub summary: String,
     pub updated_at: i64,
 }
 
+impl AgentQuotaSnapshot {
+    /// Builds a standard non-null unavailable snapshot when live quota or usage data is absent.
+    pub fn unavailable(
+        provider_id: impl Into<String>,
+        model_id: Option<&str>,
+        source: impl Into<String>,
+        summary: impl Into<String>,
+    ) -> Self {
+        Self {
+            provider_id: provider_id.into(),
+            model_id: model_id
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToOwned::to_owned),
+            available: false,
+            source: source.into(),
+            status: "unavailable".to_string(),
+            remaining_percent: None,
+            windows: Vec::new(),
+            reset_at: None,
+            usage: None,
+            summary: summary.into(),
+            updated_at: chrono::Utc::now().timestamp(),
+        }
+    }
+
+    /// Builds a standard telemetry-only snapshot when tokens/speed/cost exist without percentage limits.
+    pub(crate) fn from_usage(
+        provider_id: impl Into<String>,
+        model_id: Option<String>,
+        source: impl Into<String>,
+        usage: AgentQuotaUsage,
+        summary: impl Into<String>,
+    ) -> Self {
+        let non_empty_usage = usage.into_non_empty();
+        Self {
+            provider_id: provider_id.into(),
+            model_id,
+            available: non_empty_usage.is_some(),
+            source: source.into(),
+            status: "unavailable".to_string(),
+            remaining_percent: None,
+            windows: Vec::new(),
+            reset_at: None,
+            usage: non_empty_usage,
+            summary: summary.into(),
+            updated_at: chrono::Utc::now().timestamp(),
+        }
+    }
+
+    pub fn has_telemetry(&self) -> bool {
+        self.available
+            && (self.remaining_percent.is_some() || !self.windows.is_empty() || self.usage.is_some())
+    }
+}
+
 fn default_quota_status() -> String {
-    "ok".to_string()
+    "unavailable".to_string()
 }
 
 pub fn quota_status_for_percent(pct: Option<f64>, explicit: Option<&str>) -> String {
@@ -113,7 +192,9 @@ pub fn quota_status_for_percent(pct: Option<f64>, explicit: Option<&str>) -> Str
     match pct {
         Some(v) if v <= 0.0 => "exhausted".to_string(),
         Some(v) if v <= 20.0 => "warning".to_string(),
-        _ => "ok".to_string(),
+        Some(_) => "ok".to_string(),
+        None if explicit == Some("allowed") => "ok".to_string(),
+        None => "unavailable".to_string(),
     }
 }
 
@@ -154,6 +235,7 @@ pub fn detect_quota_exhaustion_snapshot(
     Some(AgentQuotaSnapshot {
         provider_id: provider_id.to_string(),
         model_id: model_id.map(ToOwned::to_owned),
+        available: true,
         source: source.to_string(),
         status: "exhausted".to_string(),
         remaining_percent: Some(0.0),
@@ -165,17 +247,9 @@ pub fn detect_quota_exhaustion_snapshot(
             reset_at: None,
             detail: Some(err_text.chars().take(120).collect()),
         }],
-        tokens_per_sec: None,
-        summary: err_text.chars().take(160).collect(),
-        used_tokens: None,
-        input_tokens: None,
-        output_tokens: None,
-        total_cost_usd: None,
-        requests_remaining: None,
-        requests_limit: None,
-        tokens_remaining: None,
-        tokens_limit: None,
         reset_at: None,
+        usage: None,
+        summary: err_text.chars().take(160).collect(),
         updated_at: now,
     })
 }
@@ -232,21 +306,14 @@ pub(crate) fn quota_snapshot_from_rate_limit_info(
     AgentQuotaSnapshot {
         provider_id: provider_id.to_string(),
         model_id: model_id.map(ToOwned::to_owned),
+        available: true,
         source: source.to_string(),
         status: win_status,
         remaining_percent,
         windows: vec![window],
-        tokens_per_sec: None,
-        summary,
-        used_tokens: None,
-        input_tokens: None,
-        output_tokens: None,
-        total_cost_usd: None,
-        requests_remaining: None,
-        requests_limit: None,
-        tokens_remaining: None,
-        tokens_limit: None,
         reset_at: resets_at,
+        usage: None,
+        summary,
         updated_at: chrono::Utc::now().timestamp(),
     }
 }

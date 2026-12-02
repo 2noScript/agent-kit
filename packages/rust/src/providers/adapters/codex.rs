@@ -20,8 +20,8 @@ use crate::providers::provider::AgentProvider;
 use crate::providers::types::{
     compute_tokens_per_sec, detect_quota_exhaustion_snapshot, quota_status_for_percent,
     AgentModelOption, AgentProviderCapabilities, AgentProviderConfig, AgentProviderDescriptor,
-    AgentQuotaSnapshot, AgentQuotaWindow, AgentStreamEvent, AgentTurnRequest, ProviderAuthState,
-    ProviderKind,
+    AgentQuotaSnapshot, AgentQuotaUsage, AgentQuotaWindow, AgentStreamEvent, AgentTurnRequest,
+    ProviderAuthState, ProviderKind,
 };
 
 #[derive(Default)]
@@ -242,25 +242,18 @@ fn snapshot_from_rate_limit_obj(
     Some(AgentQuotaSnapshot {
         provider_id: "codex".to_string(),
         model_id,
-        source: "local_usage".to_string(),
+        available: true,
+        source: "provider_api".to_string(),
         status,
         remaining_percent: min_pct,
         windows,
-        tokens_per_sec: None,
+        reset_at,
+        usage: None,
         summary: if summary_parts.is_empty() {
             "Codex rate limits active".to_string()
         } else {
             summary_parts.join(" · ")
         },
-        used_tokens: None,
-        input_tokens: None,
-        output_tokens: None,
-        total_cost_usd: None,
-        requests_remaining: None,
-        requests_limit: None,
-        tokens_remaining: None,
-        tokens_limit: None,
-        reset_at,
         updated_at: Utc::now().timestamp(),
     })
 }
@@ -515,29 +508,31 @@ impl AgentProvider for CodexProvider {
         &'a self,
         cfg: &'a AgentProviderConfig,
         cached: Option<&'a AgentQuotaSnapshot>,
-    ) -> BoxFuture<'a, Option<AgentQuotaSnapshot>> {
+    ) -> BoxFuture<'a, AgentQuotaSnapshot> {
         let requested_model = if cfg.provider == self.id() && !cfg.model.trim().is_empty() {
             Some(cfg.model.trim().to_string())
         } else {
             read_configured_codex_model()
         };
-        let cached_owned = cached.cloned();
+        let cached_owned = cached.filter(|s| s.has_telemetry()).cloned();
 
         Box::pin(async move {
             if let Some(binary) = resolve_cli_binary("codex") {
                 if let Some(mut live) =
                     fetch_codex_rate_limits(&binary, requested_model.as_deref()).await
                 {
-                    if let Some(ref c) = cached_owned {
-                        live.used_tokens = c.used_tokens;
-                        live.input_tokens = c.input_tokens;
-                        live.output_tokens = c.output_tokens;
-                        live.tokens_per_sec = c.tokens_per_sec;
-                    }
-                    return Some(live);
+                    live.usage = cached_owned.as_ref().and_then(|c| c.usage.clone());
+                    return live;
                 }
             }
-            cached_owned
+            cached_owned.unwrap_or_else(|| {
+                AgentQuotaSnapshot::unavailable(
+                    "codex",
+                    requested_model.as_deref(),
+                    "provider_api",
+                    "Codex CLI rate-limit quota is currently unavailable.",
+                )
+            })
         })
     }
 
@@ -728,27 +723,29 @@ fn handle_codex_json(
                         .join(" · ")
                 };
                 let reset_at = windows.iter().find_map(|w| w.reset_at.clone());
+                let usage = AgentQuotaUsage {
+                    used_tokens,
+                    input_tokens,
+                    output_tokens,
+                    tokens_per_sec: state
+                        .started_at
+                        .and_then(|s| compute_tokens_per_sec(output_tokens, s)),
+                    total_cost_usd: None,
+                }
+                .into_non_empty();
+                let available = min_pct.is_some() || !windows.is_empty() || usage.is_some();
                 let _ = events.send(AgentStreamEvent::QuotaUpdated {
                     quota: AgentQuotaSnapshot {
                         provider_id: "codex".to_string(),
                         model_id: state.model_id.clone(),
+                        available,
                         source: "cli_stream".to_string(),
                         status: overall_status,
                         remaining_percent: min_pct,
                         windows,
-                        tokens_per_sec: state
-                            .started_at
-                            .and_then(|s| compute_tokens_per_sec(output_tokens, s)),
-                        summary,
-                        used_tokens,
-                        input_tokens,
-                        output_tokens,
-                        total_cost_usd: None,
-                        requests_remaining: None,
-                        requests_limit: None,
-                        tokens_remaining: None,
-                        tokens_limit: None,
                         reset_at,
+                        usage,
+                        summary,
                         updated_at: Utc::now().timestamp(),
                     },
                 });
