@@ -1,0 +1,30 @@
+#!/bin/sh
+case "$*" in
+    'debug models')
+        printf '%s\n' '{"models":[{"slug":"gpt-6-luna","visibility":"list","priority":8},{"slug":"hidden-model","visibility":"hide","priority":0},{"slug":"gpt-6.2-sol","visibility":"list","priority":1,"supported_reasoning_levels":[{"effort":"low"}]}]}'
+        ;;
+    'exec --json --skip-git-repo-check --sandbox workspace-write -m gpt-6.2-sol start')
+        printf '%s\n' '{"type":"thread.started","thread_id":"codex-fixture"}'
+        printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"ok"}}'
+        printf '%s\n' '{"type":"turn.completed"}'
+        ;;
+    'exec --json --skip-git-repo-check --sandbox workspace-write resume -m gpt-6-luna codex-fixture resume')
+        printf '%s\n' '{"type":"thread.started","thread_id":"codex-fixture"}'
+        printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"remembered"}}'
+        printf '%s\n' '{"type":"turn.completed"}'
+        ;;
+    'exec --json --skip-git-repo-check --sandbox workspace-write resume -m gpt-6-luna codex-fixture no-id')
+        printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"remembered"}}'
+        printf '%s\n' '{"type":"turn.completed"}'
+        ;;
+    'exec --json --skip-git-repo-check --sandbox workspace-write resume -m gpt-6-luna codex-fixture mismatch')
+        printf '%s\n' '{"type":"thread.started","thread_id":"codex-other"}'
+        ;;
+    'exec --json --skip-git-repo-check --sandbox workspace-write -m gpt-6.2-sol missing')
+        printf '%s\n' '{"type":"turn.completed"}'
+        ;;
+    *)
+        printf 'Unexpected Codex arguments: %s\n' "$*" >&2
+        exit 1
+        ;;
+esac

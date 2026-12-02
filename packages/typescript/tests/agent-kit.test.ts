@@ -99,6 +99,34 @@ describe('agent-kit TypeScript SDK', () => {
     }
   })
 
+  test.skipIf(process.platform === 'win32')('lists visible Codex models and resumes across two distinct models', async () => {
+    const originalPath = process.env.PATH
+    process.env.PATH = fileURLToPath(new URL('../../../scripts/test-fixtures/', import.meta.url))
+    try {
+      const client = new AgentClient('test')
+      const models = await client.listModels('codex', {
+        provider: 'codex', model: '', effort: '', apiKey: '', baseUrl: '', maxSteps: 6, autoApproveTools: false,
+      })
+      expect(models.map(({ id }) => id)).toEqual(['gpt-6.2-sol', 'gpt-6-luna'])
+      expect(models[0].effortLevels).toEqual(['low'])
+
+      const initial = { chatId: 'app-chat', model: 'gpt-6.2-sol' }
+      const first = await client.runTurn('codex', { ...initial, prompt: 'start' })
+      expect(first.sessionId).toBe('codex-fixture')
+      const resumed = { ...initial, model: 'gpt-6-luna', sessionId: first.sessionId }
+      for (const prompt of ['resume', 'no-id']) {
+        const turn = await client.runTurn('codex', { ...resumed, prompt })
+        expect(turn.sessionId).toBe(first.sessionId)
+        expect(turn.answer).toBe('remembered')
+      }
+      await expect(client.runTurn('codex', { ...resumed, prompt: 'mismatch' })).rejects.toThrow('different thread ID')
+      await expect(client.runTurn('codex', { ...initial, prompt: 'missing' })).rejects.toThrow('without returning a thread ID')
+    } finally {
+      if (originalPath === undefined) delete process.env.PATH
+      else process.env.PATH = originalPath
+    }
+  })
+
   test('resolves all canonical providers and rejects unknown without fallback', () => {
     for (const id of [
       'claude-code',

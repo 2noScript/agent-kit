@@ -46,7 +46,7 @@ export class CodexProvider implements AgentProvider {
         authState: 'not_installed',
         binaryPath: null,
         statusDetail: 'Codex CLI not found on this machine',
-        defaultModel: 'gpt-5.4',
+        defaultModel: spec.defaultModel,
         installCommand: spec.installCommand,
         loginCommand: spec.loginCommand,
       })
@@ -56,7 +56,7 @@ export class CodexProvider implements AgentProvider {
     try {
       const out = await runProbeCommand(binary, ['login', 'status'], 4_000)
       const combined = `${out.stdout}\n${out.stderr}`.trim()
-      if (out.ok || combined.toLowerCase().includes('logged in')) {
+      if (out.ok && !combined.toLowerCase().includes('not logged in')) {
         authState = 'ready'
         statusDetail = combined || 'Codex authenticated'
       } else if (process.env.OPENAI_API_KEY?.trim()) {
@@ -67,6 +67,7 @@ export class CodexProvider implements AgentProvider {
       authState = 'unavailable'
       statusDetail = err instanceof Error ? err.message : String(err)
     }
+    const models = authState === 'ready' ? await this.listModels().catch(() => []) : []
     return makeCliDescriptor({
       id: 'codex',
       displayName: spec.displayName,
@@ -74,21 +75,30 @@ export class CodexProvider implements AgentProvider {
       authState,
       binaryPath: binary,
       statusDetail,
-      defaultModel: 'gpt-5.4',
+      defaultModel: models.find((model) => model.isDefault)?.id ?? spec.defaultModel,
       installCommand: spec.installCommand,
       loginCommand: spec.loginCommand,
     })
   }
 
   async listModels(): Promise<AgentModelOption[]> {
-    const cachePath = join(codexHomeDir(), 'models_cache.json')
-    if (!existsSync(cachePath)) {
-      throw new Error('Codex models cache not found; run `codex` once to populate ~/.codex/models_cache.json')
+    let raw: string | undefined
+    const binary = resolveCliBinary('codex')
+    if (binary) {
+      const probe = await runProbeCommand(binary, ['debug', 'models'], 8_000).catch(() => null)
+      if (probe?.ok) raw = probe.stdout
     }
-    const val = JSON.parse(readFileSync(cachePath, 'utf8')) as Record<string, unknown>
-    const arr = Array.isArray(val.models) ? val.models : []
-    const out: AgentModelOption[] = []
-    for (const item of arr) {
+    if (raw === undefined) {
+      const cachePath = join(codexHomeDir(), 'models_cache.json')
+      if (!existsSync(cachePath)) {
+        throw new Error('Codex model catalog unavailable from CLI and local cache')
+      }
+      raw = readFileSync(cachePath, 'utf8')
+    }
+    const val = JSON.parse(raw) as { models?: unknown } | null
+    if (!Array.isArray(val?.models)) throw new Error('Codex model catalog missing `models` array')
+    const out: { priority: number; model: AgentModelOption }[] = []
+    for (const item of val.models) {
       if (typeof item !== 'object' || item === null) continue
       const rec = item as Record<string, unknown>
       if (rec.visibility && rec.visibility !== 'list') continue
@@ -96,20 +106,25 @@ export class CodexProvider implements AgentProvider {
       if (!slug) continue
       const efforts = Array.isArray(rec.supported_reasoning_levels)
         ? rec.supported_reasoning_levels
-            .map((e) => (typeof e === 'object' && e !== null ? String((e as Record<string, unknown>).effort ?? '') : ''))
+            .map((e) => e && typeof e.effort === 'string' ? e.effort.trim() : '')
             .filter(Boolean)
         : []
       out.push({
-        id: slug,
-        label: typeof rec.display_name === 'string' && rec.display_name.trim() ? rec.display_name.trim() : slug,
-        description: typeof rec.description === 'string' ? rec.description.trim() || null : null,
-        isDefault: out.length === 0,
-        effortLevels: efforts,
-        quota: null,
+        priority: typeof rec.priority === 'number' && Number.isInteger(rec.priority) ? rec.priority : Number.MAX_SAFE_INTEGER,
+        model: {
+          id: slug,
+          label: typeof rec.display_name === 'string' && rec.display_name.trim() ? rec.display_name.trim() : slug,
+          description: typeof rec.description === 'string' ? rec.description.trim() || null : null,
+          isDefault: false,
+          effortLevels: efforts,
+          quota: null,
+        },
       })
     }
-    if (out.length === 0) throw new Error('Codex model catalog returned no entries')
-    return out
+    if (out.length === 0) throw new Error('Codex model catalog returned no visible models')
+    out.sort((a, b) => a.priority - b.priority)
+    out[0].model.isDefault = true
+    return out.map(({ model }) => model)
   }
 
   async inspectQuota(cfg: AgentProviderConfig, cached: AgentQuotaSnapshot | null): Promise<AgentQuotaSnapshot> {
@@ -129,21 +144,18 @@ export class CodexProvider implements AgentProvider {
   ): Promise<void> {
     const binary = requireCliBinaryForTurn('codex', 'Codex CLI', onEvent)
     const prompt = composeTurnPrompt(req.systemContext, req.prompt)
-    const args = [
-      'exec',
-      '--json',
-      '--skip-git-repo-check',
-      req.autoApproveTools ? '--dangerously-bypass-approvals-and-sandbox' : '--full-auto',
-    ]
+    const args = ['exec', '--json', '--skip-git-repo-check']
+    if (req.autoApproveTools) args.push('--dangerously-bypass-approvals-and-sandbox')
+    else args.push('--sandbox', 'workspace-write')
+
+    const requestedThreadId = req.sessionId?.trim() ?? ''
+    if (requestedThreadId) args.push('resume')
     if (req.model?.trim()) args.push('-m', req.model.trim())
     if (req.effort?.trim() && req.effort.trim() !== 'default') {
       args.push('-c', `model_reasoning_effort="${req.effort.trim()}"`)
     }
-    if (req.sessionId?.trim()) {
-      args.push('resume', req.sessionId.trim(), prompt)
-    } else {
-      args.push(prompt)
-    }
+    if (requestedThreadId) args.push(requestedThreadId)
+    args.push(prompt)
 
     const state = { sessionId: null as string | null, latestMessage: '', turnError: null as string | null }
     try {
@@ -154,9 +166,19 @@ export class CodexProvider implements AgentProvider {
         (line) => {
           try {
             const val = JSON.parse(line) as Record<string, unknown>
+            if (!val || state.turnError) return
             if (val.type === 'thread.started' && typeof val.thread_id === 'string') {
-              state.sessionId = val.thread_id
-              onEvent({ type: 'session_started', sessionId: val.thread_id })
+              const threadId = val.thread_id.trim()
+              if (!threadId) return
+              const expectedId = requestedThreadId || state.sessionId
+              if (expectedId && threadId !== expectedId) {
+                state.turnError = 'Codex returned a different thread ID'
+                return
+              }
+              if (!state.sessionId) {
+                state.sessionId = threadId
+                onEvent({ type: 'session_started', sessionId: threadId })
+              }
             } else if (val.type === 'item.completed') {
               const item = val.item as Record<string, unknown> | undefined
               if (item?.type === 'agent_message' && typeof item.text === 'string') {
@@ -184,6 +206,8 @@ export class CodexProvider implements AgentProvider {
     }
 
     if (state.turnError) failCliTurn('codex', req.model, state.turnError, onEvent)
-    onEvent({ type: 'completed', answer: state.latestMessage, sessionId: state.sessionId })
+    const sessionId = state.sessionId || requestedThreadId
+    if (!sessionId) failCliTurn('codex', req.model, 'Codex finished without returning a thread ID', onEvent)
+    onEvent({ type: 'completed', answer: state.latestMessage, sessionId })
   }
 }

@@ -94,6 +94,28 @@ class AgentKitPythonTests(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, error):
                     client.run_turn("antigravity", AgentTurnRequest(prompt=prompt, **continued))
 
+    @unittest.skipIf(sys.platform == "win32", "Requires a shell executable fixture")
+    def test_codex_lists_visible_models_and_resumes_across_two_models(self) -> None:
+        fixtures = Path(__file__).resolve().parents[3] / "scripts/test-fixtures"
+        client = AgentClient("test")
+        initial = {"chat_id": "app-chat", "model": "gpt-6.2-sol"}
+        with patch.dict(os.environ, {"PATH": str(fixtures)}):
+            models = client.list_models("codex", AgentProviderConfig(provider="codex"))
+            self.assertEqual([m.id for m in models], ["gpt-6.2-sol", "gpt-6-luna"])
+            self.assertEqual(models[0].effort_levels, ["low"])
+
+            first = client.run_turn("codex", AgentTurnRequest(prompt="start", **initial))
+            self.assertEqual(first.session_id, "codex-fixture")
+            resumed = {**initial, "model": "gpt-6-luna", "session_id": first.session_id}
+            for prompt in ("resume", "no-id"):
+                result = client.run_turn("codex", AgentTurnRequest(prompt=prompt, **resumed))
+                self.assertEqual(result.session_id, first.session_id)
+                self.assertEqual(result.answer, "remembered")
+            with self.assertRaisesRegex(RuntimeError, "different thread ID"):
+                client.run_turn("codex", AgentTurnRequest(prompt="mismatch", **resumed))
+            with self.assertRaisesRegex(RuntimeError, "without returning a thread ID"):
+                client.run_turn("codex", AgentTurnRequest(prompt="missing", **initial))
+
     def test_resolves_canonical_providers_and_rejects_unknown(self) -> None:
         for pid in (
             "claude-code",

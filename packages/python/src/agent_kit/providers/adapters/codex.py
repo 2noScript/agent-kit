@@ -4,6 +4,7 @@ import json
 import os
 from collections.abc import Callable
 from pathlib import Path
+from subprocess import SubprocessError
 from typing import Any
 
 from ...catalog import get_cli_provider_spec
@@ -68,7 +69,7 @@ class CodexProvider:
                 auth_state=ProviderAuthState.NOT_INSTALLED,
                 binary_path=None,
                 status_detail="Codex CLI not found on this machine",
-                default_model="gpt-5.4",
+                default_model=spec["defaultModel"],
                 install_command=spec["installCommand"],
                 login_command=spec["loginCommand"],
             )
@@ -77,7 +78,7 @@ class CodexProvider:
         try:
             out = run_probe_command(binary, ["login", "status"], 4.0)
             combined = f"{out.stdout}\n{out.stderr}".strip()
-            if out.returncode == 0 or "logged in" in combined.lower():
+            if out.returncode == 0 and "not logged in" not in combined.lower():
                 auth_state = ProviderAuthState.READY
                 status_detail = combined or "Codex authenticated"
             elif os.environ.get("OPENAI_API_KEY", "").strip():
@@ -86,6 +87,13 @@ class CodexProvider:
         except Exception as exc:
             auth_state = ProviderAuthState.UNAVAILABLE
             status_detail = str(exc)
+        default_model = spec["defaultModel"]
+        if auth_state == ProviderAuthState.READY:
+            try:
+                models = self.list_models(cfg)
+                default_model = next((m.id for m in models if m.is_default), default_model)
+            except (OSError, RuntimeError, ValueError):
+                pass
         return make_cli_descriptor(
             id="codex",
             display_name=spec["displayName"],
@@ -93,42 +101,62 @@ class CodexProvider:
             auth_state=auth_state,
             binary_path=binary,
             status_detail=status_detail,
-            default_model="gpt-5.4",
+            default_model=default_model,
             install_command=spec["installCommand"],
             login_command=spec["loginCommand"],
         )
 
     def list_models(self, cfg: AgentProviderConfig) -> list[AgentModelOption]:
-        cache_path = _codex_home_dir() / "models_cache.json"
-        if not cache_path.is_file():
-            raise RuntimeError("Codex models cache not found; run `codex` once to populate ~/.codex/models_cache.json")
-        val = json.loads(cache_path.read_text("utf-8"))
+        raw = None
+        binary = resolve_cli_binary("codex")
+        if binary:
+            try:
+                probe = run_probe_command(binary, ["debug", "models"], 8.0)
+            except (OSError, SubprocessError):
+                pass
+            else:
+                if probe.returncode == 0:
+                    raw = probe.stdout
+        if raw is None:
+            cache_path = _codex_home_dir() / "models_cache.json"
+            if not cache_path.is_file():
+                raise RuntimeError("Codex model catalog unavailable from CLI and local cache")
+            raw = cache_path.read_text("utf-8")
+        val = json.loads(raw)
         arr = val.get("models") if isinstance(val, dict) else None
         if not isinstance(arr, list):
             raise RuntimeError("Codex model catalog missing `models` array")
-        out: list[AgentModelOption] = []
+        out: list[tuple[int, AgentModelOption]] = []
         for item in arr:
             if not isinstance(item, dict):
                 continue
             if item.get("visibility") and item.get("visibility") != "list":
                 continue
-            slug = str(item.get("slug") or "").strip()
+            slug = item["slug"].strip() if isinstance(item.get("slug"), str) else ""
             if not slug:
                 continue
             levels = item.get("supported_reasoning_levels")
-            efforts = [str(e["effort"]) for e in levels if isinstance(e, dict) and e.get("effort")] if isinstance(levels, list) else []
-            out.append(
-                AgentModelOption(
-                    id=slug,
-                    label=str(item.get("display_name") or "").strip() or slug,
-                    description=str(item.get("description")).strip() if isinstance(item.get("description"), str) else None,
-                    is_default=(len(out) == 0),
-                    effort_levels=efforts,
-                )
+            efforts = []
+            if isinstance(levels, list):
+                for level in levels:
+                    effort = level.get("effort") if isinstance(level, dict) else None
+                    if isinstance(effort, str) and effort.strip():
+                        efforts.append(effort.strip())
+            priority = item.get("priority")
+            label = item.get("display_name")
+            description = item.get("description")
+            option = AgentModelOption(
+                id=slug,
+                label=(label.strip() if isinstance(label, str) else "") or slug,
+                description=(description.strip() or None) if isinstance(description, str) else None,
+                effort_levels=efforts,
             )
+            out.append((priority if type(priority) is int else 2**63 - 1, option))
         if not out:
-            raise RuntimeError("Codex model catalog returned no entries")
-        return out
+            raise RuntimeError("Codex model catalog returned no visible models")
+        out.sort(key=lambda pair: pair[0])
+        out[0][1].is_default = True
+        return [model for _, model in out]
 
     def inspect_quota(self, cfg: AgentProviderConfig, cached: AgentQuotaSnapshot | None = None) -> AgentQuotaSnapshot:
         if cached is not None and cached.has_telemetry():
@@ -148,31 +176,41 @@ class CodexProvider:
     ) -> None:
         binary = require_cli_binary_for_turn("codex", "Codex CLI", on_event)
         prompt = compose_turn_prompt(req.system_context, req.prompt)
-        args = [
-            "exec",
-            "--json",
-            "--skip-git-repo-check",
-            "--dangerously-bypass-approvals-and-sandbox" if req.auto_approve_tools else "--full-auto",
-        ]
+        args = ["exec", "--json", "--skip-git-repo-check"]
+        if req.auto_approve_tools:
+            args.append("--dangerously-bypass-approvals-and-sandbox")
+        else:
+            args.extend(["--sandbox", "workspace-write"])
+
+        requested_thread_id = (req.session_id or "").strip()
+        if requested_thread_id:
+            args.append("resume")
         if req.model and req.model.strip():
             args.extend(["-m", req.model.strip()])
         if req.effort and req.effort.strip() and req.effort.strip() != "default":
             args.extend(["-c", f'model_reasoning_effort="{req.effort.strip()}"'])
-        if req.session_id and req.session_id.strip():
-            args.extend(["resume", req.session_id.strip(), prompt])
-        else:
-            args.append(prompt)
+        if requested_thread_id:
+            args.append(requested_thread_id)
+        args.append(prompt)
 
         state: dict[str, Any] = {"session_id": None, "latest_message": "", "turn_error": None}
 
         def _on_line(line: str) -> None:
             try:
                 val = json.loads(line)
-                if not isinstance(val, dict):
+                if not isinstance(val, dict) or state["turn_error"]:
                     return
                 if val.get("type") == "thread.started" and isinstance(val.get("thread_id"), str):
-                    state["session_id"] = val["thread_id"]
-                    on_event(SessionStartedEvent(session_id=val["thread_id"]))
+                    thread_id = val["thread_id"].strip()
+                    if not thread_id:
+                        return
+                    expected_id = requested_thread_id or state["session_id"]
+                    if expected_id and thread_id != expected_id:
+                        state["turn_error"] = "Codex returned a different thread ID"
+                        return
+                    if not state["session_id"]:
+                        state["session_id"] = thread_id
+                        on_event(SessionStartedEvent(session_id=thread_id))
                 elif val.get("type") == "item.completed" and isinstance(val.get("item"), dict):
                     item = val["item"]
                     if item.get("type") == "agent_message" and isinstance(item.get("text"), str):
@@ -198,4 +236,7 @@ class CodexProvider:
 
         if state["turn_error"]:
             fail_cli_turn("codex", req.model, state["turn_error"], on_event)
-        on_event(CompletedEvent(answer=state["latest_message"], session_id=state["session_id"]))
+        session_id = state["session_id"] or requested_thread_id
+        if not session_id:
+            fail_cli_turn("codex", req.model, "Codex finished without returning a thread ID", on_event)
+        on_event(CompletedEvent(answer=state["latest_message"], session_id=session_id))

@@ -36,6 +36,7 @@ impl CodexProvider {
 
 #[derive(Default)]
 struct CodexParseState {
+    requested_thread_id: Option<String>,
     thread_id: Option<String>,
     model_id: Option<String>,
     started_at: Option<std::time::Instant>,
@@ -351,11 +352,12 @@ async fn load_codex_models_from_cli_or_cache() -> Result<Vec<AgentModelOption>, 
         if let Ok(out) = run_probe_command(&binary, &["debug", "models"], Duration::from_secs(8)).await {
             if out.status.success() {
                 let stdout = String::from_utf8_lossy(&out.stdout);
-                if let Ok(models) = parse_codex_models_json(&stdout, configured.as_deref()) {
-                    if !models.is_empty() {
-                        return Ok(models);
-                    }
-                }
+                let models = parse_codex_models_json(&stdout, configured.as_deref())?;
+                return if models.is_empty() {
+                    Err("Codex CLI returned no visible models".to_string())
+                } else {
+                    Ok(models)
+                };
             }
         }
     }
@@ -565,7 +567,16 @@ impl AgentProvider for CodexProvider {
             if req.auto_approve_tools {
                 cmd.arg("--dangerously-bypass-approvals-and-sandbox");
             } else {
-                cmd.arg("--full-auto");
+                cmd.arg("--sandbox").arg("workspace-write");
+            }
+
+            let requested_thread_id = req
+                .session_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            if requested_thread_id.is_some() {
+                cmd.arg("resume");
             }
 
             if let Some(model) = req.model.as_deref().map(str::trim).filter(|m| !m.is_empty()) {
@@ -581,18 +592,13 @@ impl AgentProvider for CodexProvider {
                     .arg(format!("model_reasoning_effort=\"{effort}\""));
             }
 
-            if let Some(sess) = req
-                .session_id
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-            {
-                cmd.arg("resume").arg(sess).arg(&composed_prompt);
-            } else {
-                cmd.arg(&composed_prompt);
+            if let Some(thread_id) = requested_thread_id {
+                cmd.arg(thread_id);
             }
+            cmd.arg(&composed_prompt);
 
             let mut parse_state = CodexParseState {
+                requested_thread_id: requested_thread_id.map(str::to_owned),
                 model_id: req.model.clone(),
                 started_at: Some(std::time::Instant::now()),
                 ..Default::default()
@@ -611,9 +617,17 @@ impl AgentProvider for CodexProvider {
                 return fail_cli_turn("codex", parse_state.model_id.as_deref(), &err, &events);
             }
 
+            let Some(thread_id) = parse_state.thread_id.or(parse_state.requested_thread_id) else {
+                return fail_cli_turn(
+                    "codex",
+                    parse_state.model_id.as_deref(),
+                    "Codex finished without returning a thread ID",
+                    &events,
+                );
+            };
             let _ = events.send(AgentStreamEvent::Completed {
                 answer: parse_state.latest_message,
-                session_id: parse_state.thread_id,
+                session_id: Some(thread_id),
             });
             Ok(())
         })
@@ -625,6 +639,9 @@ fn handle_codex_json(
     state: &mut CodexParseState,
     events: &mpsc::UnboundedSender<AgentStreamEvent>,
 ) {
+    if state.turn_error.is_some() {
+        return;
+    }
     let top_type = val.get("type").and_then(|v| v.as_str()).unwrap_or("");
     let kind = if top_type == "event_msg" {
         val.pointer("/payload/type")
@@ -641,12 +658,22 @@ fn handle_codex_json(
 
     match kind {
         "thread.started" => {
-            if let Some(tid) = body.get("thread_id").and_then(|v| v.as_str()) {
-                let tid = tid.trim().to_string();
-                if !tid.is_empty() {
-                    state.thread_id = Some(tid.clone());
-                    let _ = events.send(AgentStreamEvent::SessionStarted { session_id: tid });
-                }
+            let Some(tid) = body
+                .get("thread_id")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|id| !id.is_empty())
+            else {
+                return;
+            };
+            let expected_id = state.requested_thread_id.as_deref().or(state.thread_id.as_deref());
+            if expected_id.is_some_and(|id| id != tid) {
+                state.turn_error = Some("Codex returned a different thread ID".into());
+                return;
+            }
+            if state.thread_id.is_none() {
+                state.thread_id = Some(tid.to_owned());
+                let _ = events.send(AgentStreamEvent::SessionStarted { session_id: tid.to_owned() });
             }
         }
         "turn.completed" | "token_count" => {
