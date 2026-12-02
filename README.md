@@ -59,4 +59,4 @@ Multi-language monorepo for unifying **local AI CLI agents**, **direct HTTP LLM 
 
 ## License
 
-Dual-licensed under `MIT OR Apache-2.0`. See [packages/rust/Cargo.toml](packages/rust/Cargo.toml).
+Dual-licensed under `MIT OR Apache-2.0`.
