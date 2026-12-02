@@ -92,7 +92,7 @@ export class GeminiCliProvider implements AgentProvider {
     const args = ['-p', composeTurnPrompt(req.systemContext, req.prompt), '--output-format', 'stream-json']
     if (req.autoApproveTools) args.push('--yolo')
     if (req.model?.trim()) args.push('-m', req.model.trim())
-    if (req.externalSessionId?.trim()) args.push('--resume', req.externalSessionId.trim())
+    if (req.sessionId?.trim()) args.push('--resume', req.sessionId.trim())
 
     const state = { sessionId: null as string | null, assistantText: '', error: null as string | null }
     try {

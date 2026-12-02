@@ -167,8 +167,8 @@ class OpenCodeProvider:
         args = ["run", "--format", "json"]
         if req.model and req.model.strip():
             args.extend(["-m", req.model.strip()])
-        if req.external_session_id and req.external_session_id.strip():
-            args.extend(["--session", req.external_session_id.strip()])
+        if req.session_id and req.session_id.strip():
+            args.extend(["--session", req.session_id.strip()])
         args.append(compose_turn_prompt(req.system_context, req.prompt))
 
         state: dict[str, Any] = {"session_id": None, "chunks": [], "error": None}

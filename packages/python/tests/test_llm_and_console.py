@@ -144,8 +144,10 @@ class LlmAndConsoleTest(unittest.TestCase):
         )
 
         sent_bodies: list[dict] = []
+        sent_session_headers: list[str | None] = []
 
         def fake_urlopen(req, timeout=120):
+            sent_session_headers.append(req.get_header("X-session-id"))
             if req.data:
                 sent_bodies.append(json.loads(req.data.decode("utf-8")))
             return _FakeSseResponse(turn1 if len(sent_bodies) == 1 else turn2)
@@ -166,6 +168,8 @@ class LlmAndConsoleTest(unittest.TestCase):
         self.assertEqual(res.messages[2].role, "tool")
         self.assertEqual(res.messages[2].content, "42")
         self.assertEqual(len(executor.calls), 1)
+        self.assertEqual(sent_session_headers, ["chat-py-1", "chat-py-1"])
+        self.assertNotIn("session_id", sent_bodies[0])
         self.assertTrue(any(isinstance(ev, SessionStartedEvent) and ev.session_id == "chat-py-1" for ev in events))
         self.assertTrue(any(isinstance(ev, StepEvent) and ev.action == "tool_call" for ev in events))
         self.assertTrue(any(isinstance(ev, AnswerDeltaEvent) for ev in events))

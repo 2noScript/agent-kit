@@ -67,13 +67,19 @@ function slotFor(state: SseLlmState, idx: number): PartialToolCall {
 export interface HttpProtocol {
   modelsRequest(cfg: AgentProviderConfig): PreparedHttpRequest
   parseModels(val: Record<string, unknown>, defaultModel: string, providerId: string): AgentModelOption[]
-  completionRequest(cfg: AgentProviderConfig, systemPrompt: string, userPrompt: string): PreparedHttpRequest
+  completionRequest(
+    cfg: AgentProviderConfig,
+    systemPrompt: string,
+    userPrompt: string,
+    sessionId?: string | null
+  ): PreparedHttpRequest
   extractCompletionText(val: Record<string, unknown>): string
   llmRequest(
     cfg: AgentProviderConfig,
     messages: readonly AgentLlmMessage[],
     tools: readonly AgentToolDefinition[],
-    stream: boolean
+    stream: boolean,
+    sessionId?: string | null
   ): PreparedHttpRequest
   parseLlmSse(eventName: string | null, data: string, state: SseLlmState): string | null
 }
@@ -147,7 +153,12 @@ class OpenAiCompatProtocol implements HttpProtocol {
     return parseDataArrayModels(val, defaultModel, providerId)
   }
 
-  completionRequest(cfg: AgentProviderConfig, systemPrompt: string, userPrompt: string): PreparedHttpRequest {
+  completionRequest(
+    cfg: AgentProviderConfig,
+    systemPrompt: string,
+    userPrompt: string,
+    sessionId?: string | null
+  ): PreparedHttpRequest {
     const base = normalizedBaseUrl(cfg.baseUrl, this.defaultBaseUrl)
     const payload: Record<string, unknown> = {
       model: resolvedModel(cfg),
@@ -163,6 +174,8 @@ class OpenAiCompatProtocol implements HttpProtocol {
     }
     const headers: Record<string, string> = { 'Content-Type': 'application/json' }
     if (cfg.apiKey.trim()) headers.Authorization = `Bearer ${cfg.apiKey}`
+    const sid = sessionId?.trim()
+    if (sid) headers['X-Session-Id'] = sid
     return {
       url: `${base}/chat/completions`,
       method: 'POST',
@@ -183,7 +196,8 @@ class OpenAiCompatProtocol implements HttpProtocol {
     cfg: AgentProviderConfig,
     messages: readonly AgentLlmMessage[],
     tools: readonly AgentToolDefinition[],
-    stream: boolean
+    stream: boolean,
+    sessionId?: string | null
   ): PreparedHttpRequest {
     const base = normalizedBaseUrl(cfg.baseUrl, this.defaultBaseUrl)
     const wireMessages = messages.map((m) => {
@@ -228,6 +242,8 @@ class OpenAiCompatProtocol implements HttpProtocol {
     }
     const headers: Record<string, string> = { 'Content-Type': 'application/json' }
     if (cfg.apiKey.trim()) headers.Authorization = `Bearer ${cfg.apiKey}`
+    const sid = sessionId?.trim()
+    if (sid) headers['X-Session-Id'] = sid
     return {
       url: `${base}/chat/completions`,
       method: 'POST',

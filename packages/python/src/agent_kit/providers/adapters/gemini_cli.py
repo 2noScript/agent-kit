@@ -117,8 +117,8 @@ class GeminiCliProvider:
             args.append("--yolo")
         if req.model and req.model.strip():
             args.extend(["-m", req.model.strip()])
-        if req.external_session_id and req.external_session_id.strip():
-            args.extend(["--resume", req.external_session_id.strip()])
+        if req.session_id and req.session_id.strip():
+            args.extend(["--resume", req.session_id.strip()])
 
         state: dict[str, Any] = {"session_id": None, "assistant_text": "", "error": None}
 

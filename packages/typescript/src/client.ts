@@ -92,9 +92,10 @@ export class AgentClient {
   async completeJson(
     cfg: AgentProviderConfig,
     systemPrompt: string,
-    userPrompt: string
+    userPrompt: string,
+    sessionId?: string | null
   ): Promise<{ json: Record<string, unknown>; quota: AgentQuotaSnapshot }> {
-    return await completeJson(cfg, systemPrompt, userPrompt)
+    return await completeJson(cfg, systemPrompt, userPrompt, sessionId)
   }
 
   async streamLlm(
@@ -131,7 +132,7 @@ export class AgentClient {
       systemContext: req.systemContext ?? '',
       model: req.model ?? null,
       effort: req.effort ?? null,
-      externalSessionId: req.externalSessionId ?? null,
+      sessionId: req.sessionId ?? null,
       workingDir: req.workingDir?.trim() ? req.workingDir : '.',
       autoApproveTools: req.autoApproveTools ?? false,
     }
@@ -143,7 +144,7 @@ export class AgentClient {
     req: AgentTurnInput,
     signal?: AbortSignal
   ): Promise<AgentTurnResult> {
-    const fallbackSid = req.externalSessionId?.trim() || req.chatId?.trim() || null
+    const fallbackSid = req.sessionId?.trim() || req.chatId?.trim() || null
     const state: {
       sessionId: string | null
       quota: AgentQuotaSnapshot | null

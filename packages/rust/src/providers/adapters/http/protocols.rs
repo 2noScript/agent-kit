@@ -79,6 +79,7 @@ pub(super) trait HttpProtocol: Send + Sync {
         cfg: &AgentProviderConfig,
         system_prompt: &str,
         user_prompt: &str,
+        session_id: Option<&str>,
     ) -> reqwest::RequestBuilder;
 
     fn extract_completion_text(&self, val: &Value) -> String;
@@ -90,6 +91,7 @@ pub(super) trait HttpProtocol: Send + Sync {
         messages: &[AgentLlmMessage],
         tools: &[AgentToolDefinition],
         stream: bool,
+        session_id: Option<&str>,
     ) -> reqwest::RequestBuilder;
 
     fn parse_llm_sse(
@@ -212,6 +214,7 @@ impl HttpProtocol for OpenAiCompatProtocol {
         cfg: &AgentProviderConfig,
         system_prompt: &str,
         user_prompt: &str,
+        session_id: Option<&str>,
     ) -> reqwest::RequestBuilder {
         let base = normalized_base_url(&cfg.base_url, catalog_base_url("custom"));
         let mut payload = json!({
@@ -232,6 +235,9 @@ impl HttpProtocol for OpenAiCompatProtocol {
         if !cfg.api_key.trim().is_empty() {
             req = req.bearer_auth(&cfg.api_key);
         }
+        if let Some(sid) = session_id.map(str::trim).filter(|s| !s.is_empty()) {
+            req = req.header("X-Session-Id", sid);
+        }
         req
     }
 
@@ -249,6 +255,7 @@ impl HttpProtocol for OpenAiCompatProtocol {
         messages: &[AgentLlmMessage],
         tools: &[AgentToolDefinition],
         stream: bool,
+        session_id: Option<&str>,
     ) -> reqwest::RequestBuilder {
         let base = normalized_base_url(&cfg.base_url, catalog_base_url("custom"));
         let model = resolved_model(cfg);
@@ -322,6 +329,9 @@ impl HttpProtocol for OpenAiCompatProtocol {
         if !cfg.api_key.trim().is_empty() {
             req = req.bearer_auth(&cfg.api_key);
         }
+        if let Some(sid) = session_id.map(str::trim).filter(|s| !s.is_empty()) {
+            req = req.header("X-Session-Id", sid);
+        }
         req
     }
 
@@ -392,8 +402,15 @@ mod tests {
         let models_req = proto.models_request(&client, &cfg).build().unwrap();
         assert_eq!(models_req.url().as_str(), "http://localhost:11434/v1/models");
 
-        let chat_req = proto.completion_request(&client, &cfg, "sys", "usr").build().unwrap();
+        let chat_req = proto
+            .completion_request(&client, &cfg, "sys", "usr", Some("sess-1"))
+            .build()
+            .unwrap();
         assert_eq!(chat_req.url().as_str(), "http://localhost:11434/v1/chat/completions");
+        assert_eq!(
+            chat_req.headers().get("x-session-id").and_then(|v| v.to_str().ok()),
+            Some("sess-1")
+        );
 
         assert!(resolve_protocol("openai").is_err());
         assert!(resolve_protocol("anthropic").is_err());

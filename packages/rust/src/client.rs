@@ -168,8 +168,9 @@ impl AgentClient {
         cfg: &AgentProviderConfig,
         system_prompt: &str,
         user_prompt: &str,
+        session_id: Option<&str>,
     ) -> Result<(Value, AgentQuotaSnapshot), String> {
-        complete_json(&self.http, cfg, system_prompt, user_prompt).await
+        complete_json(&self.http, cfg, system_prompt, user_prompt, session_id).await
     }
 
     /// Streams a multi-turn OpenAI-compatible HTTP LLM conversation, running native tool calls when supplied.
@@ -218,7 +219,7 @@ impl AgentClient {
         req: AgentTurnRequest,
     ) -> Result<AgentTurnResult, String> {
         let fallback_sid = req
-            .external_session_id
+            .session_id
             .as_deref()
             .map(str::trim)
             .filter(|s| !s.is_empty())

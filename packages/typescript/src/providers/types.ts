@@ -91,7 +91,7 @@ export interface AgentTurnRequest {
   systemContext: string
   model: string | null
   effort: string | null
-  externalSessionId: string | null
+  sessionId: string | null
   workingDir: string
   autoApproveTools: boolean
 }

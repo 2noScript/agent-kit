@@ -209,7 +209,7 @@ impl AgentProvider for OpenCodeProvider {
                 cmd.arg("-m").arg(model);
             }
             if let Some(sess) = req
-                .external_session_id
+                .session_id
                 .as_deref()
                 .map(str::trim)
                 .filter(|s| !s.is_empty())

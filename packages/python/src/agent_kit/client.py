@@ -91,8 +91,9 @@ class AgentClient:
         cfg: AgentProviderConfig,
         system_prompt: str,
         user_prompt: str,
+        session_id: str | None = None,
     ) -> tuple[dict[str, Any], AgentQuotaSnapshot]:
-        return complete_json(cfg, system_prompt, user_prompt)
+        return complete_json(cfg, system_prompt, user_prompt, session_id)
 
     def execute_turn(
         self,
@@ -112,7 +113,7 @@ class AgentClient:
         cancelled: Callable[[], bool] | None = None,
     ) -> AgentTurnResult:
         fallback_sid = (
-            (req.external_session_id.strip() if req.external_session_id else "")
+            (req.session_id.strip() if req.session_id else "")
             or req.chat_id.strip()
             or None
         )

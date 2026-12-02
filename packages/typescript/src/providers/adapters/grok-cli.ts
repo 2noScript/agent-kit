@@ -182,7 +182,7 @@ export class GrokCliProvider implements AgentProvider {
     if (req.systemContext.trim()) args.push('--rules', req.systemContext)
     if (req.model?.trim()) args.push('--model', req.model.trim())
     if (req.effort?.trim() && req.effort.trim() !== 'default') args.push('--reasoning-effort', req.effort.trim())
-    if (req.externalSessionId?.trim()) args.push('--resume', req.externalSessionId.trim())
+    if (req.sessionId?.trim()) args.push('--resume', req.sessionId.trim())
     args.push('-p', req.prompt)
 
     const state = { sessionId: null as string | null, chunks: [] as string[], error: null as string | null }

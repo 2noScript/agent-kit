@@ -78,6 +78,7 @@ describe('AgentConsole isolation & OpenAI-compatible HTTP LLM / TurnResult', () 
     const originalFetch = globalThis.fetch
     let callCount = 0
     const seenPayloads: Array<Record<string, unknown>> = []
+    const seenSessionHeaders: Array<string | null> = []
 
     const encoder = new TextEncoder()
     const sseResponse = (text: string) =>
@@ -100,6 +101,7 @@ describe('AgentConsole isolation & OpenAI-compatible HTTP LLM / TurnResult', () 
 
     globalThis.fetch = (async (_url: string | URL | Request, init?: RequestInit) => {
       callCount += 1
+      seenSessionHeaders.push(new Headers(init?.headers).get('x-session-id'))
       if (typeof init?.body === 'string') {
         seenPayloads.push(JSON.parse(init.body))
       }
@@ -149,6 +151,8 @@ describe('AgentConsole isolation & OpenAI-compatible HTTP LLM / TurnResult', () 
       expect(res.messages[3]?.role).toBe('tool')
       expect(res.messages[3]?.content).toBe('5')
       expect(seenPayloads.length).toBe(2)
+      expect(seenPayloads[0]?.session_id).toBeUndefined()
+      expect(seenSessionHeaders).toEqual(['chat-app-1', 'chat-app-1'])
       expect(events.some((e) => e.type === 'session_started' && e.sessionId === 'chat-app-1')).toBe(true)
       expect(events.some((e) => e.type === 'step' && e.action === 'tool_call')).toBe(true)
       expect(

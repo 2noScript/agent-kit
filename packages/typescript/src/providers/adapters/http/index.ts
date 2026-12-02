@@ -147,7 +147,7 @@ export class HttpProvider implements AgentProvider {
       autoApproveTools: req.autoApproveTools,
     }
     const sessionId =
-      req.externalSessionId?.trim() || req.chatId?.trim() || nextGeneratedSessionId('llm')
+      req.sessionId?.trim() || req.chatId?.trim() || nextGeneratedSessionId('llm')
     await streamLlmWithTools(
       cfg,
       {
@@ -178,11 +178,12 @@ async function streamLlmOnce(
   cfg: AgentProviderConfig,
   messages: readonly AgentLlmMessage[],
   tools: readonly AgentToolDefinition[],
+  sessionId: string,
   onEvent: (event: AgentStreamEvent) => void,
   signal?: AbortSignal
 ): Promise<{ text: string; toolCalls: AgentToolCall[]; quota: AgentQuotaSnapshot }> {
   const startedMs = Date.now()
-  const prepared = protocol.llmRequest(cfg, messages, tools, true)
+  const prepared = protocol.llmRequest(cfg, messages, tools, true, sessionId)
   const resp = await fetch(prepared.url, {
     method: prepared.method,
     headers: prepared.headers,
@@ -260,7 +261,7 @@ export async function streamLlmWithTools(
     if (signal?.aborted) throw new Error('Cancelled')
     let turn: { text: string; toolCalls: AgentToolCall[]; quota: AgentQuotaSnapshot }
     try {
-      turn = await streamLlmOnce(protocol, cfg, history, tools, onEvent, signal)
+      turn = await streamLlmOnce(protocol, cfg, history, tools, sessionId, onEvent, signal)
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err)
       onEvent({ type: 'failed', error: msg })
@@ -309,12 +310,13 @@ export async function streamLlmWithTools(
 export async function completeJson(
   cfg: AgentProviderConfig,
   systemPrompt: string,
-  userPrompt: string
+  userPrompt: string,
+  sessionId?: string | null
 ): Promise<{ json: Record<string, unknown>; quota: AgentQuotaSnapshot }> {
   const protocol = resolveProtocol(cfg.provider)
   const startedMs = Date.now()
   const { body, headers } = await sendJsonRequest(
-    protocol.completionRequest(cfg, systemPrompt, userPrompt),
+    protocol.completionRequest(cfg, systemPrompt, userPrompt, sessionId),
     cfg.provider
   )
   const quota = buildHttpQuotaSnapshot(cfg.provider, cfg.model, headers, body, startedMs)

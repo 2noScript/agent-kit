@@ -54,13 +54,15 @@ fn console_human_input_and_quota_helpers_behave_deterministically() {
     assert_eq!(snap.remaining_percent, Some(0.0));
 
     let typing = plan_human_typing("hello", Some(80.0));
-    let rendered: String = typing
-        .into_iter()
-        .filter_map(|step| match step.action {
-            TypingAction::Char(ch) => Some(ch),
-            TypingAction::Backspace => None,
-        })
-        .collect();
+    let mut rendered = String::new();
+    for step in typing {
+        match step.action {
+            TypingAction::Char(ch) => rendered.push(ch),
+            TypingAction::Backspace => {
+                rendered.pop();
+            }
+        }
+    }
     assert_eq!(rendered, "hello");
 
     let hold = plan_human_hold(200);
@@ -125,7 +127,7 @@ async fn inspect_provider_complete_json_fail_fast_and_events_serialize() {
         ..Default::default()
     };
     let err = client
-        .complete_json(&legacy_cfg, "system", "Check")
+        .complete_json(&legacy_cfg, "system", "Check", None)
         .await
         .expect_err("unsupported HTTP provider must fail fast");
     assert!(err.contains("Unsupported HTTP LLM provider"));

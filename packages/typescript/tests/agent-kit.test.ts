@@ -67,7 +67,9 @@ describe('agent-kit TypeScript SDK', () => {
       autoApproveTools: true,
     }
     const proto = resolveProtocol('custom')
-    expect(proto.completionRequest(cfg, 'sys', 'usr').url).toBe('https://api.example.com/v1/chat/completions')
+    const completionReq = proto.completionRequest(cfg, 'sys', 'usr', 'sess-json-1')
+    expect(completionReq.url).toBe('https://api.example.com/v1/chat/completions')
+    expect(completionReq.headers['X-Session-Id']).toBe('sess-json-1')
     for (const legacy of ['openai', 'anthropic', 'gemini', 'grok', 'unknown-http']) {
       expect(() => resolveProtocol(legacy)).toThrow('Unsupported HTTP LLM provider')
     }

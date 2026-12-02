@@ -160,8 +160,8 @@ class CodexProvider:
             args.extend(["-m", req.model.strip()])
         if req.effort and req.effort.strip() and req.effort.strip() != "default":
             args.extend(["-c", f'model_reasoning_effort="{req.effort.strip()}"'])
-        if req.external_session_id and req.external_session_id.strip():
-            args.extend(["resume", req.external_session_id.strip(), prompt])
+        if req.session_id and req.session_id.strip():
+            args.extend(["resume", req.session_id.strip(), prompt])
         else:
             args.append(prompt)
 

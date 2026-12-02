@@ -142,8 +142,8 @@ export class CodexProvider implements AgentProvider {
     if (req.effort?.trim() && req.effort.trim() !== 'default') {
       args.push('-c', `model_reasoning_effort="${req.effort.trim()}"`)
     }
-    if (req.externalSessionId?.trim()) {
-      args.push('resume', req.externalSessionId.trim(), prompt)
+    if (req.sessionId?.trim()) {
+      args.push('resume', req.sessionId.trim(), prompt)
     } else {
       args.push(prompt)
     }

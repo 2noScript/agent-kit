@@ -25,7 +25,7 @@ impl AgentToolExecutor for RecordingExecutor {
     }
 }
 
-async fn read_http_body(stream: &mut tokio::net::TcpStream) -> String {
+async fn read_http_request(stream: &mut tokio::net::TcpStream) -> (String, String) {
     let mut buf = Vec::new();
     let mut chunk = [0u8; 4096];
     let mut header_end = None;
@@ -51,10 +51,21 @@ async fn read_http_body(stream: &mut tokio::net::TcpStream) -> String {
         }
         if let Some(end) = header_end {
             if buf.len() >= end + content_len {
-                return String::from_utf8_lossy(&buf[end..end + content_len]).to_string();
+                let headers = String::from_utf8_lossy(&buf[..end]).to_string();
+                let body = String::from_utf8_lossy(&buf[end..end + content_len]).to_string();
+                return (headers, body);
             }
         }
     }
+}
+
+fn header_value(headers: &str, name: &str) -> Option<String> {
+    headers.lines().find_map(|line| {
+        let (k, v) = line.split_once(':')?;
+        k.trim()
+            .eq_ignore_ascii_case(name)
+            .then(|| v.trim().to_string())
+    })
 }
 
 #[test]
@@ -82,7 +93,9 @@ async fn stream_llm_executes_tools_and_guarantees_session_id_in_turn_result() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let captured_bodies: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
+    let captured_headers: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
     let bodies_srv = Arc::clone(&captured_bodies);
+    let headers_srv = Arc::clone(&captured_headers);
 
     let server = tokio::spawn(async move {
         let turn1_sse = concat!(
@@ -98,7 +111,8 @@ async fn stream_llm_executes_tools_and_guarantees_session_id_in_turn_result() {
 
         for body_sse in [turn1_sse, turn2_sse] {
             let (mut sock, _) = listener.accept().await.unwrap();
-            let raw_body = read_http_body(&mut sock).await;
+            let (raw_headers, raw_body) = read_http_request(&mut sock).await;
+            headers_srv.lock().unwrap().push(raw_headers);
             bodies_srv
                 .lock()
                 .unwrap()
@@ -191,6 +205,16 @@ async fn stream_llm_executes_tools_and_guarantees_session_id_in_turn_result() {
     let sent = captured_bodies.lock().unwrap();
     assert_eq!(sent.len(), 2);
     assert_eq!(sent[1]["messages"][3]["role"], "tool");
+    assert!(sent[0].get("session_id").is_none());
+
+    let sent_headers = captured_headers.lock().unwrap();
+    assert_eq!(sent_headers.len(), 2);
+    for hdrs in sent_headers.iter() {
+        assert_eq!(
+            header_value(hdrs, "x-session-id").as_deref(),
+            Some("chat-thread-99")
+        );
+    }
 }
 
 #[tokio::test]
@@ -204,7 +228,7 @@ async fn run_llm_generates_non_empty_session_id_and_fails_fast_without_executor(
 
         for body in [text_sse, tool_sse] {
             let (mut sock, _) = listener.accept().await.unwrap();
-            let _ = read_http_body(&mut sock).await;
+            let _ = read_http_request(&mut sock).await;
             let resp = format!(
                 "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
                 body.len(),

@@ -191,7 +191,7 @@ impl AgentProvider for HttpProvider {
             };
             validate_http_api_key(&cfg, requires_key)?;
             let session_id = req
-                .external_session_id
+                .session_id
                 .filter(|s| !s.trim().is_empty())
                 .or_else(|| {
                     let c = req.chat_id.trim();
@@ -233,18 +233,24 @@ fn resolve_llm_session_id(explicit: Option<&str>) -> String {
     }
 }
 
+struct StreamLlmCtx<'a> {
+    client: &'a reqwest::Client,
+    protocol: &'a dyn HttpProtocol,
+    cfg: &'a AgentProviderConfig,
+    session_id: &'a str,
+    events: &'a mpsc::UnboundedSender<AgentStreamEvent>,
+}
+
 async fn stream_llm_once(
-    client: &reqwest::Client,
-    protocol: &dyn HttpProtocol,
-    cfg: &AgentProviderConfig,
+    ctx: &StreamLlmCtx<'_>,
     messages: &[AgentLlmMessage],
     tools: &[crate::providers::types::AgentToolDefinition],
-    events: &mpsc::UnboundedSender<AgentStreamEvent>,
     mut cancel: watch::Receiver<bool>,
 ) -> Result<(String, Vec<crate::providers::types::AgentToolCall>, AgentQuotaSnapshot), String> {
     let started = std::time::Instant::now();
-    let resp = protocol
-        .llm_request(client, cfg, messages, tools, true)
+    let resp = ctx
+        .protocol
+        .llm_request(ctx.client, ctx.cfg, messages, tools, true, Some(ctx.session_id))
         .send()
         .await
         .map_err(|e| e.to_string())?;
@@ -252,14 +258,17 @@ async fn stream_llm_once(
         let status = resp.status();
         let body_text = resp.text().await.unwrap_or_default();
         let msg = if body_text.trim().is_empty() {
-            format!("{} returned HTTP {status}", cfg.provider)
+            format!("{} returned HTTP {status}", ctx.cfg.provider)
         } else {
-            format!("{} returned HTTP {status}: {}", cfg.provider, body_text.trim())
+            format!("{} returned HTTP {status}: {}", ctx.cfg.provider, body_text.trim())
         };
-        if let Some(snap) =
-            detect_quota_exhaustion_snapshot(&cfg.provider, Some(&resolved_model(cfg)), "provider_api", &msg)
-        {
-            let _ = events.send(AgentStreamEvent::QuotaUpdated { quota: snap });
+        if let Some(snap) = detect_quota_exhaustion_snapshot(
+            &ctx.cfg.provider,
+            Some(&resolved_model(ctx.cfg)),
+            "provider_api",
+            &msg,
+        ) {
+            let _ = ctx.events.send(AgentStreamEvent::QuotaUpdated { quota: snap });
         }
         return Err(msg);
     }
@@ -282,22 +291,28 @@ async fn stream_llm_once(
         };
         let bytes = chunk_res.map_err(|e| e.to_string())?;
         for ev in decoder.push(&bytes) {
-            if let Some(delta) = protocol.parse_llm_sse(ev.event.as_deref(), &ev.data, &mut state)? {
-                let _ = events.send(AgentStreamEvent::AnswerDelta { text: delta });
+            if let Some(delta) =
+                ctx.protocol
+                    .parse_llm_sse(ev.event.as_deref(), &ev.data, &mut state)?
+            {
+                let _ = ctx.events.send(AgentStreamEvent::AnswerDelta { text: delta });
             }
         }
     }
 
     for ev in decoder.finish() {
-        if let Some(delta) = protocol.parse_llm_sse(ev.event.as_deref(), &ev.data, &mut state)? {
-            let _ = events.send(AgentStreamEvent::AnswerDelta { text: delta });
+        if let Some(delta) =
+            ctx.protocol
+                .parse_llm_sse(ev.event.as_deref(), &ev.data, &mut state)?
+        {
+            let _ = ctx.events.send(AgentStreamEvent::AnswerDelta { text: delta });
         }
     }
 
     let (text, tool_calls, usage_payload) = state.into_turn()?;
     let quota = build_http_quota_snapshot(
-        &cfg.provider,
-        &resolved_model(cfg),
+        &ctx.cfg.provider,
+        &resolved_model(ctx.cfg),
         &headers,
         &usage_payload,
         started,
@@ -331,24 +346,24 @@ pub async fn stream_llm_with_tools(
     }
     history.extend(req.messages);
 
+    let ctx = StreamLlmCtx {
+        client,
+        protocol,
+        cfg,
+        session_id: &session_id,
+        events: &events,
+    };
     let max_rounds = req.max_tool_rounds.unwrap_or(8).clamp(1, 32);
     for _round in 0..max_rounds {
         if *cancel.borrow() {
             return Err("Cancelled".to_string());
         }
-        let (text, tool_calls, quota) = stream_llm_once(
-            client,
-            protocol,
-            cfg,
-            &history,
-            &req.tools,
-            &events,
-            cancel.clone(),
-        )
-        .await
-        .inspect_err(|err| {
-            let _ = events.send(AgentStreamEvent::Failed { error: err.clone() });
-        })?;
+        let (text, tool_calls, quota) =
+            stream_llm_once(&ctx, &history, &req.tools, cancel.clone())
+                .await
+                .inspect_err(|err| {
+                    let _ = events.send(AgentStreamEvent::Failed { error: err.clone() });
+                })?;
         let _ = events.send(AgentStreamEvent::QuotaUpdated {
             quota: quota.clone(),
         });
@@ -410,10 +425,11 @@ pub async fn complete_json(
     cfg: &AgentProviderConfig,
     system_prompt: &str,
     user_prompt: &str,
+    session_id: Option<&str>,
 ) -> Result<(Value, AgentQuotaSnapshot), String> {
     let protocol = resolve_protocol(&cfg.provider)?;
     let started = std::time::Instant::now();
-    let req = protocol.completion_request(client, cfg, system_prompt, user_prompt);
+    let req = protocol.completion_request(client, cfg, system_prompt, user_prompt, session_id);
     let (val, headers) = send_json_request(req, &cfg.provider).await?;
     let quota_snap =
         build_http_quota_snapshot(&cfg.provider, &cfg.model, &headers, &val, started);

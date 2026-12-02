@@ -115,7 +115,7 @@ export class AntigravityProvider implements AgentProvider {
     const args = ['-p', '--output-format', 'stream-json']
     if (req.autoApproveTools) args.push('--yolo')
     if (req.model?.trim()) args.push('-m', req.model.trim())
-    if (req.externalSessionId?.trim()) args.push('--resume', req.externalSessionId.trim())
+    if (req.sessionId?.trim()) args.push('--resume', req.sessionId.trim())
     args.push(composeTurnPrompt(req.systemContext, req.prompt))
 
     const state = { sessionId: null as string | null, latestText: '', error: null as string | null }

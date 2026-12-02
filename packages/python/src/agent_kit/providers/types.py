@@ -187,7 +187,7 @@ class AgentTurnRequest:
     system_context: str = ""
     model: str | None = None
     effort: str | None = None
-    external_session_id: str | None = None
+    session_id: str | None = None
     working_dir: str = "."
     auto_approve_tools: bool = False
 

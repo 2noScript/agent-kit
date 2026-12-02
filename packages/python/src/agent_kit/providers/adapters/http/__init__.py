@@ -167,7 +167,7 @@ class HttpProvider:
             auto_approve_tools=req.auto_approve_tools,
         )
         sid = (
-            (req.external_session_id.strip() if req.external_session_id else "")
+            (req.session_id.strip() if req.session_id else "")
             or req.chat_id.strip()
             or next_generated_session_id("llm")
         )
@@ -271,7 +271,7 @@ def stream_llm_with_tools(
     for _round in range(max_rounds):
         if cancelled is not None and cancelled():
             raise RuntimeError("Cancelled")
-        turn_req = replace(req, messages=history, system_context="")
+        turn_req = replace(req, session_id=session_id, messages=history, system_context="")
         text, tool_calls, quota = _stream_llm_once(resolved_cfg, turn_req, on_event, cancelled)
         if quota is not None:
             last_quota = quota
@@ -305,11 +305,12 @@ def complete_json(
     cfg: AgentProviderConfig,
     system_prompt: str,
     user_prompt: str,
+    session_id: str | None = None,
 ) -> tuple[dict[str, Any], AgentQuotaSnapshot]:
     protocol = resolve_protocol(cfg.provider)
     started = time.monotonic()
     val, headers = _send_json_request(
-        protocol.completion_request(cfg, system_prompt, user_prompt),
+        protocol.completion_request(cfg, system_prompt, user_prompt, session_id),
         cfg.provider,
     )
     quota = build_http_quota_snapshot(cfg.provider, cfg.model, headers, val, started)

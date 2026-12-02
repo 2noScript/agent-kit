@@ -153,7 +153,7 @@ export class OpenCodeProvider implements AgentProvider {
     if (!binary) throw new Error(`OpenCode CLI is not installed. Run \`${spec.installCommand}\` first.`)
     const args = ['run', '--format', 'json']
     if (req.model?.trim()) args.push('-m', req.model.trim())
-    if (req.externalSessionId?.trim()) args.push('--session', req.externalSessionId.trim())
+    if (req.sessionId?.trim()) args.push('--session', req.sessionId.trim())
     args.push(composeTurnPrompt(req.systemContext, req.prompt))
 
     const state = { sessionId: null as string | null, chunks: [] as string[], error: null as string | null }

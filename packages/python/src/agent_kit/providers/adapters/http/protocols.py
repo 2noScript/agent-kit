@@ -73,7 +73,13 @@ def resolved_model(cfg: AgentProviderConfig) -> str:
 class HttpProtocol(Protocol):
     def models_request(self, cfg: AgentProviderConfig) -> PreparedHttpRequest: ...
     def parse_models(self, val: dict[str, Any], default_model: str, provider_id: str) -> list[AgentModelOption]: ...
-    def completion_request(self, cfg: AgentProviderConfig, system_prompt: str, user_prompt: str) -> PreparedHttpRequest: ...
+    def completion_request(
+        self,
+        cfg: AgentProviderConfig,
+        system_prompt: str,
+        user_prompt: str,
+        session_id: str | None = None,
+    ) -> PreparedHttpRequest: ...
     def extract_completion_text(self, val: dict[str, Any]) -> str: ...
     def llm_request(self, cfg: AgentProviderConfig, req: AgentLlmRequest) -> PreparedHttpRequest: ...
     def parse_llm_sse(self, ev: SseEvent, state: SseLlmState) -> str | None: ...
@@ -136,7 +142,13 @@ class OpenAiCompatProtocol:
     def parse_models(self, val: dict[str, Any], default_model: str, provider_id: str) -> list[AgentModelOption]:
         return _parse_data_array_models(val, default_model, provider_id)
 
-    def completion_request(self, cfg: AgentProviderConfig, system_prompt: str, user_prompt: str) -> PreparedHttpRequest:
+    def completion_request(
+        self,
+        cfg: AgentProviderConfig,
+        system_prompt: str,
+        user_prompt: str,
+        session_id: str | None = None,
+    ) -> PreparedHttpRequest:
         base = _normalized_base_url(cfg.base_url, self.default_base_url)
         payload: dict[str, Any] = {
             "model": resolved_model(cfg),
@@ -152,6 +164,9 @@ class OpenAiCompatProtocol:
         headers = {"Content-Type": "application/json"}
         if cfg.api_key.strip():
             headers["Authorization"] = f"Bearer {cfg.api_key}"
+        sid = session_id.strip() if session_id else ""
+        if sid:
+            headers["X-Session-Id"] = sid
         return PreparedHttpRequest(
             url=f"{base}/chat/completions",
             method="POST",
@@ -227,6 +242,9 @@ class OpenAiCompatProtocol:
         headers = {"Content-Type": "application/json"}
         if cfg.api_key.strip():
             headers["Authorization"] = f"Bearer {cfg.api_key}"
+        sid = req.session_id.strip() if req.session_id else ""
+        if sid:
+            headers["X-Session-Id"] = sid
         return PreparedHttpRequest(
             url=f"{base}/chat/completions",
             method="POST",

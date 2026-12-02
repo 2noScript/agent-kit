@@ -56,8 +56,9 @@ class AgentKitPythonTests(unittest.TestCase):
 
     def test_builds_http_protocol_requests_and_rejects_unsupported_http(self) -> None:
         cfg = AgentProviderConfig(provider="custom", base_url="https://api.example.com/v1", model="gpt-4o-mini", api_key="test-key")
-        req = resolve_protocol("custom").completion_request(cfg, "sys", "usr")
+        req = resolve_protocol("custom").completion_request(cfg, "sys", "usr", session_id="sess-py-1")
         self.assertEqual(req.url, "https://api.example.com/v1/chat/completions")
+        self.assertEqual(req.headers.get("X-Session-Id"), "sess-py-1")
         for legacy in ("openai", "anthropic", "gemini", "grok", "unknown-http"):
             with self.assertRaises(ValueError):
                 resolve_protocol(legacy)
