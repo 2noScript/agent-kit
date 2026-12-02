@@ -94,6 +94,12 @@ export interface AgentTurnRequest {
   autoApproveTools: boolean
 }
 
+export interface AgentTurnResult {
+  answer: string
+  sessionId: string | null
+  quota: AgentQuotaSnapshot | null
+}
+
 export type AgentStreamEvent =
   | { type: 'session_started'; sessionId: string }
   | { type: 'step'; action: string; text: string; url: string | null }

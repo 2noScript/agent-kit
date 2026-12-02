@@ -143,6 +143,29 @@ describe('agent-kit TypeScript SDK', () => {
     expect(planHumanHold(500).holdMs).toBeGreaterThanOrEqual(500)
 
     const client = new AgentClient('test-app')
+    expect(() => client.detachMcp('grok')).toThrow('direct HTTP completions')
+    const desc = await client.inspectProvider('openai', {
+      provider: 'openai',
+      baseUrl: '',
+      model: '',
+      effort: '',
+      apiKey: '',
+      maxSteps: 2,
+      autoApproveTools: true,
+    })
+    expect(desc.id).toBe('openai')
+    await expect(
+      client.inspectProvider('nonexistent', {
+        provider: 'openai',
+        baseUrl: '',
+        model: '',
+        effort: '',
+        apiKey: '',
+        maxSteps: 2,
+        autoApproveTools: true,
+      })
+    ).rejects.toThrow('Unknown agent provider')
+
     const host: AgentToolHost = {
       observe: async () => ({
         url: 'https://example.com',

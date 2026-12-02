@@ -43,6 +43,9 @@ pub trait AgentProvider: Send + Sync {
     /// Configure the caller's MCP endpoint for this platform if it supports MCP.
     fn attach_mcp(&self, mcp_server_name: &str, mcp_url: &str) -> Result<(), String>;
 
+    /// Remove the caller's MCP endpoint from this platform's configuration if supported.
+    fn detach_mcp(&self, mcp_server_name: &str) -> Result<(), String>;
+
     /// Execute one chat turn through this platform and stream normalized `AgentStreamEvent`s.
     fn execute_turn<'a>(
         &'a self,

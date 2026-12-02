@@ -2,7 +2,7 @@ import { existsSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { getCliProviderSpec } from '../../catalog'
-import { installMcpServer } from '../../mcp-agents'
+import { installMcpServer, uninstallMcpServer } from '../../mcp-agents'
 import {
   CLI_CAPABILITIES,
   compactSummary,
@@ -97,6 +97,10 @@ export class AntigravityProvider implements AgentProvider {
 
   attachMcp(mcpServerName: string, mcpUrl: string): void {
     installMcpServer('antigravity', mcpServerName, mcpUrl)
+  }
+
+  detachMcp(mcpServerName: string): void {
+    uninstallMcpServer('antigravity', mcpServerName)
   }
 
   async executeTurn(

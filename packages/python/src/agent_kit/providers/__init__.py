@@ -41,6 +41,14 @@ def get_provider(provider_id: str) -> AgentProvider:
     raise KeyError(f"Unknown agent provider: {provider_id}")
 
 
+def inspect_provider(
+    provider_id: str,
+    cfg: AgentProviderConfig,
+    mcp_server_name: str,
+) -> AgentProviderDescriptor:
+    return get_provider(provider_id).inspect_status(cfg, mcp_server_name)
+
+
 def list_providers(
     cfg: AgentProviderConfig,
     mcp_server_name: str,
@@ -50,6 +58,10 @@ def list_providers(
 
 def attach_provider_mcp(provider_id: str, mcp_server_name: str, mcp_url: str) -> None:
     get_provider(provider_id).attach_mcp(mcp_server_name, mcp_url)
+
+
+def detach_provider_mcp(provider_id: str, mcp_server_name: str) -> None:
+    get_provider(provider_id).detach_mcp(mcp_server_name)
 
 
 def list_provider_models(provider_id: str, cfg: AgentProviderConfig) -> list[AgentModelOption]:

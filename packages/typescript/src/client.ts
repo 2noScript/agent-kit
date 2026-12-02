@@ -6,7 +6,9 @@ import {
 } from './mcp-agents'
 import {
   attachProviderMcp,
+  detachProviderMcp,
   getProvider,
+  inspectProvider,
   inspectProviderQuota,
   listProviderModels,
   listProviders,
@@ -21,7 +23,11 @@ import {
   type AgentQuotaSnapshot,
   type AgentStreamEvent,
   type AgentTurnRequest,
+  type AgentTurnResult,
 } from './providers/types'
+
+export type AgentTurnInput = Pick<AgentTurnRequest, 'prompt'> &
+  Partial<Omit<AgentTurnRequest, 'prompt'>>
 
 export interface HostObservation {
   url: string | null
@@ -79,6 +85,10 @@ export class AgentClient {
     return getProvider(providerId)
   }
 
+  async inspectProvider(providerId: string, cfg: AgentProviderConfig): Promise<AgentProviderDescriptor> {
+    return await inspectProvider(providerId, cfg, this.serverName)
+  }
+
   async listProviders(cfg: AgentProviderConfig): Promise<AgentProviderDescriptor[]> {
     return await listProviders(cfg, this.serverName)
   }
@@ -97,6 +107,10 @@ export class AgentClient {
 
   attachMcp(providerId: string, mcpUrl: string): void {
     attachProviderMcp(providerId, this.serverName, mcpUrl)
+  }
+
+  detachMcp(providerId: string): void {
+    detachProviderMcp(providerId, this.serverName)
   }
 
   listMcpAgents(): McpAgentInfo[] {
@@ -121,14 +135,69 @@ export class AgentClient {
 
   async executeTurn(
     providerId: string,
-    req: AgentTurnRequest,
+    req: AgentTurnInput,
     onEvent: (event: AgentStreamEvent) => void,
     signal?: AbortSignal
   ): Promise<void> {
-    const normalized: AgentTurnRequest = req.mcpServerName.trim()
-      ? req
-      : { ...req, mcpServerName: this.serverName }
+    const normalized: AgentTurnRequest = {
+      chatId: req.chatId ?? '',
+      turnId: req.turnId ?? '',
+      contextId: req.contextId ?? '',
+      contextName: req.contextName ?? '',
+      prompt: req.prompt,
+      systemContext: req.systemContext ?? '',
+      model: req.model ?? null,
+      effort: req.effort ?? null,
+      externalSessionId: req.externalSessionId ?? null,
+      mcpUrl: req.mcpUrl ?? '',
+      mcpServerName: req.mcpServerName?.trim() ? req.mcpServerName : this.serverName,
+      workingDir: req.workingDir?.trim() ? req.workingDir : '.',
+      autoApproveTools: req.autoApproveTools ?? false,
+    }
     await this.provider(providerId).executeTurn(normalized, onEvent, signal)
+  }
+
+  async runTurn(
+    providerId: string,
+    req: AgentTurnInput,
+    signal?: AbortSignal
+  ): Promise<AgentTurnResult> {
+    const state: {
+      sessionId: string | null
+      quota: AgentQuotaSnapshot | null
+      completed: { answer: string; sessionId: string | null } | null
+      failure: string | null
+    } = {
+      sessionId: null,
+      quota: null,
+      completed: null,
+      failure: null,
+    }
+
+    await this.executeTurn(
+      providerId,
+      req,
+      (ev) => {
+        if (ev.type === 'session_started') {
+          state.sessionId = ev.sessionId
+        } else if (ev.type === 'quota_updated') {
+          state.quota = ev.quota
+        } else if (ev.type === 'completed') {
+          state.completed = { answer: ev.answer, sessionId: ev.sessionId ?? state.sessionId }
+        } else if (ev.type === 'failed') {
+          state.failure = ev.error
+        }
+      },
+      signal
+    )
+
+    if (state.failure) throw new Error(state.failure)
+    if (!state.completed) throw new Error('Provider turn finished without completion event')
+    return {
+      answer: state.completed.answer,
+      sessionId: state.completed.sessionId,
+      quota: state.quota,
+    }
   }
 
   async runHostLoop(

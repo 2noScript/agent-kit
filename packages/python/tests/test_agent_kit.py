@@ -149,6 +149,13 @@ class AgentKitPythonTests(unittest.TestCase):
         self.assertGreaterEqual(plan_human_hold(500).hold_ms, 500)
 
         client = AgentClient("test-app")
+        desc = client.inspect_provider("openai", AgentProviderConfig(provider="openai"))
+        self.assertEqual(desc.id, "openai")
+        with self.assertRaises(KeyError):
+            client.inspect_provider("unknown-agent", AgentProviderConfig(provider="openai"))
+        with self.assertRaisesRegex(RuntimeError, "direct HTTP completions"):
+            client.detach_mcp("grok")
+
         loop_events: list[HostLoopEvent] = []
         outcome = client.run_host_loop(
             AgentProviderConfig(provider="openai", model="gpt-4o-mini", max_steps=2),

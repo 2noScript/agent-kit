@@ -51,6 +51,16 @@ pub fn get_provider(id: &str) -> Result<&'static dyn AgentProvider, String> {
         .ok_or_else(|| format!("Unknown agent provider: {id}"))
 }
 
+/// Inspect live status for one registered platform through the unified trait.
+pub async fn inspect_provider(
+    id: &str,
+    cfg: &AgentProviderConfig,
+    mcp_server_name: &str,
+) -> Result<AgentProviderDescriptor, String> {
+    let provider = get_provider(id)?;
+    Ok(provider.inspect_status(cfg, mcp_server_name).await)
+}
+
 /// Inspect live status for every registered platform through the unified trait.
 pub async fn list_providers(
     cfg: &AgentProviderConfig,
@@ -71,6 +81,12 @@ pub fn attach_provider_mcp(
 ) -> Result<(), String> {
     let provider = get_provider(id)?;
     provider.attach_mcp(mcp_server_name, mcp_url)
+}
+
+/// Detach the caller's MCP endpoint from a platform through the unified trait.
+pub fn detach_provider_mcp(id: &str, mcp_server_name: &str) -> Result<(), String> {
+    let provider = get_provider(id)?;
+    provider.detach_mcp(mcp_server_name)
 }
 
 /// Fetch selectable models for a platform through the unified trait.

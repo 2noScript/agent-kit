@@ -198,6 +198,13 @@ impl AgentProvider for HttpProvider {
         ))
     }
 
+    fn detach_mcp(&self, _mcp_server_name: &str) -> Result<(), String> {
+        Err(format!(
+            "Provider '{}' uses direct HTTP completions and does not require external MCP setup",
+            self.id
+        ))
+    }
+
     fn execute_turn<'a>(
         &'a self,
         _req: AgentTurnRequest,

@@ -2,7 +2,7 @@ import { existsSync, readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { getCliProviderSpec } from '../../catalog'
-import { installMcpServer } from '../../mcp-agents'
+import { installMcpServer, uninstallMcpServer } from '../../mcp-agents'
 import {
   CLI_CAPABILITIES,
   compactSummary,
@@ -162,6 +162,10 @@ export class GrokCliProvider implements AgentProvider {
 
   attachMcp(mcpServerName: string, mcpUrl: string): void {
     installMcpServer('grok-cli', mcpServerName, mcpUrl)
+  }
+
+  detachMcp(mcpServerName: string): void {
+    uninstallMcpServer('grok-cli', mcpServerName)
   }
 
   async executeTurn(

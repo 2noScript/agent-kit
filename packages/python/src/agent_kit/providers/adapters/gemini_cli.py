@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from ...catalog import get_cli_provider_spec
-from ...mcp_agents import install_mcp_server
+from ...mcp_agents import install_mcp_server, uninstall_mcp_server
 from ..cli_common import (
     CLI_CAPABILITIES,
     compact_summary,
@@ -98,6 +98,9 @@ class GeminiCliProvider:
 
     def attach_mcp(self, mcp_server_name: str, mcp_url: str) -> None:
         install_mcp_server("gemini-cli", mcp_server_name, mcp_url)
+
+    def detach_mcp(self, mcp_server_name: str) -> None:
+        uninstall_mcp_server("gemini-cli", mcp_server_name)
 
     def execute_turn(
         self,

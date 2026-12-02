@@ -22,6 +22,7 @@ pub struct TypingStep {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct TremorMove {
     pub at_ms: u64,
     pub dx: f64,
@@ -29,6 +30,7 @@ pub struct TremorMove {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct HoldPlan {
     pub settle_ms: u64,
     pub hold_ms: u64,

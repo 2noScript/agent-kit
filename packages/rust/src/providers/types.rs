@@ -259,7 +259,7 @@ pub struct AgentProviderDescriptor {
 }
 
 /// Unified turn input passed through the single `AgentProvider` trait boundary.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct AgentTurnRequest {
     pub chat_id: String,
     pub turn_id: String,
@@ -276,9 +276,32 @@ pub struct AgentTurnRequest {
     pub auto_approve_tools: bool,
 }
 
+impl AgentTurnRequest {
+    /// Creates a minimal turn request with only a prompt; unset fields use safe defaults.
+    pub fn new(prompt: impl Into<String>) -> Self {
+        Self {
+            prompt: prompt.into(),
+            ..Default::default()
+        }
+    }
+}
+
+/// Aggregated result returned by `AgentClient::run_turn`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentTurnResult {
+    pub answer: String,
+    pub session_id: Option<String>,
+    pub quota: Option<AgentQuotaSnapshot>,
+}
+
 /// Normalized streaming event emitted by every external agent adapter back to `agent_runtime`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
+#[serde(
+    tag = "type",
+    rename_all = "snake_case",
+    rename_all_fields = "camelCase"
+)]
 #[allow(clippy::large_enum_variant)]
 pub enum AgentStreamEvent {
     SessionStarted {

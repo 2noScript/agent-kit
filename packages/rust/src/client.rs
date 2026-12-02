@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::path::PathBuf;
 
 use futures_util::future::BoxFuture;
 use serde_json::Value;
@@ -12,6 +13,7 @@ use crate::providers::provider::AgentProvider;
 use crate::providers::types::{
     detect_quota_exhaustion_snapshot, AgentModelOption, AgentProviderConfig,
     AgentProviderDescriptor, AgentQuotaSnapshot, AgentStreamEvent, AgentTurnRequest,
+    AgentTurnResult,
 };
 
 /// Observation captured by an application host (Browser, Editor, etc.) before each HTTP LLM step.
@@ -110,6 +112,7 @@ pub enum HostLoopEvent {
 #[derive(Debug, Clone)]
 pub struct AgentClient {
     mcp_server_name: String,
+    http: reqwest::Client,
 }
 
 impl AgentClient {
@@ -117,6 +120,15 @@ impl AgentClient {
     pub fn new(mcp_server_name: impl Into<String>) -> Self {
         Self {
             mcp_server_name: mcp_server_name.into(),
+            http: reqwest::Client::new(),
+        }
+    }
+
+    /// Creates a new `AgentClient` using a caller-supplied `reqwest::Client` (e.g. custom proxy/timeout).
+    pub fn with_http_client(mcp_server_name: impl Into<String>, http: reqwest::Client) -> Self {
+        Self {
+            mcp_server_name: mcp_server_name.into(),
+            http,
         }
     }
 
@@ -124,9 +136,22 @@ impl AgentClient {
         &self.mcp_server_name
     }
 
+    pub fn http_client(&self) -> &reqwest::Client {
+        &self.http
+    }
+
     /// Resolves a registered provider strictly by canonical ID (no cross-provider fallback).
     pub fn provider(&self, provider_id: &str) -> Result<&'static dyn AgentProvider, String> {
         providers::get_provider(provider_id)
+    }
+
+    /// Inspects live readiness and MCP attachment for a single registered provider.
+    pub async fn inspect_provider(
+        &self,
+        provider_id: &str,
+        cfg: &AgentProviderConfig,
+    ) -> Result<AgentProviderDescriptor, String> {
+        providers::inspect_provider(provider_id, cfg, &self.mcp_server_name).await
     }
 
     /// Lists live status descriptors across all registered HTTP and CLI providers.
@@ -161,6 +186,11 @@ impl AgentClient {
         providers::attach_provider_mcp(provider_id, &self.mcp_server_name, mcp_url)
     }
 
+    /// Removes the host application's MCP endpoint from an external CLI provider.
+    pub fn detach_mcp(&self, provider_id: &str) -> Result<(), String> {
+        providers::detach_provider_mcp(provider_id, &self.mcp_server_name)
+    }
+
     /// Lists detected external MCP agent clients and whether this app's server is connected.
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     pub fn list_mcp_agents(&self) -> Vec<McpAgentInfo> {
@@ -182,12 +212,11 @@ impl AgentClient {
     /// Executes a single JSON-mode HTTP completion using the configured HTTP provider.
     pub async fn complete_json(
         &self,
-        client: &reqwest::Client,
         cfg: &AgentProviderConfig,
         system_prompt: &str,
         user_prompt: &str,
     ) -> Result<(Value, AgentQuotaSnapshot), String> {
-        complete_json(client, cfg, system_prompt, user_prompt).await
+        complete_json(&self.http, cfg, system_prompt, user_prompt).await
     }
 
     /// Runs a streaming turn on any external CLI provider.
@@ -201,14 +230,56 @@ impl AgentClient {
         if req.mcp_server_name.trim().is_empty() {
             req.mcp_server_name = self.mcp_server_name.clone();
         }
+        if req.working_dir.as_os_str().is_empty() {
+            req.working_dir = PathBuf::from(".");
+        }
         let provider = self.provider(provider_id)?;
         provider.execute_turn(req, events, cancel).await
+    }
+
+    /// Runs a single external CLI turn to completion and returns its aggregated result.
+    pub async fn run_turn(
+        &self,
+        provider_id: &str,
+        req: AgentTurnRequest,
+    ) -> Result<AgentTurnResult, String> {
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let (_cancel_tx, cancel_rx) = watch::channel(false);
+        self.execute_turn(provider_id, req, tx, cancel_rx).await?;
+
+        let mut session_id: Option<String> = None;
+        let mut quota: Option<AgentQuotaSnapshot> = None;
+        let mut completed: Option<(String, Option<String>)> = None;
+        while let Some(ev) = rx.recv().await {
+            match ev {
+                AgentStreamEvent::SessionStarted { session_id: sid } => {
+                    session_id = Some(sid);
+                }
+                AgentStreamEvent::QuotaUpdated { quota: q } => {
+                    quota = Some(q);
+                }
+                AgentStreamEvent::Completed {
+                    answer,
+                    session_id: sid,
+                } => {
+                    completed = Some((answer, sid.or(session_id.take())));
+                }
+                AgentStreamEvent::Failed { error } => return Err(error),
+                AgentStreamEvent::Step { .. } | AgentStreamEvent::AnswerDelta { .. } => {}
+            }
+        }
+        let (answer, sid) =
+            completed.ok_or_else(|| "Provider turn finished without completion event".to_string())?;
+        Ok(AgentTurnResult {
+            answer,
+            session_id: sid.or(session_id),
+            quota,
+        })
     }
 
     /// Runs a built-in HTTP JSON action loop driven by a host-supplied `AgentToolHost`.
     pub async fn run_host_loop(
         &self,
-        client: &reqwest::Client,
         cfg: &AgentProviderConfig,
         host: &dyn AgentToolHost,
         loop_cfg: AgentHostLoopConfig,
@@ -236,7 +307,7 @@ impl AgentClient {
             let (system_prompt, user_prompt) =
                 host.build_prompts(&loop_cfg.goal, &history, &obs);
             let (plan, quota) = match self
-                .complete_json(client, cfg, &system_prompt, &user_prompt)
+                .complete_json(cfg, &system_prompt, &user_prompt)
                 .await
             {
                 Ok(res) => res,
@@ -375,7 +446,6 @@ mod tests {
     #[tokio::test]
     async fn run_host_loop_handles_pause_and_cancellation() {
         let client = AgentClient::new("test-editor");
-        let http = reqwest::Client::new();
         let cfg = AgentProviderConfig {
             provider: "openai".to_string(),
             max_steps: 3,
@@ -389,7 +459,6 @@ mod tests {
         let (_cancel_tx, cancel_rx) = watch::channel(false);
         let outcome = client
             .run_host_loop(
-                &http,
                 &cfg,
                 &host_pause,
                 AgentHostLoopConfig {
@@ -417,7 +486,6 @@ mod tests {
         let (_cancel_tx2, cancel_rx2) = watch::channel(true);
         let cancelled = client
             .run_host_loop(
-                &http,
                 &cfg,
                 &host_idle,
                 AgentHostLoopConfig {

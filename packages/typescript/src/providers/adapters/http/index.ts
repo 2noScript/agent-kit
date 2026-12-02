@@ -134,6 +134,12 @@ export class HttpProvider implements AgentProvider {
     )
   }
 
+  detachMcp(): void {
+    throw new Error(
+      `Provider '${this.providerId}' uses direct HTTP completions and does not require external MCP setup`
+    )
+  }
+
   async executeTurn(_req: AgentTurnRequest, _onEvent: (event: AgentStreamEvent) => void): Promise<void> {
     throw new Error(`Direct HTTP provider '${this.providerId}' executes via completeJson / runHostLoop`)
   }

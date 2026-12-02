@@ -39,6 +39,14 @@ export function getProvider(id: string): AgentProvider {
   return found
 }
 
+export async function inspectProvider(
+  id: string,
+  cfg: AgentProviderConfig,
+  mcpServerName: string
+): Promise<AgentProviderDescriptor> {
+  return await getProvider(id).inspectStatus(cfg, mcpServerName)
+}
+
 export async function listProviders(
   cfg: AgentProviderConfig,
   mcpServerName: string
@@ -48,6 +56,10 @@ export async function listProviders(
 
 export function attachProviderMcp(id: string, mcpServerName: string, mcpUrl: string): void {
   getProvider(id).attachMcp(mcpServerName, mcpUrl)
+}
+
+export function detachProviderMcp(id: string, mcpServerName: string): void {
+  getProvider(id).detachMcp(mcpServerName)
 }
 
 export async function listProviderModels(id: string, cfg: AgentProviderConfig): Promise<AgentModelOption[]> {

@@ -83,7 +83,12 @@ src/                           # (`src/agent_kit/` for Python)
   - Lookup must fail fast with a clear error when given an unknown provider ID.
 - **Canonical MCP client IDs**:
   - `claude-desktop`, `claude-code`, `cursor`, `vscode`, `zed`, `cline-cli`, `cline`, `codex`, `gemini-cli`, `github-copilot-cli`, `goose`, `antigravity`, `opencode`, `grok-cli`, `mcporter`
-- **Serialized wire keys**: Use `camelCase` for cross-process JSON contracts (`providerId`, `defaultModel`, `remainingPercent`) so payloads match cleanly across Rust, TypeScript, and Python.
+- **Serialized wire keys**: Use `camelCase` for cross-process JSON contracts (`providerId`, `defaultModel`, `remainingPercent`, `displayName`, `sessionId`, `settleMs`) so payloads match cleanly across Rust, TypeScript, and Python.
+- **Canonical `AgentClient` API contract** (`snake_case` in Rust/Python $\leftrightarrow$ `camelCase` in TypeScript/JS):
+  - Provider discovery & readiness: `provider`, `inspect_provider` / `inspectProvider`, `list_providers` / `listProviders`, `list_models` / `listModels`, `inspect_quota` / `inspectQuota`
+  - Provider MCP registration: `attach_mcp` / `attachMcp`, `detach_mcp` / `detachMcp`
+  - External MCP client setup: `list_mcp_agents` / `listMcpAgents`, `install_mcp_server` / `installMcpServer`, `uninstall_mcp_server` / `uninstallMcpServer`
+  - Execution: `complete_json` / `completeJson`, `execute_turn` / `executeTurn` (streaming), `run_turn` / `runTurn` (one-shot), `run_host_loop` / `runHostLoop`
 
 ## 5. Checklist for Adding a New Language Package
 

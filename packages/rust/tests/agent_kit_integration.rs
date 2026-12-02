@@ -2,9 +2,10 @@ use std::collections::HashMap;
 
 use agent_kit::console::AgentConsoleService;
 use agent_kit::human_input::{plan_human_hold, plan_human_typing, TypingAction};
+use agent_kit::mcp_agents::McpAgentInfo;
 use agent_kit::providers::types::{
     detect_quota_exhaustion_snapshot, quota_status_for_percent, AgentProviderConfig,
-    AgentStreamEvent,
+    AgentStreamEvent, AgentTurnRequest,
 };
 use agent_kit::{
     AgentClient, AgentHostLoopConfig, AgentToolHost, HostLoopEvent, HostLoopOutcome,
@@ -74,10 +75,17 @@ fn canonical_providers_and_strict_rejection_work_from_public_api() {
         assert_eq!(client.provider(id).unwrap().id(), id);
     }
     assert!(client.provider("invalid-alias").is_err());
+    assert!(client.detach_mcp("openai").is_err());
+
+    let minimal_req = AgentTurnRequest::new("Hello");
+    assert_eq!(minimal_req.prompt, "Hello");
 
     let agents = client.list_mcp_agents();
     assert!(agents.iter().any(|a| a.id == "grok-cli"));
     assert!(agents.iter().any(|a| a.id == "codex"));
+    let agent_json = serde_json::to_value(&agents[0]).expect("serialize McpAgentInfo");
+    assert!(agent_json.get("displayName").is_some());
+    let _typed: McpAgentInfo = serde_json::from_value(agent_json).expect("deserialize McpAgentInfo");
 }
 
 #[test]
@@ -110,7 +118,6 @@ fn console_human_input_and_quota_helpers_behave_deterministically() {
 #[tokio::test]
 async fn host_loop_stops_on_immediate_pause() {
     let client = AgentClient::new("test-suite");
-    let http = reqwest::Client::new();
     let cfg = AgentProviderConfig {
         provider: "openai".to_string(),
         max_steps: 2,
@@ -119,9 +126,12 @@ async fn host_loop_stops_on_immediate_pause() {
     let (tx, mut rx) = mpsc::unbounded_channel();
     let (_cancel_tx, cancel_rx) = watch::channel(false);
 
+    let desc = client.inspect_provider("openai", &cfg).await.expect("inspect_provider");
+    assert_eq!(desc.id, "openai");
+    assert!(client.inspect_provider("nonexistent", &cfg).await.is_err());
+
     let outcome = client
         .run_host_loop(
-            &http,
             &cfg,
             &DummyHost,
             AgentHostLoopConfig {
@@ -179,17 +189,24 @@ impl AgentToolHost for CompletionHost {
 
 #[tokio::test]
 async fn http_host_loop_fails_fast_without_api_key_and_events_serialize() {
-    let ev = AgentStreamEvent::Completed {
+    let ev = AgentStreamEvent::SessionStarted {
+        session_id: "s-1".to_string(),
+    };
+    let ev_json = serde_json::to_value(&ev).expect("serialize SessionStarted");
+    assert_eq!(ev_json["type"], "session_started");
+    assert_eq!(ev_json["sessionId"], "s-1");
+
+    let ev_done = AgentStreamEvent::Completed {
         answer: "ok".to_string(),
         session_id: Some("s-1".to_string()),
     };
-    let json = serde_json::to_value(&ev).expect("serialize event");
+    let json = serde_json::to_value(&ev_done).expect("serialize event");
     assert_eq!(json["type"], "completed");
+    assert_eq!(json["sessionId"], "s-1");
     let decoded: AgentStreamEvent = serde_json::from_value(json).expect("deserialize event");
     assert!(matches!(decoded, AgentStreamEvent::Completed { answer, .. } if answer == "ok"));
 
     let client = AgentClient::new("test-suite");
-    let http = reqwest::Client::new();
     let cfg = AgentProviderConfig {
         provider: "openai".to_string(),
         api_key: "   ".to_string(),
@@ -200,7 +217,6 @@ async fn http_host_loop_fails_fast_without_api_key_and_events_serialize() {
 
     let err = client
         .run_host_loop(
-            &http,
             &cfg,
             &CompletionHost,
             AgentHostLoopConfig {

@@ -10,6 +10,7 @@ use crate::catalog::{
 };
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct McpAgentInfo {
     pub id: String,
     pub display_name: String,

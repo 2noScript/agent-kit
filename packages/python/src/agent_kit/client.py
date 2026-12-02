@@ -7,7 +7,9 @@ from typing import Any, Literal, Protocol, Union
 from .mcp_agents import McpAgentInfo, install_mcp_server, list_mcp_agents, uninstall_mcp_server
 from .providers import (
     attach_provider_mcp,
+    detach_provider_mcp,
     get_provider,
+    inspect_provider,
     inspect_provider_quota,
     list_provider_models,
     list_providers,
@@ -21,6 +23,11 @@ from .providers.types import (
     AgentQuotaSnapshot,
     AgentStreamEvent,
     AgentTurnRequest,
+    AgentTurnResult,
+    CompletedEvent,
+    FailedEvent,
+    QuotaUpdatedEvent,
+    SessionStartedEvent,
     detect_quota_exhaustion_snapshot,
 )
 
@@ -117,6 +124,9 @@ class AgentClient:
     def provider(self, provider_id: str) -> AgentProvider:
         return get_provider(provider_id)
 
+    def inspect_provider(self, provider_id: str, cfg: AgentProviderConfig) -> AgentProviderDescriptor:
+        return inspect_provider(provider_id, cfg, self._mcp_server_name)
+
     def list_providers(self, cfg: AgentProviderConfig) -> list[AgentProviderDescriptor]:
         return list_providers(cfg, self._mcp_server_name)
 
@@ -133,6 +143,9 @@ class AgentClient:
 
     def attach_mcp(self, provider_id: str, mcp_url: str) -> None:
         attach_provider_mcp(provider_id, self._mcp_server_name, mcp_url)
+
+    def detach_mcp(self, provider_id: str) -> None:
+        detach_provider_mcp(provider_id, self._mcp_server_name)
 
     def list_mcp_agents(self) -> list[McpAgentInfo]:
         return list_mcp_agents(self._mcp_server_name)
@@ -158,8 +171,39 @@ class AgentClient:
         on_event: Callable[[AgentStreamEvent], None],
         cancelled: Callable[[], bool] | None = None,
     ) -> None:
-        normalized = req if req.mcp_server_name.strip() else replace(req, mcp_server_name=self._mcp_server_name)
+        mcp_server_name = req.mcp_server_name.strip() or self._mcp_server_name
+        working_dir = req.working_dir.strip() or "."
+        normalized = replace(req, mcp_server_name=mcp_server_name, working_dir=working_dir)
         self.provider(provider_id).execute_turn(normalized, on_event, cancelled)
+
+    def run_turn(
+        self,
+        provider_id: str,
+        req: AgentTurnRequest,
+        cancelled: Callable[[], bool] | None = None,
+    ) -> AgentTurnResult:
+        session_id: list[str | None] = [None]
+        quota: list[AgentQuotaSnapshot | None] = [None]
+        completed: list[tuple[str, str | None] | None] = [None]
+        failure: list[str | None] = [None]
+
+        def _collect(ev: AgentStreamEvent) -> None:
+            if isinstance(ev, SessionStartedEvent):
+                session_id[0] = ev.session_id
+            elif isinstance(ev, QuotaUpdatedEvent):
+                quota[0] = ev.quota
+            elif isinstance(ev, CompletedEvent):
+                completed[0] = (ev.answer, ev.session_id or session_id[0])
+            elif isinstance(ev, FailedEvent):
+                failure[0] = ev.error
+
+        self.execute_turn(provider_id, req, _collect, cancelled)
+        if failure[0] is not None:
+            raise RuntimeError(failure[0])
+        if completed[0] is None:
+            raise RuntimeError("Provider turn finished without completion event")
+        answer, final_sid = completed[0]
+        return AgentTurnResult(answer=answer, session_id=final_sid, quota=quota[0])
 
     def run_host_loop(
         self,

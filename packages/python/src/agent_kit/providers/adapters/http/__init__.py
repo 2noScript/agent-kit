@@ -146,6 +146,11 @@ class HttpProvider:
             f"Provider '{self._id}' uses direct HTTP completions and does not require external MCP setup"
         )
 
+    def detach_mcp(self, mcp_server_name: str) -> None:
+        raise RuntimeError(
+            f"Provider '{self._id}' uses direct HTTP completions and does not require external MCP setup"
+        )
+
     def execute_turn(
         self,
         req: AgentTurnRequest,

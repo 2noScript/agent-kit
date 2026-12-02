@@ -19,7 +19,7 @@ import {
 } from '@2noscript/agent-kit'
 
 const client = new AgentClient('my-app')
-const providers = await client.listProviders({
+const status = await client.inspectProvider('claude-code', {
   provider: 'claude-code',
   baseUrl: '',
   model: '',
@@ -28,8 +28,11 @@ const providers = await client.listProviders({
   maxSteps: 12,
   autoApproveTools: false,
 })
+console.log(status.id, status.authState)
 
-const grok = client.provider('grok-cli')
+// Simple one-shot CLI turn (or use client.executeTurn(...) for streaming events)
+// const result = await client.runTurn('claude-code', { prompt: 'Summarize the project structure.' })
+
 const mcpAgents = client.listMcpAgents()
 // client.installMcpServer('cursor', 'http://127.0.0.1:4100/mcp/token')
 const keystrokes = planHumanTyping('hello', 75)

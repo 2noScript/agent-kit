@@ -15,13 +15,17 @@ from agent_kit import (
     AgentClient,
     AgentConsoleService,
     AgentProviderConfig,
+    AgentTurnRequest,
     plan_human_typing,
 )
 
 client = AgentClient("my-app")
-providers = client.list_providers(AgentProviderConfig(provider="claude-code"))
+status = client.inspect_provider("claude-code", AgentProviderConfig(provider="claude-code"))
+print(status.id, status.auth_state)
 
-grok = client.provider("grok-cli")
+# Simple one-shot CLI turn (or use client.execute_turn(...) for streaming events)
+# result = client.run_turn("claude-code", AgentTurnRequest("Summarize the project structure."))
+
 mcp_agents = client.list_mcp_agents()
 # client.install_mcp_server("cursor", "http://127.0.0.1:4100/mcp/token")
 keystrokes = plan_human_typing("hello", 75.0)

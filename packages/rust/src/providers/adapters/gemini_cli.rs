@@ -170,6 +170,10 @@ impl AgentProvider for GeminiCliProvider {
         mcp_agents::install_mcp_server("gemini-cli", mcp_server_name, mcp_url)
     }
 
+    fn detach_mcp(&self, mcp_server_name: &str) -> Result<(), String> {
+        mcp_agents::uninstall_mcp_server("gemini-cli", mcp_server_name)
+    }
+
     fn execute_turn<'a>(
         &'a self,
         req: AgentTurnRequest,

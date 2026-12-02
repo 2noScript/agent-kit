@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { getCliProviderSpec } from '../../catalog'
-import { installMcpServer } from '../../mcp-agents'
+import { installMcpServer, uninstallMcpServer } from '../../mcp-agents'
 import {
   CLI_CAPABILITIES,
   compactSummary,
@@ -88,6 +88,10 @@ export class ClaudeCodeProvider implements AgentProvider {
 
   attachMcp(mcpServerName: string, mcpUrl: string): void {
     installMcpServer('claude-code', mcpServerName, mcpUrl)
+  }
+
+  detachMcp(mcpServerName: string): void {
+    uninstallMcpServer('claude-code', mcpServerName)
   }
 
   async executeTurn(

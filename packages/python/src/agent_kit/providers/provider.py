@@ -37,6 +37,8 @@ class AgentProvider(Protocol):
 
     def attach_mcp(self, mcp_server_name: str, mcp_url: str) -> None: ...
 
+    def detach_mcp(self, mcp_server_name: str) -> None: ...
+
     def execute_turn(
         self,
         req: AgentTurnRequest,

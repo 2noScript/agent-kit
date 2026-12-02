@@ -24,6 +24,7 @@ export interface AgentProvider {
     cached: AgentQuotaSnapshot | null
   ): Promise<AgentQuotaSnapshot | null>
   attachMcp(mcpServerName: string, mcpUrl: string): void
+  detachMcp(mcpServerName: string): void
   executeTurn(
     req: AgentTurnRequest,
     onEvent: (event: AgentStreamEvent) => void,

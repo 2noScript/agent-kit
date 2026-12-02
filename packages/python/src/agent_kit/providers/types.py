@@ -103,11 +103,11 @@ class AgentProviderConfig:
 
 @dataclass(slots=True)
 class AgentTurnRequest:
-    chat_id: str
-    turn_id: str
-    context_id: str
-    context_name: str
     prompt: str
+    chat_id: str = ""
+    turn_id: str = ""
+    context_id: str = ""
+    context_name: str = ""
     system_context: str = ""
     model: str | None = None
     effort: str | None = None
@@ -116,6 +116,13 @@ class AgentTurnRequest:
     mcp_server_name: str = ""
     working_dir: str = "."
     auto_approve_tools: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class AgentTurnResult:
+    answer: str
+    session_id: str | None = None
+    quota: AgentQuotaSnapshot | None = None
 
 
 @dataclass(frozen=True, slots=True)

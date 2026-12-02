@@ -1,5 +1,5 @@
 import { getCliProviderSpec } from '../../catalog'
-import { installMcpServer } from '../../mcp-agents'
+import { installMcpServer, uninstallMcpServer } from '../../mcp-agents'
 import {
   CLI_CAPABILITIES,
   compactSummary,
@@ -64,6 +64,10 @@ export class OpenCodeProvider implements AgentProvider {
 
   attachMcp(mcpServerName: string, mcpUrl: string): void {
     installMcpServer('opencode', mcpServerName, mcpUrl)
+  }
+
+  detachMcp(mcpServerName: string): void {
+    uninstallMcpServer('opencode', mcpServerName)
   }
 
   async executeTurn(
