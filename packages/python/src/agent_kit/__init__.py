@@ -12,7 +12,13 @@ from .client import (
     HostStepEvent,
     HostStepOutcome,
 )
-from .console import AgentConsoleActivity, AgentConsoleService, AgentConsoleSnapshot, AgentThreadItem
+from .console import (
+    AgentConsole,
+    AgentConsoleActivity,
+    AgentConsoleService,
+    AgentConsoleSnapshot,
+    AgentThreadItem,
+)
 from .human_input import HoldPlan, TremorMove, TypingStep, plan_human_hold, plan_human_mouse_move, plan_human_typing
 from .mcp_agents import (
     McpAgentInfo,
@@ -30,6 +36,9 @@ from .providers import (
     list_providers,
 )
 from .providers.types import (
+    AgentLlmMessage,
+    AgentLlmRequest,
+    AgentLlmRole,
     AgentModelOption,
     AgentProviderCapabilities,
     AgentProviderConfig,
@@ -37,6 +46,9 @@ from .providers.types import (
     AgentQuotaSnapshot,
     AgentQuotaWindow,
     AgentStreamEvent,
+    AgentToolCall,
+    AgentToolDefinition,
+    AgentToolExecutor,
     AgentTurnRequest,
     AgentTurnResult,
     AnswerDeltaEvent,
@@ -53,10 +65,14 @@ from .providers.types import (
 
 __all__ = [
     "AgentClient",
+    "AgentConsole",
     "AgentConsoleActivity",
     "AgentConsoleService",
     "AgentConsoleSnapshot",
     "AgentHostLoopConfig",
+    "AgentLlmMessage",
+    "AgentLlmRequest",
+    "AgentLlmRole",
     "AgentModelOption",
     "AgentProviderCapabilities",
     "AgentProviderConfig",
@@ -65,6 +81,9 @@ __all__ = [
     "AgentQuotaWindow",
     "AgentStreamEvent",
     "AgentThreadItem",
+    "AgentToolCall",
+    "AgentToolDefinition",
+    "AgentToolExecutor",
     "AgentToolHost",
     "AgentTurnRequest",
     "AgentTurnResult",

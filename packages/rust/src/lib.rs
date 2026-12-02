@@ -7,6 +7,6 @@ pub mod mcp_agents;
 pub mod providers;
 
 pub use client::{
-    AgentClient, AgentHostLoopConfig, AgentToolHost, HostLoopEvent, HostLoopOutcome,
-    HostObservation, HostStepOutcome,
+    AgentClient, AgentHostLoopConfig, AgentToolExecutor, AgentToolHost, HostLoopEvent,
+    HostLoopOutcome, HostObservation, HostStepOutcome,
 };

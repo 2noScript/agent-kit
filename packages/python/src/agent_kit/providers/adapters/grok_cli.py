@@ -250,7 +250,8 @@ class GrokCliProvider:
         binary = resolve_cli_binary("grok-cli")
         if not binary:
             raise RuntimeError(f"Grok CLI is not installed. Run `{spec['installCommand']}` first.")
-        self.attach_mcp(req.mcp_server_name, req.mcp_url)
+        if req.mcp_url.strip():
+            self.attach_mcp(req.mcp_server_name, req.mcp_url)
         args = ["--cwd", req.working_dir, "--output-format", "streaming-json"]
         args.extend(["--always-approve"] if req.auto_approve_tools else ["--permission-mode", "acceptEdits"])
         if req.system_context.strip():

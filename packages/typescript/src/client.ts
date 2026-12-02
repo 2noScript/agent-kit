@@ -1,3 +1,4 @@
+import { AgentConsole } from './console'
 import {
   installMcpServer,
   listMcpAgents,
@@ -13,15 +14,18 @@ import {
   listProviderModels,
   listProviders,
 } from './providers'
-import { completeJson } from './providers/adapters/http'
+import { completeJson, streamLlmWithTools } from './providers/adapters/http'
 import type { AgentProvider } from './providers/provider'
 import {
   detectQuotaExhaustionSnapshot,
+  nextGeneratedSessionId,
+  type AgentLlmRequest,
   type AgentModelOption,
   type AgentProviderConfig,
   type AgentProviderDescriptor,
   type AgentQuotaSnapshot,
   type AgentStreamEvent,
+  type AgentToolExecutor,
   type AgentTurnRequest,
   type AgentTurnResult,
 } from './providers/types'
@@ -75,10 +79,18 @@ export type HostLoopEvent =
   | { type: 'quota_updated'; quota: AgentQuotaSnapshot }
 
 export class AgentClient {
-  constructor(private readonly serverName: string) {}
+  private readonly consoleStore: AgentConsole
+
+  constructor(private readonly serverName: string, consoleInstance?: AgentConsole) {
+    this.consoleStore = consoleInstance ?? new AgentConsole()
+  }
 
   get mcpServerName(): string {
     return this.serverName
+  }
+
+  get console(): AgentConsole {
+    return this.consoleStore
   }
 
   provider(providerId: string): AgentProvider {
@@ -133,6 +145,25 @@ export class AgentClient {
     return await completeJson(cfg, systemPrompt, userPrompt)
   }
 
+  async streamLlm(
+    cfg: AgentProviderConfig,
+    req: AgentLlmRequest,
+    executor: AgentToolExecutor | null = null,
+    onEvent: (event: AgentStreamEvent) => void = () => {},
+    signal?: AbortSignal
+  ): Promise<AgentTurnResult> {
+    return await streamLlmWithTools(cfg, req, executor, onEvent, signal)
+  }
+
+  async runLlm(
+    cfg: AgentProviderConfig,
+    req: AgentLlmRequest,
+    executor: AgentToolExecutor | null = null,
+    signal?: AbortSignal
+  ): Promise<AgentTurnResult> {
+    return await streamLlmWithTools(cfg, req, executor, () => {}, signal)
+  }
+
   async executeTurn(
     providerId: string,
     req: AgentTurnInput,
@@ -162,6 +193,7 @@ export class AgentClient {
     req: AgentTurnInput,
     signal?: AbortSignal
   ): Promise<AgentTurnResult> {
+    const fallbackSid = req.externalSessionId?.trim() || req.chatId?.trim() || null
     const state: {
       sessionId: string | null
       quota: AgentQuotaSnapshot | null
@@ -193,9 +225,15 @@ export class AgentClient {
 
     if (state.failure) throw new Error(state.failure)
     if (!state.completed) throw new Error('Provider turn finished without completion event')
+    const finalSid =
+      state.completed.sessionId?.trim() ||
+      state.sessionId?.trim() ||
+      fallbackSid ||
+      nextGeneratedSessionId('turn')
     return {
+      sessionId: finalSid,
       answer: state.completed.answer,
-      sessionId: state.completed.sessionId,
+      messages: [],
       quota: state.quota,
     }
   }

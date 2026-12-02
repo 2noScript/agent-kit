@@ -112,7 +112,8 @@ class GeminiCliProvider:
         binary = resolve_cli_binary("gemini-cli")
         if not binary:
             raise RuntimeError(f"Gemini CLI is not installed. Run `{spec['installCommand']}` first.")
-        self.attach_mcp(req.mcp_server_name, req.mcp_url)
+        if req.mcp_url.strip():
+            self.attach_mcp(req.mcp_server_name, req.mcp_url)
         args = ["-p", compose_turn_prompt(req.system_context, req.prompt), "--output-format", "stream-json"]
         if req.auto_approve_tools:
             args.append("--yolo")

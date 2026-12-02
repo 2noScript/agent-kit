@@ -168,11 +168,11 @@ mod tests {
     fn embedded_catalog_contains_expected_specs() {
         let cat = catalog();
         assert_eq!(cat.mcp_agents.len(), 15);
-        assert_eq!(cat.http_providers.len(), 5);
+        assert_eq!(cat.http_providers.len(), 1);
         assert_eq!(cat.cli_providers.len(), 6);
         assert_eq!(
-            http_provider("grok").and_then(|p| p.default_base_url.as_deref()),
-            Some("https://api.x.ai/v1")
+            http_provider("custom").and_then(|p| p.default_base_url.as_deref()),
+            Some("https://api.openai.com/v1")
         );
         assert_eq!(cli_provider("grok-cli").binary, "grok");
     }

@@ -44,13 +44,13 @@ src/                           # (`src/agent_kit/` for Python)
 ├── <entry>                    # lib.rs | index.ts | __init__.py (public re-exports only)
 ├── catalog.json               # Embedded copy synced from `specs/catalog.json`
 ├── catalog.*                  # Catalog loader and OS path template resolver
-├── client.*                   # AgentClient facade and AgentToolHost multi-step loop
-├── console.*                  # Operator Q&A, pause/resume, and activity feed
+├── client.*                   # AgentClient facade, HTTP chat/tool loop, and AgentToolHost loop
+├── console.*                  # AgentConsole (isolated) & AgentConsoleService (global) Q&A/activity
 ├── human_input.*              # Typing and hold tremor planners
 ├── mcp_agents.*               # External MCP client detection and config registration (`mcp-agents.ts` in TS)
 └── providers/
     ├── <entry>                # mod.rs | index.ts | __init__.py (canonical provider registry)
-    ├── types.*                # Shared contracts, quota helpers, stream events
+    ├── types.*                # Shared contracts, chat/tool types, quota helpers, stream events
     ├── provider.*             # AgentProvider trait / interface / Protocol
     ├── cli_common.*           # Binary discovery, PATH helper, streaming process runner
     └── adapters/              # Concrete CLI and HTTP adapters
@@ -63,7 +63,8 @@ src/                           # (`src/agent_kit/` for Python)
         └── http/
             ├── <entry>
             ├── protocols.*
-            └── quota.*
+            ├── quota.*
+            └── sse.*
 ```
 
 ### Rules for Incremental Implementations
@@ -79,7 +80,7 @@ src/                           # (`src/agent_kit/` for Python)
 
 - **Canonical provider IDs (zero aliases, zero cross-provider fallback)**:
   - External CLIs: `claude-code`, `codex`, `antigravity`, `opencode`, `gemini-cli`, `grok-cli`
-  - Built-in HTTP APIs: `openai`, `anthropic`, `gemini`, `grok`, `custom`
+  - Built-in HTTP LLM (`builtin_http`, OpenAI-compatible): `custom`
   - Lookup must fail fast with a clear error when given an unknown provider ID.
 - **Canonical MCP client IDs**:
   - `claude-desktop`, `claude-code`, `cursor`, `vscode`, `zed`, `cline-cli`, `cline`, `codex`, `gemini-cli`, `github-copilot-cli`, `goose`, `antigravity`, `opencode`, `grok-cli`, `mcporter`
@@ -88,7 +89,12 @@ src/                           # (`src/agent_kit/` for Python)
   - Provider discovery & readiness: `provider`, `inspect_provider` / `inspectProvider`, `list_providers` / `listProviders`, `list_models` / `listModels`, `inspect_quota` / `inspectQuota`
   - Provider MCP registration: `attach_mcp` / `attachMcp`, `detach_mcp` / `detachMcp`
   - External MCP client setup: `list_mcp_agents` / `listMcpAgents`, `install_mcp_server` / `installMcpServer`, `uninstall_mcp_server` / `uninstallMcpServer`
-  - Execution: `complete_json` / `completeJson`, `execute_turn` / `executeTurn` (streaming), `run_turn` / `runTurn` (one-shot), `run_host_loop` / `runHostLoop`
+  - Execution & streaming (all return unified `AgentTurnResult` with guaranteed `session_id` / `sessionId`):
+    - `complete_json` / `completeJson`
+    - `stream_llm` / `streamLlm`, `run_llm` / `runLlm` (OpenAI-compatible `custom` SSE + native `AgentToolExecutor`)
+    - `execute_turn` / `executeTurn`, `run_turn` / `runTurn` (CLI turns with auto-attached MCP when `mcp_url` is set)
+    - `run_host_loop` / `runHostLoop`
+  - Session console: `console` (`AgentConsole` per-client instance, or `AgentConsoleService` singleton)
 
 ## 5. Checklist for Adding a New Language Package
 

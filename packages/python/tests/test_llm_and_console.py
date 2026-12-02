@@ -1,0 +1,188 @@
+import json
+import unittest
+from unittest.mock import patch
+
+from agent_kit import (
+    AgentClient,
+    AgentConsole,
+    AgentConsoleService,
+    AgentLlmMessage,
+    AgentLlmRequest,
+    AgentProviderConfig,
+    AgentToolCall,
+    AgentToolDefinition,
+    AgentTurnResult,
+    AnswerDeltaEvent,
+    CompletedEvent,
+    SessionStartedEvent,
+    StepEvent,
+)
+from agent_kit.providers.adapters.http.protocols import (
+    OpenAiCompatProtocol,
+    SseLlmState,
+    finalize_sse_llm_turn,
+)
+from agent_kit.providers.adapters.http.sse import SseDecoder
+
+
+class _FakeHeaders:
+    def __init__(self, data: dict[str, str]) -> None:
+        self._data = data
+
+    def items(self):
+        return self._data.items()
+
+
+class _FakeSseResponse:
+    def __init__(self, payload: bytes) -> None:
+        self._lines = payload.splitlines(keepends=True)
+        self._idx = 0
+        self.headers = _FakeHeaders(
+            {
+                "x-ratelimit-remaining-requests": "99",
+                "x-ratelimit-limit-requests": "100",
+            }
+        )
+
+    def __enter__(self) -> "_FakeSseResponse":
+        return self
+
+    def __exit__(self, *_args: object) -> None:
+        return None
+
+    def readline(self) -> bytes:
+        if self._idx >= len(self._lines):
+            return b""
+        line = self._lines[self._idx]
+        self._idx += 1
+        return line
+
+
+class _RecordingExecutor:
+    def __init__(self) -> None:
+        self.calls: list[AgentToolCall] = []
+
+    def execute_tool(self, call: AgentToolCall) -> str:
+        self.calls.append(call)
+        return str(int(call.arguments["a"]) * int(call.arguments["b"]))
+
+
+class LlmAndConsoleTest(unittest.TestCase):
+    def test_console_isolation_between_clients(self) -> None:
+        client_a = AgentClient("test-app")
+        client_b = AgentClient("test-app")
+
+        client_a.console.record_activity("nav", "p1", True, 10, None)
+        client_b.console.set_paused(True)
+
+        self.assertEqual(len(client_a.console.snapshot().activity), 1)
+        self.assertFalse(client_a.console.snapshot().paused)
+        self.assertEqual(len(client_b.console.snapshot().activity), 0)
+        self.assertTrue(client_b.console.snapshot().paused)
+
+        global_before = len(AgentConsoleService.snapshot().items)
+        shared = AgentConsole()
+        client_c = AgentClient("test-app", console=shared)
+        client_c.console.report_progress("halfway", 1, 2, None)
+        self.assertEqual(len(shared.snapshot().items), 1)
+        self.assertEqual(len(AgentConsoleService.snapshot().items), global_before)
+
+    def test_sse_decoder_and_custom_openai_protocol(self) -> None:
+        decoder = SseDecoder()
+        raw = (
+            b'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"t1","function":{"name":"lookup","arguments":"{\\"q\\":"}}]}}]}\r\n\r\n'
+            b'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"\\"ok\\"}"}}]}}]}\n\n'
+            b'data: {"choices":[{"delta":{"content":"Done"}}]}\n\n'
+            b"data: [DONE]\n\n"
+        )
+        events = decoder.push(raw[:24]) + decoder.push(raw[24:]) + decoder.finish()
+        proto = OpenAiCompatProtocol("https://api.openai.com/v1")
+        state = SseLlmState()
+        emitted = [proto.parse_llm_sse(ev, state) for ev in events]
+        text, calls = finalize_sse_llm_turn(state)
+        self.assertEqual([e for e in emitted if e], ["Done"])
+        self.assertEqual(text, "Done")
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(calls[0].id, "t1")
+        self.assertEqual(calls[0].arguments, {"q": "ok"})
+
+        cfg = AgentProviderConfig(provider="custom", model="gpt-4o-mini", api_key="k")
+        prep = proto.llm_request(
+            cfg,
+            AgentLlmRequest(
+                messages=[AgentLlmMessage.user("hi")],
+                tools=[AgentToolDefinition(name="ping", description="p", parameters={"type": "object"})],
+            ),
+        )
+        self.assertEqual(prep.url, "https://api.openai.com/v1/chat/completions")
+        body = json.loads((prep.body or b"{}").decode("utf-8"))
+        self.assertTrue(body["stream"])
+        self.assertEqual(body["tools"][0]["function"]["name"], "ping")
+
+    def test_stream_llm_tool_loop_session_id_and_missing_executor(self) -> None:
+        client = AgentClient("test-app")
+        cfg = AgentProviderConfig(
+            provider="custom",
+            base_url="https://mock.local/v1",
+            model="gpt-4o-mini",
+            api_key="sk-test",
+        )
+        self.assertTrue(client.inspect_provider("custom", cfg).capabilities.supports_streaming)
+
+        turn1 = (
+            b'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c1","function":{"name":"mul","arguments":"{\\"a\\":6,"}}]}}]}\n\n'
+            b'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"\\"b\\":7}"}}]}}]}\n\n'
+            b"data: [DONE]\n\n"
+        )
+        turn2 = (
+            b'data: {"choices":[{"delta":{"content":"Product is "}}]}\n\n'
+            b'data: {"choices":[{"delta":{"content":"42"}}]}\n\n'
+            b"data: [DONE]\n\n"
+        )
+
+        sent_bodies: list[dict] = []
+
+        def fake_urlopen(req, timeout=120):
+            if req.data:
+                sent_bodies.append(json.loads(req.data.decode("utf-8")))
+            return _FakeSseResponse(turn1 if len(sent_bodies) == 1 else turn2)
+
+        executor = _RecordingExecutor()
+        events = []
+        with patch("urllib.request.urlopen", side_effect=fake_urlopen):
+            res: AgentTurnResult = client.stream_llm(
+                cfg,
+                AgentLlmRequest.from_prompt("Multiply 6 and 7", session_id="chat-py-1"),
+                events.append,
+                tool_executor=executor,
+            )
+
+        self.assertEqual(res.session_id, "chat-py-1")
+        self.assertEqual(res.answer, "Product is 42")
+        self.assertEqual(len(res.messages), 4)
+        self.assertEqual(res.messages[2].role, "tool")
+        self.assertEqual(res.messages[2].content, "42")
+        self.assertEqual(len(executor.calls), 1)
+        self.assertTrue(any(isinstance(ev, SessionStartedEvent) and ev.session_id == "chat-py-1" for ev in events))
+        self.assertTrue(any(isinstance(ev, StepEvent) and ev.action == "tool_call" for ev in events))
+        self.assertTrue(any(isinstance(ev, AnswerDeltaEvent) for ev in events))
+        self.assertTrue(
+            any(
+                isinstance(ev, CompletedEvent) and ev.answer == "Product is 42" and ev.session_id == "chat-py-1"
+                for ev in events
+            )
+        )
+
+        with patch("urllib.request.urlopen", side_effect=lambda *_a, **_kw: _FakeSseResponse(turn2)):
+            auto_res = client.run_llm(cfg, AgentLlmRequest.from_prompt("Say hi"), tool_executor=None)
+        self.assertTrue(bool(auto_res.session_id.strip()))
+        self.assertEqual(auto_res.answer, "Product is 42")
+
+        with patch("urllib.request.urlopen", side_effect=lambda *_a, **_kw: _FakeSseResponse(turn1)):
+            with self.assertRaises(RuntimeError) as ctx:
+                client.run_llm(cfg, AgentLlmRequest.from_prompt("Multiply"), tool_executor=None)
+        self.assertIn("AgentToolExecutor", str(ctx.exception))
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -62,14 +62,6 @@ struct ConsoleStore {
     waiters: Vec<WaitEntry>,
 }
 
-static NEXT_ID: AtomicU64 = AtomicU64::new(1);
-static CONSOLE_STORE: LazyLock<Mutex<ConsoleStore>> =
-    LazyLock::new(|| Mutex::new(ConsoleStore::default()));
-
-fn next_id() -> u64 {
-    NEXT_ID.fetch_add(1, Ordering::Relaxed)
-}
-
 fn push_item(guard: &mut ConsoleStore, item: AgentThreadItem) {
     guard.items.push_front(item);
     while guard.items.len() > MAX_THREAD {
@@ -77,11 +69,40 @@ fn push_item(guard: &mut ConsoleStore, item: AgentThreadItem) {
     }
 }
 
-pub struct AgentConsoleService;
+/// Isolated human-in-the-loop console store suitable for per-session or multi-tenant isolation.
+#[derive(Clone)]
+pub struct AgentConsole {
+    store: Arc<Mutex<ConsoleStore>>,
+    next_id: Arc<AtomicU64>,
+}
 
-impl AgentConsoleService {
-    pub fn snapshot() -> AgentConsoleSnapshot {
-        let guard = CONSOLE_STORE.lock().unwrap_or_else(|e| e.into_inner());
+impl Default for AgentConsole {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl std::fmt::Debug for AgentConsole {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AgentConsole").finish_non_exhaustive()
+    }
+}
+
+impl AgentConsole {
+    /// Creates an independent console store with empty state.
+    pub fn new() -> Self {
+        Self {
+            store: Arc::new(Mutex::new(ConsoleStore::default())),
+            next_id: Arc::new(AtomicU64::new(1)),
+        }
+    }
+
+    fn alloc_id(&self) -> u64 {
+        self.next_id.fetch_add(1, Ordering::Relaxed)
+    }
+
+    pub fn snapshot(&self) -> AgentConsoleSnapshot {
+        let guard = self.store.lock().unwrap_or_else(|e| e.into_inner());
         AgentConsoleSnapshot {
             paused: guard.paused,
             items: guard.items.iter().cloned().collect(),
@@ -89,15 +110,12 @@ impl AgentConsoleService {
         }
     }
 
-    pub fn is_paused() -> bool {
-        CONSOLE_STORE
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .paused
+    pub fn is_paused(&self) -> bool {
+        self.store.lock().unwrap_or_else(|e| e.into_inner()).paused
     }
 
-    pub fn set_paused(paused: bool) -> AgentConsoleSnapshot {
-        let mut guard = CONSOLE_STORE.lock().unwrap_or_else(|e| e.into_inner());
+    pub fn set_paused(&self, paused: bool) -> AgentConsoleSnapshot {
+        let mut guard = self.store.lock().unwrap_or_else(|e| e.into_inner());
         guard.paused = paused;
         AgentConsoleSnapshot {
             paused: guard.paused,
@@ -106,10 +124,18 @@ impl AgentConsoleService {
         }
     }
 
-    pub fn record_activity(tool: &str, profile_id: Option<&str>, ok: bool, duration_ms: u64, detail: Option<String>) {
-        let mut guard = CONSOLE_STORE.lock().unwrap_or_else(|e| e.into_inner());
+    pub fn record_activity(
+        &self,
+        tool: &str,
+        profile_id: Option<&str>,
+        ok: bool,
+        duration_ms: u64,
+        detail: Option<String>,
+    ) {
+        let id = self.alloc_id();
+        let mut guard = self.store.lock().unwrap_or_else(|e| e.into_inner());
         guard.activity.push_front(AgentConsoleActivity {
-            id: next_id(),
+            id,
             at: Utc::now().timestamp_millis(),
             tool: tool.to_string(),
             profile_id: profile_id.map(ToOwned::to_owned),
@@ -123,13 +149,14 @@ impl AgentConsoleService {
     }
 
     pub fn report_progress(
+        &self,
         message: &str,
         done: Option<u64>,
         total: Option<u64>,
         profile_id: Option<&str>,
     ) -> AgentThreadItem {
         let item = AgentThreadItem {
-            id: next_id(),
+            id: self.alloc_id(),
             at: Utc::now().timestamp_millis(),
             kind: "progress".to_string(),
             state: "none".to_string(),
@@ -141,36 +168,38 @@ impl AgentConsoleService {
             done,
             total,
         };
-        let mut guard = CONSOLE_STORE.lock().unwrap_or_else(|e| e.into_inner());
+        let mut guard = self.store.lock().unwrap_or_else(|e| e.into_inner());
         push_item(&mut guard, item.clone());
         item
     }
 
-    pub fn send_note(text: &str, profile_id: Option<&str>) -> Result<AgentThreadItem, String> {
+    pub fn send_note(&self, text: &str, profile_id: Option<&str>) -> Result<AgentThreadItem, String> {
         let trimmed = text.trim();
         if trimmed.is_empty() {
             return Err("Operator note cannot be empty".to_string());
         }
         let item = AgentThreadItem {
-            id: next_id(),
+            id: self.alloc_id(),
             at: Utc::now().timestamp_millis(),
             kind: "note".to_string(),
             state: "pending".to_string(),
             text: trimmed.to_string(),
-            profile_id: profile_id.filter(|s| !s.trim().is_empty()).map(ToOwned::to_owned),
+            profile_id: profile_id
+                .filter(|s| !s.trim().is_empty())
+                .map(ToOwned::to_owned),
             choices: Vec::new(),
             answer: None,
             answered_at: None,
             done: None,
             total: None,
         };
-        let mut guard = CONSOLE_STORE.lock().unwrap_or_else(|e| e.into_inner());
+        let mut guard = self.store.lock().unwrap_or_else(|e| e.into_inner());
         push_item(&mut guard, item.clone());
         Ok(item)
     }
 
-    pub fn take_human_updates() -> (bool, Vec<AgentThreadItem>) {
-        let mut guard = CONSOLE_STORE.lock().unwrap_or_else(|e| e.into_inner());
+    pub fn take_human_updates(&self) -> (bool, Vec<AgentThreadItem>) {
+        let mut guard = self.store.lock().unwrap_or_else(|e| e.into_inner());
         let mut notes = Vec::new();
         for item in &mut guard.items {
             if item.kind == "note" && item.state == "pending" {
@@ -183,6 +212,7 @@ impl AgentConsoleService {
     }
 
     pub async fn ask_and_wait(
+        &self,
         kind: &str,
         text: &str,
         choices: Vec<String>,
@@ -193,14 +223,16 @@ impl AgentConsoleService {
         if trimmed.is_empty() {
             return Err("Prompt text cannot be empty".to_string());
         }
-        let id = next_id();
+        let id = self.alloc_id();
         let item = AgentThreadItem {
             id,
             at: Utc::now().timestamp_millis(),
             kind: kind.to_string(),
             state: "open".to_string(),
             text: trimmed.to_string(),
-            profile_id: profile_id.filter(|s| !s.trim().is_empty()).map(ToOwned::to_owned),
+            profile_id: profile_id
+                .filter(|s| !s.trim().is_empty())
+                .map(ToOwned::to_owned),
             choices,
             answer: None,
             answered_at: None,
@@ -209,7 +241,7 @@ impl AgentConsoleService {
         };
         let notify = Arc::new(Notify::new());
         {
-            let mut guard = CONSOLE_STORE.lock().unwrap_or_else(|e| e.into_inner());
+            let mut guard = self.store.lock().unwrap_or_else(|e| e.into_inner());
             push_item(&mut guard, item.clone());
             guard.waiters.push(WaitEntry {
                 id,
@@ -217,10 +249,14 @@ impl AgentConsoleService {
             });
         }
 
-        let wait = Duration::from_secs(wait_secs.unwrap_or(DEFAULT_WAIT_SECS).clamp(1, MAX_WAIT_SECS));
+        let wait = Duration::from_secs(
+            wait_secs
+                .unwrap_or(DEFAULT_WAIT_SECS)
+                .clamp(1, MAX_WAIT_SECS),
+        );
         let _ = tokio::time::timeout(wait, notify.notified()).await;
 
-        let mut guard = CONSOLE_STORE.lock().unwrap_or_else(|e| e.into_inner());
+        let mut guard = self.store.lock().unwrap_or_else(|e| e.into_inner());
         guard.waiters.retain(|w| w.id != id);
         let latest = guard
             .items
@@ -231,9 +267,9 @@ impl AgentConsoleService {
         Ok(latest)
     }
 
-    pub fn answer_item(id: u64, answer: &str) -> Result<AgentThreadItem, String> {
+    pub fn answer_item(&self, id: u64, answer: &str) -> Result<AgentThreadItem, String> {
         let trimmed = answer.trim();
-        let mut guard = CONSOLE_STORE.lock().unwrap_or_else(|e| e.into_inner());
+        let mut guard = self.store.lock().unwrap_or_else(|e| e.into_inner());
         let mut updated = None;
         for item in &mut guard.items {
             if item.id == id {
@@ -259,8 +295,8 @@ impl AgentConsoleService {
         Ok(result)
     }
 
-    pub fn dismiss_item(id: u64) -> Result<AgentThreadItem, String> {
-        let mut guard = CONSOLE_STORE.lock().unwrap_or_else(|e| e.into_inner());
+    pub fn dismiss_item(&self, id: u64) -> Result<AgentThreadItem, String> {
+        let mut guard = self.store.lock().unwrap_or_else(|e| e.into_inner());
         let mut updated = None;
         for item in &mut guard.items {
             if item.id == id {
@@ -281,8 +317,8 @@ impl AgentConsoleService {
         Ok(result)
     }
 
-    pub fn clear() -> AgentConsoleSnapshot {
-        let mut guard = CONSOLE_STORE.lock().unwrap_or_else(|e| e.into_inner());
+    pub fn clear(&self) -> AgentConsoleSnapshot {
+        let mut guard = self.store.lock().unwrap_or_else(|e| e.into_inner());
         guard.items.clear();
         guard.activity.clear();
         for waiter in &guard.waiters {
@@ -293,6 +329,81 @@ impl AgentConsoleService {
             items: Vec::new(),
             activity: Vec::new(),
         }
+    }
+}
+
+static GLOBAL_CONSOLE: LazyLock<AgentConsole> = LazyLock::new(AgentConsole::new);
+
+/// Global singleton console convenience facade delegating to a shared process `AgentConsole`.
+pub struct AgentConsoleService;
+
+impl AgentConsoleService {
+    /// Returns the shared process-wide `AgentConsole` instance.
+    pub fn global() -> &'static AgentConsole {
+        &GLOBAL_CONSOLE
+    }
+
+    pub fn snapshot() -> AgentConsoleSnapshot {
+        Self::global().snapshot()
+    }
+
+    pub fn is_paused() -> bool {
+        Self::global().is_paused()
+    }
+
+    pub fn set_paused(paused: bool) -> AgentConsoleSnapshot {
+        Self::global().set_paused(paused)
+    }
+
+    pub fn record_activity(
+        tool: &str,
+        profile_id: Option<&str>,
+        ok: bool,
+        duration_ms: u64,
+        detail: Option<String>,
+    ) {
+        Self::global().record_activity(tool, profile_id, ok, duration_ms, detail)
+    }
+
+    pub fn report_progress(
+        message: &str,
+        done: Option<u64>,
+        total: Option<u64>,
+        profile_id: Option<&str>,
+    ) -> AgentThreadItem {
+        Self::global().report_progress(message, done, total, profile_id)
+    }
+
+    pub fn send_note(text: &str, profile_id: Option<&str>) -> Result<AgentThreadItem, String> {
+        Self::global().send_note(text, profile_id)
+    }
+
+    pub fn take_human_updates() -> (bool, Vec<AgentThreadItem>) {
+        Self::global().take_human_updates()
+    }
+
+    pub async fn ask_and_wait(
+        kind: &str,
+        text: &str,
+        choices: Vec<String>,
+        profile_id: Option<&str>,
+        wait_secs: Option<u64>,
+    ) -> Result<AgentThreadItem, String> {
+        Self::global()
+            .ask_and_wait(kind, text, choices, profile_id, wait_secs)
+            .await
+    }
+
+    pub fn answer_item(id: u64, answer: &str) -> Result<AgentThreadItem, String> {
+        Self::global().answer_item(id, answer)
+    }
+
+    pub fn dismiss_item(id: u64) -> Result<AgentThreadItem, String> {
+        Self::global().dismiss_item(id)
+    }
+
+    pub fn clear() -> AgentConsoleSnapshot {
+        Self::global().clear()
     }
 }
 
@@ -340,5 +451,17 @@ mod tests {
         let (_, second_poll) = AgentConsoleService::take_human_updates();
         assert!(second_poll.is_empty());
         AgentConsoleService::set_paused(false);
+    }
+
+    #[test]
+    fn independent_console_instances_remain_isolated() {
+        let a = AgentConsole::new();
+        let b = AgentConsole::new();
+        a.send_note("Tenant A only", Some("u1")).unwrap();
+        b.set_paused(true);
+        assert_eq!(a.snapshot().items.len(), 1);
+        assert!(b.snapshot().items.is_empty());
+        assert!(!a.is_paused());
+        assert!(b.is_paused());
     }
 }

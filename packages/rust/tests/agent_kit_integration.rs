@@ -66,16 +66,14 @@ fn canonical_providers_and_strict_rejection_work_from_public_api() {
         "opencode",
         "gemini-cli",
         "grok-cli",
-        "openai",
-        "anthropic",
-        "gemini",
-        "grok",
         "custom",
     ] {
         assert_eq!(client.provider(id).unwrap().id(), id);
     }
-    assert!(client.provider("invalid-alias").is_err());
-    assert!(client.detach_mcp("openai").is_err());
+    for removed in ["openai", "anthropic", "gemini", "grok", "invalid-alias"] {
+        assert!(client.provider(removed).is_err());
+    }
+    assert!(client.detach_mcp("custom").is_err());
 
     let minimal_req = AgentTurnRequest::new("Hello");
     assert_eq!(minimal_req.prompt, "Hello");
@@ -126,8 +124,12 @@ async fn host_loop_stops_on_immediate_pause() {
     let (tx, mut rx) = mpsc::unbounded_channel();
     let (_cancel_tx, cancel_rx) = watch::channel(false);
 
-    let desc = client.inspect_provider("openai", &cfg).await.expect("inspect_provider");
-    assert_eq!(desc.id, "openai");
+    let custom_cfg = AgentProviderConfig {
+        provider: "custom".to_string(),
+        ..Default::default()
+    };
+    let desc = client.inspect_provider("custom", &custom_cfg).await.expect("inspect_provider");
+    assert_eq!(desc.id, "custom");
     assert!(client.inspect_provider("nonexistent", &cfg).await.is_err());
 
     let outcome = client
@@ -228,6 +230,6 @@ async fn http_host_loop_fails_fast_without_api_key_and_events_serialize() {
             cancel_rx,
         )
         .await
-        .expect_err("empty api_key must fail fast");
-    assert!(err.contains("API key is required"));
+        .expect_err("unsupported HTTP provider must fail fast");
+    assert!(err.contains("Unsupported HTTP LLM provider"));
 }

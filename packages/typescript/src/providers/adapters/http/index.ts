@@ -1,16 +1,34 @@
+import { getHttpProviderSpec } from '../../../catalog'
 import type { AgentProvider } from '../../provider'
-import type {
-  AgentModelOption,
-  AgentProviderCapabilities,
-  AgentProviderConfig,
-  AgentProviderDescriptor,
-  AgentQuotaSnapshot,
-  AgentStreamEvent,
-  AgentTurnRequest,
-  ProviderKind,
+import {
+  detectQuotaExhaustionSnapshot,
+  nextGeneratedSessionId,
+  type AgentLlmMessage,
+  type AgentLlmRequest,
+  type AgentModelOption,
+  type AgentProviderCapabilities,
+  type AgentProviderConfig,
+  type AgentProviderDescriptor,
+  type AgentQuotaSnapshot,
+  type AgentStreamEvent,
+  type AgentToolCall,
+  type AgentToolDefinition,
+  type AgentToolExecutor,
+  type AgentTurnRequest,
+  type AgentTurnResult,
+  type ProviderKind,
 } from '../../types'
-import { effortLevelsForHttpModel, resolveProtocol, type PreparedHttpRequest } from './protocols'
+import {
+  createSseLlmState,
+  effortLevelsForHttpModel,
+  finalizeSseLlmTurn,
+  resolveProtocol,
+  resolvedModel,
+  type HttpProtocol,
+  type PreparedHttpRequest,
+} from './protocols'
 import { buildHttpQuotaSnapshot } from './quota'
+import { SseDecoder } from './sse'
 
 async function sendJsonRequest(
   prepared: PreparedHttpRequest,
@@ -53,35 +71,25 @@ export class HttpProvider implements AgentProvider {
       supportsResume: false,
       supportsMcp: false,
       supportsModelOverride: true,
-      supportsStreaming: false,
+      supportsStreaming: true,
       requiresApiKey: this.needsApiKey,
     }
   }
 
   async inspectStatus(cfg: AgentProviderConfig): Promise<AgentProviderDescriptor> {
     const configured = cfg.provider === this.providerId
-    const hasKey = configured && Boolean(cfg.apiKey.trim())
     const hasBase = configured && Boolean(cfg.baseUrl.trim())
-
-    let authState: AgentProviderDescriptor['authState'] = 'needs_api_key'
-    let statusDetail = 'Configure API key in AI Agent & Provider settings'
-    if (!this.needsApiKey) {
-      authState = 'ready'
-      statusDetail = hasBase ? `Endpoint: ${cfg.baseUrl}` : 'Set Base URL in AI Agent & Provider settings'
-    } else if (hasKey) {
-      const activeModel = cfg.model.trim() || this.defaultModel
-      authState = 'ready'
-      statusDetail = `API key configured (${activeModel})`
-    }
 
     return {
       id: this.providerId,
       displayName: this.providerDisplayName,
       kind: 'builtin_http',
-      authState,
+      authState: 'ready',
       binaryPath: null,
       mcpAttached: false,
-      statusDetail,
+      statusDetail: hasBase
+        ? `Endpoint: ${cfg.baseUrl}`
+        : 'OpenAI-compatible endpoint (default https://api.openai.com/v1)',
       defaultModel: this.defaultModel,
       installCommand: null,
       loginCommand: null,
@@ -90,9 +98,6 @@ export class HttpProvider implements AgentProvider {
   }
 
   async listModels(cfg: AgentProviderConfig): Promise<AgentModelOption[]> {
-    if (this.needsApiKey && (cfg.provider !== this.providerId || !cfg.apiKey.trim())) {
-      throw new Error(`Configure your ${this.providerDisplayName} API key to fetch available models`)
-    }
     const protocol = resolveProtocol(this.providerId)
     const { body } = await sendJsonRequest(
       protocol.modelsRequest(cfg),
@@ -118,7 +123,6 @@ export class HttpProvider implements AgentProvider {
   ): Promise<AgentQuotaSnapshot | null> {
     if (!cached) return null
     if (
-      this.providerId === 'custom' &&
       cached.remainingPercent === null &&
       cached.requestsRemaining === null &&
       cached.tokensRemaining === null
@@ -130,19 +134,188 @@ export class HttpProvider implements AgentProvider {
 
   attachMcp(): void {
     throw new Error(
-      `Provider '${this.providerId}' uses direct HTTP completions and does not require external MCP setup`
+      `Provider '${this.providerId}' uses direct OpenAI-compatible HTTP calls; supply tools via streamLlm/runLlm instead of MCP`
     )
   }
 
   detachMcp(): void {
     throw new Error(
-      `Provider '${this.providerId}' uses direct HTTP completions and does not require external MCP setup`
+      `Provider '${this.providerId}' uses direct OpenAI-compatible HTTP calls and does not manage external MCP config`
     )
   }
 
-  async executeTurn(_req: AgentTurnRequest, _onEvent: (event: AgentStreamEvent) => void): Promise<void> {
-    throw new Error(`Direct HTTP provider '${this.providerId}' executes via completeJson / runHostLoop`)
+  async executeTurn(
+    req: AgentTurnRequest,
+    onEvent: (event: AgentStreamEvent) => void,
+    signal?: AbortSignal
+  ): Promise<void> {
+    const cfg: AgentProviderConfig = {
+      provider: this.providerId,
+      baseUrl: '',
+      model: req.model ?? this.defaultModel,
+      effort: req.effort ?? '',
+      apiKey: '',
+      maxSteps: 12,
+      autoApproveTools: req.autoApproveTools,
+    }
+    const sessionId =
+      req.externalSessionId?.trim() || req.chatId?.trim() || nextGeneratedSessionId('llm')
+    await streamLlmWithTools(
+      cfg,
+      {
+        sessionId,
+        messages: [{ role: 'user', content: req.prompt }],
+        systemContext: req.systemContext,
+      },
+      null,
+      onEvent,
+      signal
+    )
   }
+}
+
+function validateHttpApiKey(cfg: AgentProviderConfig, requiresKey: boolean): void {
+  if (requiresKey && !cfg.apiKey.trim()) {
+    throw new Error(`API key is required for HTTP provider '${cfg.provider}'`)
+  }
+}
+
+function resolveLlmSessionId(explicit?: string | null): string {
+  const trimmed = explicit?.trim()
+  return trimmed ? trimmed : nextGeneratedSessionId('llm')
+}
+
+async function streamLlmOnce(
+  protocol: HttpProtocol,
+  cfg: AgentProviderConfig,
+  messages: readonly AgentLlmMessage[],
+  tools: readonly AgentToolDefinition[],
+  onEvent: (event: AgentStreamEvent) => void,
+  signal?: AbortSignal
+): Promise<{ text: string; toolCalls: AgentToolCall[]; quota: AgentQuotaSnapshot }> {
+  const startedMs = Date.now()
+  const prepared = protocol.llmRequest(cfg, messages, tools, true)
+  const resp = await fetch(prepared.url, {
+    method: prepared.method,
+    headers: prepared.headers,
+    body: prepared.body,
+    signal,
+  })
+  if (!resp.ok) {
+    const bodyText = await resp.text().catch(() => '')
+    const msg = bodyText.trim()
+      ? `${cfg.provider} returned HTTP ${resp.status}: ${bodyText.trim()}`
+      : `${cfg.provider} returned HTTP ${resp.status}`
+    const snap = detectQuotaExhaustionSnapshot(cfg.provider, resolvedModel(cfg), 'provider_api', msg)
+    if (snap) onEvent({ type: 'quota_updated', quota: snap })
+    throw new Error(msg)
+  }
+
+  const decoder = new SseDecoder()
+  const state = createSseLlmState()
+  if (resp.body) {
+    const reader = resp.body.getReader()
+    try {
+      while (true) {
+        if (signal?.aborted) throw new Error('Cancelled')
+        const { done, value } = await reader.read()
+        if (done) break
+        if (!value) continue
+        for (const ev of decoder.push(value)) {
+          const delta = protocol.parseLlmSse(ev.event, ev.data, state)
+          if (delta) onEvent({ type: 'answer_delta', text: delta })
+        }
+      }
+    } finally {
+      reader.releaseLock()
+    }
+  }
+  for (const ev of decoder.finish()) {
+    const delta = protocol.parseLlmSse(ev.event, ev.data, state)
+    if (delta) onEvent({ type: 'answer_delta', text: delta })
+  }
+
+  const finalized = finalizeSseLlmTurn(state)
+  const quota = buildHttpQuotaSnapshot(
+    cfg.provider,
+    resolvedModel(cfg),
+    resp.headers,
+    finalized.usagePayload,
+    startedMs
+  )
+  return { text: finalized.text, toolCalls: finalized.toolCalls, quota }
+}
+
+export async function streamLlmWithTools(
+  cfg: AgentProviderConfig,
+  req: AgentLlmRequest,
+  executor: AgentToolExecutor | null,
+  onEvent: (event: AgentStreamEvent) => void,
+  signal?: AbortSignal
+): Promise<AgentTurnResult> {
+  const protocol = resolveProtocol(cfg.provider)
+  const requiresKey = Boolean(getHttpProviderSpec(cfg.provider).requiresApiKey)
+  validateHttpApiKey(cfg, requiresKey)
+
+  const sessionId = resolveLlmSessionId(req.sessionId)
+  onEvent({ type: 'session_started', sessionId })
+
+  const history: AgentLlmMessage[] = []
+  if (req.systemContext?.trim()) {
+    history.push({ role: 'system', content: req.systemContext })
+  }
+  history.push(...req.messages)
+
+  const tools = req.tools ?? []
+  const maxRounds = Math.min(32, Math.max(1, req.maxToolRounds ?? 8))
+  for (let round = 0; round < maxRounds; round += 1) {
+    if (signal?.aborted) throw new Error('Cancelled')
+    let turn: { text: string; toolCalls: AgentToolCall[]; quota: AgentQuotaSnapshot }
+    try {
+      turn = await streamLlmOnce(protocol, cfg, history, tools, onEvent, signal)
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err)
+      onEvent({ type: 'failed', error: msg })
+      throw err
+    }
+    onEvent({ type: 'quota_updated', quota: turn.quota })
+
+    if (turn.toolCalls.length === 0) {
+      history.push({ role: 'assistant', content: turn.text })
+      onEvent({ type: 'completed', answer: turn.text, sessionId })
+      return { sessionId, answer: turn.text, messages: history, quota: turn.quota }
+    }
+
+    if (!executor) {
+      const err = `Model requested tool call '${turn.toolCalls[0].name}' but no AgentToolExecutor was provided`
+      onEvent({ type: 'failed', error: err })
+      throw new Error(err)
+    }
+
+    history.push({ role: 'assistant', content: turn.text, toolCalls: turn.toolCalls })
+    for (const call of turn.toolCalls) {
+      if (signal?.aborted) throw new Error('Cancelled')
+      onEvent({
+        type: 'step',
+        action: 'tool_call',
+        text: `${call.name}(${JSON.stringify(call.arguments)})`,
+        url: null,
+      })
+      let output: string
+      try {
+        output = await executor.executeTool(call)
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err)
+        onEvent({ type: 'failed', error: msg })
+        throw err
+      }
+      history.push({ role: 'tool', content: output, toolCallId: call.id })
+    }
+  }
+
+  const err = `Exceeded max tool rounds (${maxRounds}) without final answer`
+  onEvent({ type: 'failed', error: err })
+  throw new Error(err)
 }
 
 export async function completeJson(
@@ -151,9 +324,6 @@ export async function completeJson(
   userPrompt: string
 ): Promise<{ json: Record<string, unknown>; quota: AgentQuotaSnapshot }> {
   const protocol = resolveProtocol(cfg.provider)
-  if (cfg.provider !== 'custom' && !cfg.apiKey.trim()) {
-    throw new Error(`API key is required for HTTP provider '${cfg.provider}'`)
-  }
   const startedMs = Date.now()
   const { body, headers } = await sendJsonRequest(
     protocol.completionRequest(cfg, systemPrompt, userPrompt),

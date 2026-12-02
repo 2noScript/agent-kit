@@ -845,7 +845,9 @@ impl AgentProvider for AntigravityProvider {
                 )
             })?;
 
-            let _ = self.attach_mcp(&req.mcp_server_name, &req.mcp_url);
+            if !req.mcp_url.trim().is_empty() {
+                self.attach_mcp(&req.mcp_server_name, &req.mcp_url)?;
+            }
 
             let composed_prompt = if req.system_context.trim().is_empty() {
                 req.prompt.clone()

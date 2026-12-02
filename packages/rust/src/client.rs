@@ -7,14 +7,21 @@ use tokio::sync::{mpsc, watch};
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 use crate::mcp_agents::{install_mcp_server, list_mcp_agents, uninstall_mcp_server, McpAgentInfo};
+use crate::console::AgentConsole;
 use crate::providers;
-use crate::providers::adapters::http::complete_json;
+use crate::providers::adapters::http::{complete_json, stream_llm_with_tools};
 use crate::providers::provider::AgentProvider;
 use crate::providers::types::{
-    detect_quota_exhaustion_snapshot, AgentModelOption, AgentProviderConfig,
-    AgentProviderDescriptor, AgentQuotaSnapshot, AgentStreamEvent, AgentTurnRequest,
-    AgentTurnResult,
+    detect_quota_exhaustion_snapshot, next_generated_session_id, AgentLlmRequest, AgentModelOption,
+    AgentProviderConfig, AgentProviderDescriptor, AgentQuotaSnapshot, AgentStreamEvent,
+    AgentToolCall, AgentTurnRequest, AgentTurnResult,
 };
+
+/// Host-supplied tool executor invoked automatically by `AgentClient::stream_chat` / `run_chat`
+/// when an HTTP LLM provider emits native function/tool calls.
+pub trait AgentToolExecutor: Send + Sync {
+    fn execute_tool<'a>(&'a self, call: &'a AgentToolCall) -> BoxFuture<'a, Result<String, String>>;
+}
 
 /// Observation captured by an application host (Browser, Editor, etc.) before each HTTP LLM step.
 #[derive(Debug, Clone)]
@@ -113,14 +120,17 @@ pub enum HostLoopEvent {
 pub struct AgentClient {
     mcp_server_name: String,
     http: reqwest::Client,
+    console: AgentConsole,
 }
 
 impl AgentClient {
-    /// Creates a new `AgentClient` scoped to the host application's MCP server name.
+    /// Creates a new `AgentClient` scoped to the host application's MCP server name
+    /// with its own isolated `AgentConsole` store.
     pub fn new(mcp_server_name: impl Into<String>) -> Self {
         Self {
             mcp_server_name: mcp_server_name.into(),
             http: reqwest::Client::new(),
+            console: AgentConsole::new(),
         }
     }
 
@@ -129,6 +139,16 @@ impl AgentClient {
         Self {
             mcp_server_name: mcp_server_name.into(),
             http,
+            console: AgentConsole::new(),
+        }
+    }
+
+    /// Creates a new `AgentClient` bound to a specific `AgentConsole` (e.g. `AgentConsoleService::global()` or per-session console).
+    pub fn with_console(mcp_server_name: impl Into<String>, console: AgentConsole) -> Self {
+        Self {
+            mcp_server_name: mcp_server_name.into(),
+            http: reqwest::Client::new(),
+            console,
         }
     }
 
@@ -138,6 +158,11 @@ impl AgentClient {
 
     pub fn http_client(&self) -> &reqwest::Client {
         &self.http
+    }
+
+    /// Returns the human-in-the-loop `AgentConsole` scoped to this client instance.
+    pub fn console(&self) -> &AgentConsole {
+        &self.console
     }
 
     /// Resolves a registered provider strictly by canonical ID (no cross-provider fallback).
@@ -219,6 +244,30 @@ impl AgentClient {
         complete_json(&self.http, cfg, system_prompt, user_prompt).await
     }
 
+    /// Streams a multi-turn OpenAI-compatible HTTP LLM conversation, running native tool calls when supplied.
+    pub async fn stream_llm(
+        &self,
+        cfg: &AgentProviderConfig,
+        req: AgentLlmRequest,
+        executor: Option<&dyn AgentToolExecutor>,
+        events: mpsc::UnboundedSender<AgentStreamEvent>,
+        cancel: watch::Receiver<bool>,
+    ) -> Result<AgentTurnResult, String> {
+        stream_llm_with_tools(&self.http, cfg, req, executor, events, cancel).await
+    }
+
+    /// Runs a multi-turn OpenAI-compatible HTTP LLM conversation to completion and returns its unified `AgentTurnResult`.
+    pub async fn run_llm(
+        &self,
+        cfg: &AgentProviderConfig,
+        req: AgentLlmRequest,
+        executor: Option<&dyn AgentToolExecutor>,
+    ) -> Result<AgentTurnResult, String> {
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let (_cancel_tx, cancel_rx) = watch::channel(false);
+        self.stream_llm(cfg, req, executor, tx, cancel_rx).await
+    }
+
     /// Runs a streaming turn on any external CLI provider.
     pub async fn execute_turn(
         &self,
@@ -237,12 +286,26 @@ impl AgentClient {
         provider.execute_turn(req, events, cancel).await
     }
 
-    /// Runs a single external CLI turn to completion and returns its aggregated result.
+    /// Runs a single external CLI turn to completion and returns its unified `AgentTurnResult`.
     pub async fn run_turn(
         &self,
         provider_id: &str,
         req: AgentTurnRequest,
     ) -> Result<AgentTurnResult, String> {
+        let fallback_sid = req
+            .external_session_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned)
+            .or_else(|| {
+                let c = req.chat_id.trim();
+                if c.is_empty() {
+                    None
+                } else {
+                    Some(c.to_string())
+                }
+            });
         let (tx, mut rx) = mpsc::unbounded_channel();
         let (_cancel_tx, cancel_rx) = watch::channel(false);
         self.execute_turn(provider_id, req, tx, cancel_rx).await?;
@@ -270,9 +333,16 @@ impl AgentClient {
         }
         let (answer, sid) =
             completed.ok_or_else(|| "Provider turn finished without completion event".to_string())?;
+        let final_sid = sid
+            .or(session_id)
+            .or(fallback_sid)
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| next_generated_session_id("turn"));
         Ok(AgentTurnResult {
+            session_id: final_sid,
             answer,
-            session_id: sid.or(session_id),
+            messages: Vec::new(),
             quota,
         })
     }
@@ -437,9 +507,10 @@ mod tests {
     fn client_resolves_providers_and_rejects_unknown() {
         let client = AgentClient::new("test-editor");
         assert_eq!(client.mcp_server_name(), "test-editor");
-        assert_eq!(client.provider("openai").unwrap().id(), "openai");
-        assert_eq!(client.provider("grok").unwrap().id(), "grok");
+        assert_eq!(client.provider("custom").unwrap().id(), "custom");
         assert_eq!(client.provider("claude-code").unwrap().id(), "claude-code");
+        assert!(client.provider("openai").is_err());
+        assert!(client.provider("grok").is_err());
         assert!(client.provider("nonexistent").is_err());
     }
 
@@ -447,7 +518,7 @@ mod tests {
     async fn run_host_loop_handles_pause_and_cancellation() {
         let client = AgentClient::new("test-editor");
         let cfg = AgentProviderConfig {
-            provider: "openai".to_string(),
+            provider: "custom".to_string(),
             max_steps: 3,
             ..Default::default()
         };

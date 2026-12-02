@@ -479,38 +479,10 @@
   ],
   "httpProviders": [
     {
-      "id": "openai",
-      "displayName": "OpenAI API",
-      "defaultModel": "gpt-4o-mini",
-      "defaultBaseUrl": "https://api.openai.com/v1",
-      "requiresApiKey": true
-    },
-    {
-      "id": "anthropic",
-      "displayName": "Anthropic API",
-      "defaultModel": "claude-3-5-sonnet-latest",
-      "defaultBaseUrl": "https://api.anthropic.com",
-      "requiresApiKey": true
-    },
-    {
-      "id": "gemini",
-      "displayName": "Google Gemini API",
-      "defaultModel": "gemini-2.0-flash",
-      "defaultBaseUrl": "https://generativelanguage.googleapis.com/v1beta",
-      "requiresApiKey": true
-    },
-    {
-      "id": "grok",
-      "displayName": "xAI Grok API",
-      "defaultModel": "grok-3",
-      "defaultBaseUrl": "https://api.x.ai/v1",
-      "requiresApiKey": true
-    },
-    {
       "id": "custom",
       "displayName": "Custom OpenAI-Compatible",
       "defaultModel": "gpt-4o-mini",
-      "defaultBaseUrl": null,
+      "defaultBaseUrl": "https://api.openai.com/v1",
       "requiresApiKey": false
     }
   ],

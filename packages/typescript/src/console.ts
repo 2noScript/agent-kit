@@ -32,32 +32,33 @@ const MAX_ITEMS = 500
 const DEFAULT_WAIT_MS = 45_000
 const MAX_WAIT_MS = 120_000
 
-export class AgentConsoleService {
-  private static nextId = 1
-  private static paused = false
-  private static items: AgentThreadItem[] = []
-  private static activity: AgentConsoleActivity[] = []
-  private static waiters = new Map<number, Set<() => void>>()
+/** Isolated human-in-the-loop console store suitable for per-session or multi-tenant isolation. */
+export class AgentConsole {
+  private nextId = 1
+  private paused = false
+  private items: AgentThreadItem[] = []
+  private activity: AgentConsoleActivity[] = []
+  private waiters = new Map<number, Set<() => void>>()
 
-  private static allocateId(): number {
+  private allocateId(): number {
     return this.nextId++
   }
 
-  private static pushItem(item: AgentThreadItem): void {
+  private pushItem(item: AgentThreadItem): void {
     this.items.unshift(item)
     if (this.items.length > MAX_ITEMS) {
       this.items.length = MAX_ITEMS
     }
   }
 
-  private static wakeWaiters(id: number): void {
+  private wakeWaiters(id: number): void {
     const group = this.waiters.get(id)
     if (!group) return
     for (const resolve of group) resolve()
     this.waiters.delete(id)
   }
 
-  static snapshot(): AgentConsoleSnapshot {
+  snapshot(): AgentConsoleSnapshot {
     return {
       paused: this.paused,
       items: this.items.map((i) => ({ ...i, choices: [...i.choices] })),
@@ -65,16 +66,16 @@ export class AgentConsoleService {
     }
   }
 
-  static isPaused(): boolean {
+  isPaused(): boolean {
     return this.paused
   }
 
-  static setPaused(paused: boolean): AgentConsoleSnapshot {
+  setPaused(paused: boolean): AgentConsoleSnapshot {
     this.paused = paused
     return this.snapshot()
   }
 
-  static recordActivity(
+  recordActivity(
     tool: string,
     profileId: string | null,
     ok: boolean,
@@ -95,7 +96,7 @@ export class AgentConsoleService {
     }
   }
 
-  static reportProgress(
+  reportProgress(
     message: string,
     done: number | null = null,
     total: number | null = null,
@@ -118,7 +119,7 @@ export class AgentConsoleService {
     return item
   }
 
-  static sendNote(text: string, profileId: string | null = null): AgentThreadItem {
+  sendNote(text: string, profileId: string | null = null): AgentThreadItem {
     const trimmed = text.trim()
     if (!trimmed) {
       throw new Error('Operator note cannot be empty')
@@ -140,7 +141,7 @@ export class AgentConsoleService {
     return item
   }
 
-  static takeHumanUpdates(): { paused: boolean; notes: AgentThreadItem[] } {
+  takeHumanUpdates(): { paused: boolean; notes: AgentThreadItem[] } {
     const notes: AgentThreadItem[] = []
     for (const item of this.items) {
       if (item.kind === 'note' && item.state === 'pending') {
@@ -152,7 +153,7 @@ export class AgentConsoleService {
     return { paused: this.paused, notes }
   }
 
-  static async askAndWait(
+  async askAndWait(
     kind: 'question' | 'help',
     text: string,
     choices: string[] = [],
@@ -197,7 +198,7 @@ export class AgentConsoleService {
     return this.items.find((i) => i.id === id) ?? item
   }
 
-  static answerItem(id: number, answer: string): AgentThreadItem {
+  answerItem(id: number, answer: string): AgentThreadItem {
     const item = this.items.find((i) => i.id === id)
     if (!item) {
       throw new Error(`Agent console item not found: ${id}`)
@@ -210,7 +211,7 @@ export class AgentConsoleService {
     return { ...item, choices: [...item.choices] }
   }
 
-  static dismissItem(id: number): AgentThreadItem {
+  dismissItem(id: number): AgentThreadItem {
     const item = this.items.find((i) => i.id === id)
     if (!item) {
       throw new Error(`Agent console item not found: ${id}`)
@@ -221,12 +222,82 @@ export class AgentConsoleService {
     return { ...item, choices: [...item.choices] }
   }
 
-  static clear(): AgentConsoleSnapshot {
+  clear(): AgentConsoleSnapshot {
     this.items = []
     this.activity = []
     for (const id of [...this.waiters.keys()]) {
       this.wakeWaiters(id)
     }
     return this.snapshot()
+  }
+}
+
+const GLOBAL_CONSOLE = new AgentConsole()
+
+/** Global singleton console facade delegating to the shared process-wide `AgentConsole`. */
+export class AgentConsoleService {
+  static global(): AgentConsole {
+    return GLOBAL_CONSOLE
+  }
+
+  static snapshot(): AgentConsoleSnapshot {
+    return GLOBAL_CONSOLE.snapshot()
+  }
+
+  static isPaused(): boolean {
+    return GLOBAL_CONSOLE.isPaused()
+  }
+
+  static setPaused(paused: boolean): AgentConsoleSnapshot {
+    return GLOBAL_CONSOLE.setPaused(paused)
+  }
+
+  static recordActivity(
+    tool: string,
+    profileId: string | null,
+    ok: boolean,
+    durationMs: number,
+    detail: string | null
+  ): void {
+    GLOBAL_CONSOLE.recordActivity(tool, profileId, ok, durationMs, detail)
+  }
+
+  static reportProgress(
+    message: string,
+    done: number | null = null,
+    total: number | null = null,
+    profileId: string | null = null
+  ): AgentThreadItem {
+    return GLOBAL_CONSOLE.reportProgress(message, done, total, profileId)
+  }
+
+  static sendNote(text: string, profileId: string | null = null): AgentThreadItem {
+    return GLOBAL_CONSOLE.sendNote(text, profileId)
+  }
+
+  static takeHumanUpdates(): { paused: boolean; notes: AgentThreadItem[] } {
+    return GLOBAL_CONSOLE.takeHumanUpdates()
+  }
+
+  static async askAndWait(
+    kind: 'question' | 'help',
+    text: string,
+    choices: string[] = [],
+    profileId: string | null = null,
+    waitSecs?: number
+  ): Promise<AgentThreadItem> {
+    return await GLOBAL_CONSOLE.askAndWait(kind, text, choices, profileId, waitSecs)
+  }
+
+  static answerItem(id: number, answer: string): AgentThreadItem {
+    return GLOBAL_CONSOLE.answerItem(id, answer)
+  }
+
+  static dismissItem(id: number): AgentThreadItem {
+    return GLOBAL_CONSOLE.dismissItem(id)
+  }
+
+  static clear(): AgentConsoleSnapshot {
+    return GLOBAL_CONSOLE.clear()
   }
 }

@@ -361,7 +361,9 @@ impl AgentProvider for GrokCliProvider {
                 )
             })?;
 
-            self.attach_mcp(&req.mcp_server_name, &req.mcp_url)?;
+            if !req.mcp_url.trim().is_empty() {
+                self.attach_mcp(&req.mcp_server_name, &req.mcp_url)?;
+            }
 
             let mut cmd = Command::new(&binary);
             cmd.current_dir(&req.working_dir)

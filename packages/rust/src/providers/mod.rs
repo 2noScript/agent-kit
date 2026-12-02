@@ -120,8 +120,11 @@ mod tests {
         assert_eq!(get_provider("opencode").unwrap().id(), "opencode");
         assert_eq!(get_provider("gemini-cli").unwrap().id(), "gemini-cli");
         assert_eq!(get_provider("grok-cli").unwrap().id(), "grok-cli");
-        assert_eq!(get_provider("openai").unwrap().id(), "openai");
-        assert_eq!(get_provider("grok").unwrap().id(), "grok");
+        assert_eq!(get_provider("custom").unwrap().id(), "custom");
+        assert!(get_provider("openai").is_err());
+        assert!(get_provider("anthropic").is_err());
+        assert!(get_provider("gemini").is_err());
+        assert!(get_provider("grok").is_err());
         assert!(get_provider("nonexistent-agent").is_err());
     }
 }

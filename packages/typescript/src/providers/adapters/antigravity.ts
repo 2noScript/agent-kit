@@ -113,7 +113,7 @@ export class AntigravityProvider implements AgentProvider {
     if (!binary) {
       throw new Error(`Antigravity CLI (\`agy\`) is not installed. Run \`${spec.installCommand}\` first.`)
     }
-    this.attachMcp(req.mcpServerName, req.mcpUrl)
+    if (req.mcpUrl.trim()) this.attachMcp(req.mcpServerName, req.mcpUrl)
     const args = ['-p', '--output-format', 'stream-json']
     if (req.autoApproveTools) args.push('--yolo')
     if (req.model?.trim()) args.push('-m', req.model.trim())

@@ -98,7 +98,8 @@ class OpenCodeProvider:
         binary = resolve_cli_binary("opencode")
         if not binary:
             raise RuntimeError(f"OpenCode CLI is not installed. Run `{spec['installCommand']}` first.")
-        self.attach_mcp(req.mcp_server_name, req.mcp_url)
+        if req.mcp_url.strip():
+            self.attach_mcp(req.mcp_server_name, req.mcp_url)
         args = ["run", "--format", "json"]
         if req.model and req.model.strip():
             args.extend(["-m", req.model.strip()])

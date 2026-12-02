@@ -34,16 +34,14 @@ describe('agent-kit TypeScript SDK', () => {
       'opencode',
       'gemini-cli',
       'grok-cli',
-      'openai',
-      'anthropic',
-      'gemini',
-      'grok',
       'custom',
     ]) {
       expect(getProvider(id).id()).toBe(id)
     }
     expect(getProvider('grok-cli').displayName()).toBe('Grok CLI')
-    expect(() => getProvider('unknown-agent')).toThrow('Unknown agent provider')
+    for (const bad of ['openai', 'anthropic', 'gemini', 'grok', 'unknown-agent']) {
+      expect(() => getProvider(bad)).toThrow('Unknown agent provider')
+    }
     const sampleMcpInfo: McpAgentInfo = {
       id: 'grok-cli',
       displayName: 'Grok CLI',
@@ -54,24 +52,26 @@ describe('agent-kit TypeScript SDK', () => {
     expect(sampleMcpInfo.id).toBe('grok-cli')
   })
 
-  test('builds HTTP protocol requests and fails fast without API key', async () => {
+  test('builds custom OpenAI-compatible HTTP protocol requests and rejects unknown', async () => {
     const cfg: AgentProviderConfig = {
-      provider: 'grok',
-      baseUrl: '',
-      model: 'grok-3',
+      provider: 'custom',
+      baseUrl: 'https://api.example.com/v1',
+      model: 'gpt-4o-mini',
       effort: '',
-      apiKey: 'xai-key',
+      apiKey: 'test-key',
       maxSteps: 5,
       autoApproveTools: true,
     }
-    const grokProto = resolveProtocol('grok')
-    expect(grokProto.completionRequest(cfg, 'sys', 'usr').url).toBe('https://api.x.ai/v1/chat/completions')
-    expect(() => resolveProtocol('unknown-http')).toThrow('Unsupported HTTP LLM provider')
+    const proto = resolveProtocol('custom')
+    expect(proto.completionRequest(cfg, 'sys', 'usr').url).toBe('https://api.example.com/v1/chat/completions')
+    for (const legacy of ['openai', 'anthropic', 'gemini', 'grok', 'unknown-http']) {
+      expect(() => resolveProtocol(legacy)).toThrow('Unsupported HTTP LLM provider')
+    }
 
     const client = new AgentClient('test-app')
     await expect(
-      client.completeJson({ ...cfg, apiKey: '  ' }, 'sys', 'usr')
-    ).rejects.toThrow("API key is required for HTTP provider 'grok'")
+      client.completeJson({ ...cfg, provider: 'openai' }, 'sys', 'usr')
+    ).rejects.toThrow('Unsupported HTTP LLM provider')
   })
 
   test('parses Claude and Grok CLI streaming events cleanly', () => {
@@ -143,9 +143,9 @@ describe('agent-kit TypeScript SDK', () => {
     expect(planHumanHold(500).holdMs).toBeGreaterThanOrEqual(500)
 
     const client = new AgentClient('test-app')
-    expect(() => client.detachMcp('grok')).toThrow('direct HTTP completions')
-    const desc = await client.inspectProvider('openai', {
-      provider: 'openai',
+    expect(() => client.detachMcp('custom')).toThrow('direct OpenAI-compatible HTTP calls')
+    const desc = await client.inspectProvider('custom', {
+      provider: 'custom',
       baseUrl: '',
       model: '',
       effort: '',
@@ -153,10 +153,10 @@ describe('agent-kit TypeScript SDK', () => {
       maxSteps: 2,
       autoApproveTools: true,
     })
-    expect(desc.id).toBe('openai')
+    expect(desc.id).toBe('custom')
     await expect(
       client.inspectProvider('nonexistent', {
-        provider: 'openai',
+        provider: 'custom',
         baseUrl: '',
         model: '',
         effort: '',
@@ -186,7 +186,7 @@ describe('agent-kit TypeScript SDK', () => {
     const loopEvents: HostLoopEvent[] = []
     const outcome = await client.runHostLoop(
       {
-        provider: 'openai',
+        provider: 'custom',
         baseUrl: '',
         model: 'gpt-4o-mini',
         effort: '',

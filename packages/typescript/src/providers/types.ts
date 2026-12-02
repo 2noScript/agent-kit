@@ -95,9 +95,50 @@ export interface AgentTurnRequest {
 }
 
 export interface AgentTurnResult {
+  sessionId: string
   answer: string
-  sessionId: string | null
+  messages: AgentLlmMessage[]
   quota: AgentQuotaSnapshot | null
+}
+
+export type AgentLlmRole = 'system' | 'user' | 'assistant' | 'tool'
+
+export interface AgentToolDefinition {
+  name: string
+  description: string
+  parameters: Record<string, unknown>
+}
+
+export interface AgentToolCall {
+  id: string
+  name: string
+  arguments: Record<string, unknown>
+}
+
+export interface AgentLlmMessage {
+  role: AgentLlmRole
+  content: string
+  toolCallId?: string | null
+  toolCalls?: AgentToolCall[]
+}
+
+export interface AgentLlmRequest {
+  sessionId?: string | null
+  messages: AgentLlmMessage[]
+  tools?: AgentToolDefinition[]
+  systemContext?: string
+  maxToolRounds?: number
+}
+
+export interface AgentToolExecutor {
+  executeTool(call: AgentToolCall): Promise<string>
+}
+
+let sessionSeq = 1
+export function nextGeneratedSessionId(prefix: string): string {
+  const seq = sessionSeq++
+  const ts = Date.now().toString(16)
+  return `${prefix}-${ts}-${seq}`
 }
 
 export type AgentStreamEvent =

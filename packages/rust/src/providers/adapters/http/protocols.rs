@@ -1,8 +1,64 @@
 use serde_json::{json, Value};
 
-use crate::providers::types::{AgentModelOption, AgentProviderConfig};
+use crate::providers::types::{
+    AgentLlmMessage, AgentLlmRole, AgentModelOption, AgentProviderConfig, AgentToolCall,
+    AgentToolDefinition,
+};
 
-/// Wire protocol abstraction for direct HTTP LLM endpoints (`openai`/`custom`, `anthropic`, `gemini`).
+pub(super) struct PartialToolCall {
+    pub id: String,
+    pub name: String,
+    pub raw_arguments: String,
+}
+
+#[derive(Default)]
+pub(super) struct SseLlmState {
+    pub text: String,
+    pub tool_calls: Vec<PartialToolCall>,
+    pub usage_payload: Value,
+}
+
+impl SseLlmState {
+    pub(super) fn into_turn(self) -> Result<(String, Vec<AgentToolCall>, Value), String> {
+        let mut calls = Vec::with_capacity(self.tool_calls.len());
+        for (idx, tc) in self.tool_calls.into_iter().enumerate() {
+            if tc.name.trim().is_empty() {
+                continue;
+            }
+            let raw = tc.raw_arguments.trim();
+            let arguments = if raw.is_empty() {
+                json!({})
+            } else {
+                serde_json::from_str::<Value>(raw).map_err(|e| {
+                    format!("Invalid JSON arguments for tool '{}': {e}", tc.name)
+                })?
+            };
+            calls.push(AgentToolCall {
+                id: if tc.id.trim().is_empty() {
+                    format!("call_{}", idx + 1)
+                } else {
+                    tc.id
+                },
+                name: tc.name,
+                arguments,
+            });
+        }
+        Ok((self.text, calls, self.usage_payload))
+    }
+
+    fn slot_mut(&mut self, idx: usize) -> &mut PartialToolCall {
+        while self.tool_calls.len() <= idx {
+            self.tool_calls.push(PartialToolCall {
+                id: String::new(),
+                name: String::new(),
+                raw_arguments: String::new(),
+            });
+        }
+        &mut self.tool_calls[idx]
+    }
+}
+
+/// Wire protocol abstraction for direct HTTP LLM endpoints (OpenAI-compatible `custom`).
 pub(super) trait HttpProtocol: Send + Sync {
     fn models_request(
         &self,
@@ -26,24 +82,47 @@ pub(super) trait HttpProtocol: Send + Sync {
     ) -> reqwest::RequestBuilder;
 
     fn extract_completion_text(&self, val: &Value) -> String;
+
+    fn llm_request(
+        &self,
+        client: &reqwest::Client,
+        cfg: &AgentProviderConfig,
+        messages: &[AgentLlmMessage],
+        tools: &[AgentToolDefinition],
+        stream: bool,
+    ) -> reqwest::RequestBuilder;
+
+    fn parse_llm_sse(
+        &self,
+        event_name: Option<&str>,
+        data: &str,
+        state: &mut SseLlmState,
+    ) -> Result<Option<String>, String>;
+}
+
+pub(super) fn resolved_model(cfg: &AgentProviderConfig) -> String {
+    let trimmed = cfg.model.trim();
+    if !trimmed.is_empty() {
+        return trimmed.to_string();
+    }
+    crate::catalog::http_provider("custom")
+        .map(|p| p.default_model.clone())
+        .unwrap_or_default()
 }
 
 pub(super) fn resolve_protocol(provider_id: &str) -> Result<&'static dyn HttpProtocol, String> {
-    match provider_id {
-        "anthropic" => Ok(&ANTHROPIC_PROTOCOL),
-        "gemini" => Ok(&GEMINI_PROTOCOL),
-        "grok" => Ok(&GROK_PROTOCOL),
-        "openai" | "custom" => Ok(&OPENAI_PROTOCOL),
-        other => Err(format!("Unsupported HTTP LLM provider: {other}")),
+    if provider_id.trim() == "custom" {
+        Ok(&OPENAI_COMPAT_PROTOCOL)
+    } else {
+        Err(format!("Unsupported HTTP LLM provider: {provider_id}"))
     }
 }
 
-pub(super) fn effort_levels_for_http_model(provider_id: &str, model_id: &str) -> Vec<String> {
-    if provider_id == "openai"
-        && (model_id.starts_with("o1")
-            || model_id.starts_with("o3")
-            || model_id.starts_with("o4")
-            || model_id.starts_with("gpt-5"))
+pub(super) fn effort_levels_for_http_model(_provider_id: &str, model_id: &str) -> Vec<String> {
+    if model_id.starts_with("o1")
+        || model_id.starts_with("o3")
+        || model_id.starts_with("o4")
+        || model_id.starts_with("gpt-5")
     {
         vec!["low".to_string(), "medium".to_string(), "high".to_string()]
     } else {
@@ -97,31 +176,20 @@ fn normalized_base_url(raw: &str, default_base: &str) -> String {
 fn catalog_base_url(provider_id: &str) -> &'static str {
     crate::catalog::http_provider(provider_id)
         .and_then(|p| p.default_base_url.as_deref())
-        .expect("HTTP provider default base URL missing from catalog.json")
+        .expect("HTTP provider default_base_url missing from catalog.json")
 }
 
-struct OpenAiProtocol {
-    provider_id: &'static str,
-}
-struct AnthropicProtocol;
-struct GeminiProtocol;
+struct OpenAiCompatProtocol;
 
-static OPENAI_PROTOCOL: OpenAiProtocol = OpenAiProtocol {
-    provider_id: "openai",
-};
-static GROK_PROTOCOL: OpenAiProtocol = OpenAiProtocol {
-    provider_id: "grok",
-};
-static ANTHROPIC_PROTOCOL: AnthropicProtocol = AnthropicProtocol;
-static GEMINI_PROTOCOL: GeminiProtocol = GeminiProtocol;
+static OPENAI_COMPAT_PROTOCOL: OpenAiCompatProtocol = OpenAiCompatProtocol;
 
-impl HttpProtocol for OpenAiProtocol {
+impl HttpProtocol for OpenAiCompatProtocol {
     fn models_request(
         &self,
         client: &reqwest::Client,
         cfg: &AgentProviderConfig,
     ) -> reqwest::RequestBuilder {
-        let base = normalized_base_url(&cfg.base_url, catalog_base_url(self.provider_id));
+        let base = normalized_base_url(&cfg.base_url, catalog_base_url("custom"));
         let mut req = client.get(format!("{base}/models"));
         if !cfg.api_key.trim().is_empty() {
             req = req.bearer_auth(&cfg.api_key);
@@ -145,17 +213,17 @@ impl HttpProtocol for OpenAiProtocol {
         system_prompt: &str,
         user_prompt: &str,
     ) -> reqwest::RequestBuilder {
-        let base = normalized_base_url(&cfg.base_url, catalog_base_url(self.provider_id));
+        let base = normalized_base_url(&cfg.base_url, catalog_base_url("custom"));
         let mut payload = json!({
-            "model": cfg.model,
+            "model": resolved_model(cfg),
             "response_format": { "type": "json_object" },
             "messages": [
                 { "role": "system", "content": system_prompt },
-                { "role": "user", "content": user_prompt }
-            ]
+                { "role": "user", "content": user_prompt },
+            ],
         });
         let effort = cfg.effort.trim();
-        if cfg.provider == "openai" && !effort.is_empty() && effort != "default" {
+        if !effort.is_empty() && effort != "default" {
             if let Some(obj) = payload.as_object_mut() {
                 obj.insert("reasoning_effort".to_string(), json!(effort));
             }
@@ -173,143 +241,137 @@ impl HttpProtocol for OpenAiProtocol {
             .unwrap_or("")
             .to_string()
     }
-}
 
-impl AnthropicProtocol {
-    fn base_url(raw: &str) -> String {
-        let stripped = raw.trim().trim_end_matches('/').trim_end_matches("/v1");
-        normalized_base_url(stripped, catalog_base_url("anthropic"))
-    }
-}
-
-impl HttpProtocol for AnthropicProtocol {
-    fn models_request(
+    fn llm_request(
         &self,
         client: &reqwest::Client,
         cfg: &AgentProviderConfig,
+        messages: &[AgentLlmMessage],
+        tools: &[AgentToolDefinition],
+        stream: bool,
     ) -> reqwest::RequestBuilder {
-        let base = Self::base_url(&cfg.base_url);
-        client
-            .get(format!("{base}/v1/models"))
-            .header("x-api-key", &cfg.api_key)
-            .header("anthropic-version", "2023-06-01")
-    }
+        let base = normalized_base_url(&cfg.base_url, catalog_base_url("custom"));
+        let model = resolved_model(cfg);
+        let wire_messages: Vec<Value> = messages
+            .iter()
+            .map(|m| match m.role {
+                AgentLlmRole::Tool => json!({
+                    "role": "tool",
+                    "tool_call_id": m.tool_call_id.clone().unwrap_or_default(),
+                    "content": m.content,
+                }),
+                AgentLlmRole::Assistant if !m.tool_calls.is_empty() => {
+                    let tcs: Vec<Value> = m
+                        .tool_calls
+                        .iter()
+                        .map(|tc| {
+                            json!({
+                                "id": tc.id,
+                                "type": "function",
+                                "function": {
+                                    "name": tc.name,
+                                    "arguments": tc.arguments.to_string(),
+                                }
+                            })
+                        })
+                        .collect();
+                    json!({
+                        "role": "assistant",
+                        "content": if m.content.is_empty() { Value::Null } else { json!(m.content) },
+                        "tool_calls": tcs,
+                    })
+                }
+                _ => {
+                    let role = match m.role {
+                        AgentLlmRole::System => "system",
+                        AgentLlmRole::User => "user",
+                        AgentLlmRole::Assistant => "assistant",
+                        AgentLlmRole::Tool => "tool",
+                    };
+                    json!({ "role": role, "content": m.content })
+                }
+            })
+            .collect();
 
-    fn parse_models(
-        &self,
-        val: &Value,
-        default_model: &str,
-        provider_id: &str,
-    ) -> Vec<AgentModelOption> {
-        parse_data_array_models(val, default_model, provider_id)
-    }
-
-    fn completion_request(
-        &self,
-        client: &reqwest::Client,
-        cfg: &AgentProviderConfig,
-        system_prompt: &str,
-        user_prompt: &str,
-    ) -> reqwest::RequestBuilder {
-        let base = Self::base_url(&cfg.base_url);
-        client
-            .post(format!("{base}/v1/messages"))
-            .header("x-api-key", &cfg.api_key)
-            .header("anthropic-version", "2023-06-01")
-            .json(&json!({
-                "model": cfg.model,
-                "max_tokens": 700,
-                "system": system_prompt,
-                "messages": [{ "role": "user", "content": user_prompt }]
-            }))
-    }
-
-    fn extract_completion_text(&self, val: &Value) -> String {
-        val.pointer("/content/0/text")
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .to_string()
-    }
-}
-
-impl HttpProtocol for GeminiProtocol {
-    fn models_request(
-        &self,
-        client: &reqwest::Client,
-        cfg: &AgentProviderConfig,
-    ) -> reqwest::RequestBuilder {
-        let base = normalized_base_url(&cfg.base_url, catalog_base_url("gemini"));
-        client.get(format!("{base}/models?key={}", cfg.api_key))
-    }
-
-    fn parse_models(
-        &self,
-        val: &Value,
-        default_model: &str,
-        _provider_id: &str,
-    ) -> Vec<AgentModelOption> {
-        let Some(arr) = val.get("models").and_then(|v| v.as_array()) else {
-            return Vec::new();
-        };
-        let mut out = Vec::new();
-        for item in arr {
-            let Some(raw_name) = item.get("name").and_then(|v| v.as_str()) else {
-                continue;
-            };
-            let id = raw_name.strip_prefix("models/").unwrap_or(raw_name).trim();
-            if id.is_empty() {
-                continue;
-            }
-            let supports_generate = item
-                .get("supportedGenerationMethods")
-                .and_then(|v| v.as_array())
-                .map(|methods| methods.iter().any(|m| m.as_str() == Some("generateContent")))
-                .unwrap_or(true);
-            if !supports_generate {
-                continue;
-            }
-            let label = item
-                .get("displayName")
-                .and_then(|v| v.as_str())
-                .filter(|s| !s.trim().is_empty())
-                .unwrap_or(id)
-                .to_string();
-            out.push(AgentModelOption {
-                is_default: id == default_model,
-                id: id.to_string(),
-                label,
-                description: item
-                    .get("description")
-                    .and_then(|v| v.as_str())
-                    .map(|s| s.chars().take(80).collect()),
-                effort_levels: Vec::new(),
-                quota: None,
-            });
+        let mut payload = json!({
+            "model": model,
+            "messages": wire_messages,
+            "stream": stream,
+        });
+        if stream {
+            payload["stream_options"] = json!({ "include_usage": true });
         }
-        out
+        if !tools.is_empty() {
+            payload["tools"] = json!(tools
+                .iter()
+                .map(|t| json!({
+                    "type": "function",
+                    "function": {
+                        "name": t.name,
+                        "description": t.description,
+                        "parameters": t.parameters,
+                    }
+                }))
+                .collect::<Vec<_>>());
+        }
+        let effort = cfg.effort.trim();
+        if !effort.is_empty() && effort != "default" {
+            payload["reasoning_effort"] = json!(effort);
+        }
+        let mut req = client.post(format!("{base}/chat/completions")).json(&payload);
+        if !cfg.api_key.trim().is_empty() {
+            req = req.bearer_auth(&cfg.api_key);
+        }
+        req
     }
 
-    fn completion_request(
+    fn parse_llm_sse(
         &self,
-        client: &reqwest::Client,
-        cfg: &AgentProviderConfig,
-        system_prompt: &str,
-        user_prompt: &str,
-    ) -> reqwest::RequestBuilder {
-        let base = normalized_base_url(&cfg.base_url, catalog_base_url("gemini"));
-        client
-            .post(format!("{base}/models/{}:generateContent?key={}", cfg.model, cfg.api_key))
-            .json(&json!({
-                "contents": [{ "parts": [{ "text": format!("{system_prompt}\n\n{user_prompt}") }] }],
-                "generationConfig": { "responseMimeType": "application/json" }
-            }))
-    }
-
-    fn extract_completion_text(&self, val: &Value) -> String {
-        val.pointer("/candidates/0/content/parts/0/text")
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .to_string()
+        _event_name: Option<&str>,
+        data: &str,
+        state: &mut SseLlmState,
+    ) -> Result<Option<String>, String> {
+        let trimmed = data.trim();
+        if trimmed.is_empty() || trimmed == "[DONE]" {
+            return Ok(None);
+        }
+        let val: Value = serde_json::from_str(trimmed)
+            .map_err(|e| format!("Invalid OpenAI SSE JSON chunk: {e}"))?;
+        if let Some(err) = val.pointer("/error/message").and_then(|v| v.as_str()) {
+            return Err(err.to_string());
+        }
+        if val.get("usage").is_some_and(|u| u.is_object()) {
+            state.usage_payload = json!({ "usage": val["usage"] });
+        }
+        let Some(delta) = val.pointer("/choices/0/delta") else {
+            return Ok(None);
+        };
+        if let Some(tool_arr) = delta.get("tool_calls").and_then(|v| v.as_array()) {
+            for item in tool_arr {
+                let idx = item.get("index").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+                let slot = state.slot_mut(idx);
+                if let Some(id) = item.get("id").and_then(|v| v.as_str()) {
+                    if !id.is_empty() {
+                        slot.id = id.to_string();
+                    }
+                }
+                if let Some(name) = item.pointer("/function/name").and_then(|v| v.as_str()) {
+                    if !name.is_empty() {
+                        slot.name.push_str(name);
+                    }
+                }
+                if let Some(args) = item.pointer("/function/arguments").and_then(|v| v.as_str()) {
+                    slot.raw_arguments.push_str(args);
+                }
+            }
+        }
+        if let Some(text) = delta.get("content").and_then(|v| v.as_str()) {
+            if !text.is_empty() {
+                state.text.push_str(text);
+                return Ok(Some(text.to_string()));
+            }
+        }
+        Ok(None)
     }
 }
 
@@ -318,72 +380,64 @@ mod tests {
     use super::*;
 
     #[test]
-    fn builds_protocol_urls_and_rejects_unknown_http_provider() {
+    fn builds_custom_openai_urls_and_rejects_other_http_providers() {
         let client = reqwest::Client::new();
-
-        let ant = AnthropicProtocol;
-        let ant_cfg = AgentProviderConfig {
-            provider: "anthropic".into(),
-            base_url: "https://api.anthropic.com/v1/".into(),
-            model: "claude-3-5-sonnet-latest".into(),
-            api_key: "sk-ant".into(),
+        let proto = resolve_protocol("custom").unwrap();
+        let cfg = AgentProviderConfig {
+            provider: "custom".into(),
+            base_url: "http://localhost:11434/v1/".into(),
+            model: "qwen2.5-coder".into(),
             ..Default::default()
         };
-        let req = ant.completion_request(&client, &ant_cfg, "sys", "usr").build().unwrap();
-        assert_eq!(req.url().as_str(), "https://api.anthropic.com/v1/messages");
+        let models_req = proto.models_request(&client, &cfg).build().unwrap();
+        assert_eq!(models_req.url().as_str(), "http://localhost:11434/v1/models");
 
-        let ant_default_cfg = AgentProviderConfig {
-            provider: "anthropic".into(),
-            base_url: String::new(),
-            model: "claude-3-5-sonnet-latest".into(),
-            api_key: "sk-ant".into(),
-            ..Default::default()
-        };
-        let req_default = ant
-            .completion_request(&client, &ant_default_cfg, "sys", "usr")
-            .build()
-            .unwrap();
-        assert_eq!(
-            req_default.url().as_str(),
-            "https://api.anthropic.com/v1/messages"
-        );
+        let chat_req = proto.completion_request(&client, &cfg, "sys", "usr").build().unwrap();
+        assert_eq!(chat_req.url().as_str(), "http://localhost:11434/v1/chat/completions");
 
-        let gem_cfg = AgentProviderConfig {
-            provider: "gemini".into(),
-            base_url: String::new(),
-            model: "gemini-2.0-flash".into(),
-            api_key: "gem-key".into(),
-            ..Default::default()
-        };
-        let gem_req = resolve_protocol("gemini")
-            .unwrap()
-            .completion_request(&client, &gem_cfg, "sys", "usr")
-            .build()
-            .unwrap();
-        assert_eq!(
-            gem_req.url().as_str(),
-            "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=gem-key"
-        );
-
-        let grok_cfg = AgentProviderConfig {
-            provider: "grok".into(),
-            base_url: String::new(),
-            model: "grok-3".into(),
-            api_key: "xai-key".into(),
-            ..Default::default()
-        };
-        let grok_proto = resolve_protocol("grok").unwrap();
-        let grok_models_req = grok_proto.models_request(&client, &grok_cfg).build().unwrap();
-        assert_eq!(grok_models_req.url().as_str(), "https://api.x.ai/v1/models");
-        let grok_chat_req = grok_proto
-            .completion_request(&client, &grok_cfg, "sys", "usr")
-            .build()
-            .unwrap();
-        assert_eq!(
-            grok_chat_req.url().as_str(),
-            "https://api.x.ai/v1/chat/completions"
-        );
-
+        assert!(resolve_protocol("openai").is_err());
+        assert!(resolve_protocol("anthropic").is_err());
+        assert!(resolve_protocol("gemini").is_err());
+        assert!(resolve_protocol("grok").is_err());
         assert!(resolve_protocol("unknown-http").is_err());
+    }
+
+    #[test]
+    fn parses_openai_compatible_sse_with_tool_calls() {
+        let mut state = SseLlmState::default();
+        let proto = resolve_protocol("custom").unwrap();
+        assert_eq!(
+            proto
+                .parse_llm_sse(
+                    None,
+                    r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_1","function":{"name":"lookup","arguments":"{\"q\":"}}]}}]}"#,
+                    &mut state
+                )
+                .unwrap(),
+            None
+        );
+        assert_eq!(
+            proto
+                .parse_llm_sse(
+                    None,
+                    r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"\"rust\"}"}}]}}]}"#,
+                    &mut state
+                )
+                .unwrap(),
+            None
+        );
+        assert_eq!(
+            proto
+                .parse_llm_sse(None, r#"{"choices":[{"delta":{"content":"Done"}}]}"#, &mut state)
+                .unwrap(),
+            Some("Done".to_string())
+        );
+        assert_eq!(proto.parse_llm_sse(None, "[DONE]", &mut state).unwrap(), None);
+        let (text, calls, _) = state.into_turn().unwrap();
+        assert_eq!(text, "Done");
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].id, "call_1");
+        assert_eq!(calls[0].name, "lookup");
+        assert_eq!(calls[0].arguments, json!({"q": "rust"}));
     }
 }

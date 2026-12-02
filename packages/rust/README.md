@@ -1,6 +1,6 @@
 # agent-kit (Rust)
 
-Rust crate providing the unified `AgentClient` facade, `AgentProvider` adapters (CLI + HTTP), `AgentToolHost` multi-step loop, operator `console`, `human_input` planners, and `mcp_agents` configuration management.
+Rust crate providing the unified `AgentClient` facade, CLI/HTTP `AgentProvider` adapters, SSE chat streaming + native tool calling, `AgentToolHost` multi-step loop, per-session `AgentConsole`, `human_input` planners, and `mcp_agents` configuration management.
 
 ## Installation
 
@@ -18,18 +18,20 @@ Or via path inside a Cargo workspace:
 agent-kit = { path = "../agent-kit/packages/rust" }
 ```
 
-## Usage
+## Examples
+
+### 1. Inspect a provider & run a local CLI turn
 
 ```rust
 use agent_kit::providers::types::{AgentProviderConfig, AgentTurnRequest};
 use agent_kit::AgentClient;
 
-async fn run_example() -> Result<(), String> {
+async fn run_cli_turn() -> Result<(), String> {
     let client = AgentClient::new("my-app");
     let cfg = AgentProviderConfig::default();
 
-    let desc = client.inspect_provider("claude-code", &cfg).await?;
-    println!("{}: {:?} ({})", desc.id, desc.auth_state, desc.status_detail);
+    let status = client.inspect_provider("claude-code", &cfg).await?;
+    println!("{}: {:?} ({})", status.id, status.auth_state, status.status_detail);
 
     let req = AgentTurnRequest::new("Summarize the project structure.");
     let result = client.run_turn("claude-code", req).await?;
@@ -38,8 +40,113 @@ async fn run_example() -> Result<(), String> {
 }
 ```
 
+### 2. Direct HTTP LLM (OpenAI-compatible `custom` + SSE + native tool calling)
+
+```rust
+use std::future::Future;
+use std::pin::Pin;
+
+use agent_kit::providers::types::{
+    AgentLlmMessage, AgentLlmRequest, AgentProviderConfig, AgentStreamEvent, AgentToolCall,
+    AgentToolDefinition, AgentTurnResult,
+};
+use agent_kit::{AgentClient, AgentToolExecutor};
+use serde_json::json;
+use tokio::sync::{mpsc, watch};
+
+struct WeatherTool;
+
+impl AgentToolExecutor for WeatherTool {
+    fn execute_tool<'a>(
+        &'a self,
+        call: &'a AgentToolCall,
+    ) -> Pin<Box<dyn Future<Output = Result<String, String>> + Send + 'a>> {
+        Box::pin(async move {
+            let city = call.arguments["city"].as_str().unwrap_or("unknown");
+            Ok(format!("31C sunny in {city}"))
+        })
+    }
+}
+
+async fn run_http_llm() -> Result<(), String> {
+    let client = AgentClient::new("my-app");
+    let cfg = AgentProviderConfig {
+        provider: "custom".into(),
+        base_url: "https://api.openai.com/v1".into(),
+        model: "gpt-4o-mini".into(),
+        api_key: std::env::var("OPENAI_API_KEY").unwrap_or_default(),
+        ..Default::default()
+    };
+
+    let req = AgentLlmRequest {
+        session_id: None, // Optional: pass existing chatId/sessionId, or let SDK generate one
+        messages: vec![AgentLlmMessage::user("Weather in Hanoi?")],
+        tools: vec![AgentToolDefinition {
+            name: "get_weather".into(),
+            description: "Get city weather".into(),
+            parameters: json!({
+                "type": "object",
+                "properties": { "city": { "type": "string" } },
+                "required": ["city"]
+            }),
+        }],
+        system_context: "Be concise.".into(),
+        max_tool_rounds: Some(4),
+    };
+
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let (_cancel_tx, cancel_rx) = watch::channel(false);
+    tokio::spawn(async move {
+        while let Some(ev) = rx.recv().await {
+            if let AgentStreamEvent::AnswerDelta { text } = ev {
+                print!("{text}");
+            }
+        }
+    });
+
+    // Returns unified AgentTurnResult (always includes non-empty session_id + messages).
+    // Use `client.run_llm(&cfg, req, Some(&WeatherTool)).await?` for non-streaming calls.
+    let result: AgentTurnResult = client.stream_llm(&cfg, req, Some(&WeatherTool), tx, cancel_rx).await?;
+    println!("\nSession: {} | Final: {}", result.session_id, result.answer);
+    Ok(())
+}
+```
+
+### 3. Isolated per-session console & global console
+
+```rust
+use agent_kit::console::AgentConsoleService;
+use agent_kit::AgentClient;
+
+fn manage_console() {
+    let client = AgentClient::new("my-app");
+    // Each AgentClient owns an isolated AgentConsole by default:
+    client.console().report_progress("Syncing", Some(1), Some(2), None);
+    // Or share the process-wide singleton via AgentConsoleService:
+    AgentConsoleService::report_progress("Global ready", Some(1), Some(1), None);
+}
+```
+
+### 4. MCP client registration & humanized input
+
+```rust
+use agent_kit::human_input::plan_human_typing;
+use agent_kit::AgentClient;
+
+fn setup_mcp_and_typing() -> Result<(), String> {
+    let client = AgentClient::new("my-app");
+    let mcp_agents = client.list_mcp_agents();
+    println!("Detected MCP clients: {}", mcp_agents.len());
+    client.install_mcp_server("cursor", "http://127.0.0.1:4100/mcp/token")?;
+
+    let keystrokes = plan_human_typing("hello", Some(75.0));
+    println!("Planned {} keystrokes", keystrokes.len());
+    Ok(())
+}
+```
+
 ## Tests
 
 ```bash
-cargo test --lib
+cargo test --manifest-path Cargo.toml
 ```

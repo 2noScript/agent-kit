@@ -5,24 +5,45 @@ import time
 import urllib.error
 import urllib.request
 from collections.abc import Callable
+from dataclasses import replace
 from typing import Any
 
+from ....catalog import get_http_provider_spec
 from ...types import (
+    AgentLlmMessage,
+    AgentLlmRequest,
     AgentModelOption,
     AgentProviderCapabilities,
     AgentProviderConfig,
     AgentProviderDescriptor,
     AgentQuotaSnapshot,
     AgentStreamEvent,
+    AgentToolExecutor,
     AgentTurnRequest,
-    ProviderAuthState,
+    AgentTurnResult,
+    AnswerDeltaEvent,
+    CompletedEvent,
+    FailedEvent,
     ProviderKind,
+    QuotaUpdatedEvent,
+    SessionStartedEvent,
+    StepEvent,
+    detect_quota_exhaustion_snapshot,
+    next_generated_session_id,
 )
-from .protocols import PreparedHttpRequest, effort_levels_for_http_model, resolve_protocol
+from .protocols import (
+    PreparedHttpRequest,
+    SseLlmState,
+    effort_levels_for_http_model,
+    finalize_sse_llm_turn,
+    resolve_protocol,
+    resolved_model,
+)
 from .quota import build_http_quota_snapshot
+from .sse import SseDecoder
 
 
-def _send_json_request(prepared: PreparedHttpRequest, label: str, timeout_secs: float = 30.0) -> tuple[dict[str, Any], dict[str, str]]:
+def _send_json_request(prepared: PreparedHttpRequest, label: str) -> tuple[dict[str, Any], dict[str, str]]:
     req = urllib.request.Request(
         prepared.url,
         data=prepared.body,
@@ -30,16 +51,22 @@ def _send_json_request(prepared: PreparedHttpRequest, label: str, timeout_secs: 
         method=prepared.method,
     )
     try:
-        with urllib.request.urlopen(req, timeout=timeout_secs) as resp:
-            headers = {k: v for k, v in resp.headers.items()}
-            payload = json.loads(resp.read().decode("utf-8"))
-            if not isinstance(payload, dict):
-                raise RuntimeError(f"{label} returned non-object JSON")
-            return payload, headers
+        with urllib.request.urlopen(req, timeout=120) as resp:
+            status = getattr(resp, "status", 200)
+            if status < 200 or status >= 300:
+                raise RuntimeError(f"{label} returned HTTP {status}")
+            headers = {str(k).lower(): str(v) for k, v in resp.headers.items()} if resp.headers else {}
+            body = json.loads(resp.read().decode("utf-8"))
+            if not isinstance(body, dict):
+                raise RuntimeError(f"{label} returned unexpected JSON shape")
+            return body, headers
     except urllib.error.HTTPError as err:
         raise RuntimeError(f"{label} returned HTTP {err.code}") from err
-    except urllib.error.URLError as err:
-        raise RuntimeError(str(err.reason)) from err
+
+
+def _resolve_llm_session_id(explicit: str | None) -> str:
+    trimmed = explicit.strip() if explicit else ""
+    return trimmed or next_generated_session_id("llm")
 
 
 class HttpProvider:
@@ -69,35 +96,23 @@ class HttpProvider:
             supports_resume=False,
             supports_mcp=False,
             supports_model_override=True,
-            supports_streaming=False,
+            supports_streaming=True,
             requires_api_key=self._requires_api_key,
         )
 
-    def inspect_status(
-        self,
-        cfg: AgentProviderConfig,
-        mcp_server_name: str,
-    ) -> AgentProviderDescriptor:
+    def inspect_status(self, cfg: AgentProviderConfig, _mcp_server_name: str = "") -> AgentProviderDescriptor:
         configured = cfg.provider == self._id
-        has_key = configured and bool(cfg.api_key.strip())
         has_base = configured and bool(cfg.base_url.strip())
-
-        if not self._requires_api_key:
-            auth_state = ProviderAuthState.READY
-            status_detail = f"Endpoint: {cfg.base_url}" if has_base else "Set Base URL in AI Agent & Provider settings"
-        elif has_key:
-            active_model = cfg.model.strip() or self._default_model
-            auth_state = ProviderAuthState.READY
-            status_detail = f"API key configured ({active_model})"
-        else:
-            auth_state = ProviderAuthState.NEEDS_API_KEY
-            status_detail = "Configure API key in AI Agent & Provider settings"
-
+        status_detail = (
+            f"Endpoint: {cfg.base_url}"
+            if has_base
+            else "OpenAI-compatible endpoint (default https://api.openai.com/v1)"
+        )
         return AgentProviderDescriptor(
             id=self._id,
             display_name=self._display_name,
             kind=ProviderKind.BUILTIN_HTTP,
-            auth_state=auth_state,
+            auth_state="ready",
             binary_path=None,
             mcp_attached=False,
             status_detail=status_detail,
@@ -108,11 +123,9 @@ class HttpProvider:
         )
 
     def list_models(self, cfg: AgentProviderConfig) -> list[AgentModelOption]:
-        if self._requires_api_key and (cfg.provider != self._id or not cfg.api_key.strip()):
-            raise RuntimeError(f"Configure your {self._display_name} API key to fetch available models")
         protocol = resolve_protocol(self._id)
-        val, _ = _send_json_request(protocol.models_request(cfg), f"{self._display_name} /models", timeout_secs=10.0)
-        models = protocol.parse_models(val, self._default_model, self._id)
+        body, _headers = _send_json_request(protocol.models_request(cfg), f"{self._display_name} /models")
+        models = protocol.parse_models(body, self._default_model, self._id)
         if not models:
             models.append(
                 AgentModelOption(
@@ -121,34 +134,34 @@ class HttpProvider:
                     description="Default",
                     is_default=True,
                     effort_levels=effort_levels_for_http_model(self._id, self._default_model),
+                    quota=None,
                 )
             )
         return models
 
     def inspect_quota(
         self,
-        cfg: AgentProviderConfig,
-        cached: AgentQuotaSnapshot | None = None,
+        _cfg: AgentProviderConfig,
+        cached: AgentQuotaSnapshot | None,
     ) -> AgentQuotaSnapshot | None:
         if cached is None:
             return None
         if (
-            self._id == "custom"
-            and cached.remaining_percent is None
+            cached.remaining_percent is None
             and cached.requests_remaining is None
             and cached.tokens_remaining is None
         ):
             return None
         return cached
 
-    def attach_mcp(self, mcp_server_name: str, mcp_url: str) -> None:
+    def attach_mcp(self, _mcp_server_name: str, _mcp_url: str) -> None:
         raise RuntimeError(
-            f"Provider '{self._id}' uses direct HTTP completions and does not require external MCP setup"
+            f"Provider '{self._id}' uses direct OpenAI-compatible HTTP calls; supply tools via stream_llm/run_llm instead of MCP"
         )
 
-    def detach_mcp(self, mcp_server_name: str) -> None:
+    def detach_mcp(self, _mcp_server_name: str) -> None:
         raise RuntimeError(
-            f"Provider '{self._id}' uses direct HTTP completions and does not require external MCP setup"
+            f"Provider '{self._id}' uses direct OpenAI-compatible HTTP calls and does not manage external MCP config"
         )
 
     def execute_turn(
@@ -157,7 +170,146 @@ class HttpProvider:
         on_event: Callable[[AgentStreamEvent], None],
         cancelled: Callable[[], bool] | None = None,
     ) -> None:
-        raise RuntimeError(f"Direct HTTP provider '{self._id}' executes via complete_json / run_host_loop")
+        cfg = AgentProviderConfig(
+            provider=self._id,
+            model=req.model or self._default_model,
+            effort=req.effort or "",
+            api_key="",
+            auto_approve_tools=req.auto_approve_tools,
+        )
+        sid = (
+            (req.external_session_id.strip() if req.external_session_id else "")
+            or req.chat_id.strip()
+            or next_generated_session_id("llm")
+        )
+        llm_req = AgentLlmRequest(
+            session_id=sid,
+            messages=[AgentLlmMessage.user(req.prompt)],
+            system_context=req.system_context,
+        )
+        try:
+            stream_llm_with_tools(cfg, llm_req, on_event, None, cancelled)
+        except Exception as exc:
+            on_event(FailedEvent(error=str(exc)))
+            raise
+
+
+def _resolve_http_config(cfg: AgentProviderConfig) -> AgentProviderConfig:
+    spec = get_http_provider_spec(cfg.provider)
+    requires_key = bool(spec.get("requiresApiKey", False))
+    api_key = cfg.api_key.strip()
+    if requires_key and not api_key:
+        raise RuntimeError(f"API key is required for HTTP provider '{cfg.provider}'")
+    model = resolved_model(cfg)
+    return replace(cfg, api_key=api_key, model=model)
+
+
+def _stream_llm_once(
+    cfg: AgentProviderConfig,
+    req: AgentLlmRequest,
+    on_event: Callable[[AgentStreamEvent], None],
+    cancelled: Callable[[], bool] | None = None,
+) -> tuple[str, list[Any], AgentQuotaSnapshot | None]:
+    started = time.monotonic()
+    protocol = resolve_protocol(cfg.provider)
+    prepared = protocol.llm_request(cfg, req)
+    http_req = urllib.request.Request(
+        prepared.url,
+        data=prepared.body,
+        headers=prepared.headers,
+        method=prepared.method,
+    )
+
+    state = SseLlmState()
+    decoder = SseDecoder()
+    quota: AgentQuotaSnapshot | None = None
+
+    def _emit_events(events: list[Any]) -> None:
+        for ev in events:
+            delta = protocol.parse_llm_sse(ev, state)
+            if delta:
+                on_event(AnswerDeltaEvent(text=delta))
+
+    try:
+        with urllib.request.urlopen(http_req, timeout=120) as resp:
+            raw_headers = {str(k).lower(): str(v) for k, v in resp.headers.items()} if resp.headers else {}
+            quota = build_http_quota_snapshot(cfg.provider, cfg.model, raw_headers, {}, started)
+            while True:
+                if cancelled is not None and cancelled():
+                    raise RuntimeError("Cancelled")
+                chunk = resp.readline()
+                if not chunk:
+                    break
+                _emit_events(decoder.push(chunk))
+            _emit_events(decoder.finish())
+    except urllib.error.HTTPError as err:
+        body = err.read().decode("utf-8", errors="replace").strip()
+        detail = f"{err.code}: {body[:240]}" if body else f"HTTP {err.code}"
+        exhausted = detect_quota_exhaustion_snapshot(
+            cfg.provider,
+            cfg.model or None,
+            "provider_api",
+            detail,
+        )
+        if exhausted is not None:
+            on_event(QuotaUpdatedEvent(quota=exhausted))
+        raise RuntimeError(f"HTTP provider '{cfg.provider}' error: {detail}") from err
+
+    if quota is not None:
+        on_event(QuotaUpdatedEvent(quota=quota))
+    text, tool_calls = finalize_sse_llm_turn(state)
+    return text, tool_calls, quota
+
+
+def stream_llm_with_tools(
+    cfg: AgentProviderConfig,
+    req: AgentLlmRequest,
+    on_event: Callable[[AgentStreamEvent], None],
+    tool_executor: AgentToolExecutor | None = None,
+    cancelled: Callable[[], bool] | None = None,
+) -> AgentTurnResult:
+    resolved_cfg = _resolve_http_config(cfg)
+    session_id = _resolve_llm_session_id(req.session_id)
+    on_event(SessionStartedEvent(session_id=session_id))
+
+    history: list[AgentLlmMessage] = []
+    if req.system_context.strip():
+        history.append(AgentLlmMessage.system(req.system_context))
+    history.extend(req.messages)
+    max_rounds = max(1, min(32, req.max_tool_rounds))
+    last_quota: AgentQuotaSnapshot | None = None
+
+    for _round in range(max_rounds):
+        if cancelled is not None and cancelled():
+            raise RuntimeError("Cancelled")
+        turn_req = replace(req, messages=history, system_context="")
+        text, tool_calls, quota = _stream_llm_once(resolved_cfg, turn_req, on_event, cancelled)
+        if quota is not None:
+            last_quota = quota
+        if not tool_calls:
+            history.append(AgentLlmMessage.assistant(text))
+            on_event(CompletedEvent(answer=text, session_id=session_id))
+            return AgentTurnResult(
+                session_id=session_id,
+                answer=text,
+                messages=history,
+                quota=last_quota,
+            )
+
+        if tool_executor is None:
+            raise RuntimeError(
+                f"Model requested tool call '{tool_calls[0].name}' but no AgentToolExecutor was provided"
+            )
+
+        history.append(AgentLlmMessage(role="assistant", content=text, tool_calls=tool_calls))
+        for tc in tool_calls:
+            if cancelled is not None and cancelled():
+                raise RuntimeError("Cancelled")
+            on_event(StepEvent(action="tool_call", text=f"{tc.name}({json.dumps(tc.arguments)})"))
+            output = tool_executor.execute_tool(tc)
+            history.append(AgentLlmMessage.tool_result(tc.id, output))
+
+    raise RuntimeError(f"Exceeded max_tool_rounds ({max_rounds}) for provider '{resolved_cfg.provider}'")
 
 
 def complete_json(
@@ -166,22 +318,20 @@ def complete_json(
     user_prompt: str,
 ) -> tuple[dict[str, Any], AgentQuotaSnapshot]:
     protocol = resolve_protocol(cfg.provider)
-    if cfg.provider != "custom" and not cfg.api_key.strip():
-        raise RuntimeError(f"API key is required for HTTP provider '{cfg.provider}'")
     started = time.monotonic()
     val, headers = _send_json_request(
         protocol.completion_request(cfg, system_prompt, user_prompt),
         cfg.provider,
     )
     quota = build_http_quota_snapshot(cfg.provider, cfg.model, headers, val, started)
-    raw_text = protocol.extract_completion_text(val).strip()
-    if raw_text.startswith("```json"):
-        raw_text = raw_text[len("```json") :]
-    elif raw_text.startswith("```"):
-        raw_text = raw_text[3:]
-    if raw_text.endswith("```"):
-        raw_text = raw_text[:-3]
-    parsed = json.loads(raw_text.strip())
+    raw = protocol.extract_completion_text(val).strip()
+    if raw.startswith("```json"):
+        raw = raw[len("```json") :]
+    elif raw.startswith("```"):
+        raw = raw[len("```") :]
+    if raw.endswith("```"):
+        raw = raw[: -len("```")]
+    parsed = json.loads(raw.strip())
     if not isinstance(parsed, dict):
-        raise RuntimeError("Invalid JSON response from model: expected object")
+        raise RuntimeError("Model JSON response must be a JSON object")
     return parsed, quota

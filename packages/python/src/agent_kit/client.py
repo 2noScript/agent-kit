@@ -4,6 +4,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from typing import Any, Literal, Protocol, Union
 
+from .console import AgentConsole
 from .mcp_agents import McpAgentInfo, install_mcp_server, list_mcp_agents, uninstall_mcp_server
 from .providers import (
     attach_provider_mcp,
@@ -14,14 +15,16 @@ from .providers import (
     list_provider_models,
     list_providers,
 )
-from .providers.adapters.http import complete_json
+from .providers.adapters.http import complete_json, stream_llm_with_tools
 from .providers.provider import AgentProvider
 from .providers.types import (
+    AgentLlmRequest,
     AgentModelOption,
     AgentProviderConfig,
     AgentProviderDescriptor,
     AgentQuotaSnapshot,
     AgentStreamEvent,
+    AgentToolExecutor,
     AgentTurnRequest,
     AgentTurnResult,
     CompletedEvent,
@@ -29,6 +32,7 @@ from .providers.types import (
     QuotaUpdatedEvent,
     SessionStartedEvent,
     detect_quota_exhaustion_snapshot,
+    next_generated_session_id,
 )
 
 
@@ -114,12 +118,17 @@ HostLoopEvent = Union[HostStepEvent, HostQuotaEvent]
 
 
 class AgentClient:
-    def __init__(self, mcp_server_name: str) -> None:
+    def __init__(self, mcp_server_name: str, console: AgentConsole | None = None) -> None:
         self._mcp_server_name = mcp_server_name
+        self._console = console if console is not None else AgentConsole()
 
     @property
     def mcp_server_name(self) -> str:
         return self._mcp_server_name
+
+    @property
+    def console(self) -> AgentConsole:
+        return self._console
 
     def provider(self, provider_id: str) -> AgentProvider:
         return get_provider(provider_id)
@@ -182,6 +191,11 @@ class AgentClient:
         req: AgentTurnRequest,
         cancelled: Callable[[], bool] | None = None,
     ) -> AgentTurnResult:
+        fallback_sid = (
+            (req.external_session_id.strip() if req.external_session_id else "")
+            or req.chat_id.strip()
+            or None
+        )
         session_id: list[str | None] = [None]
         quota: list[AgentQuotaSnapshot | None] = [None]
         completed: list[tuple[str, str | None] | None] = [None]
@@ -202,8 +216,33 @@ class AgentClient:
             raise RuntimeError(failure[0])
         if completed[0] is None:
             raise RuntimeError("Provider turn finished without completion event")
-        answer, final_sid = completed[0]
-        return AgentTurnResult(answer=answer, session_id=final_sid, quota=quota[0])
+        answer, raw_sid = completed[0]
+        final_sid = (
+            (raw_sid.strip() if raw_sid else "")
+            or (session_id[0].strip() if session_id[0] else "")
+            or (fallback_sid or "")
+            or next_generated_session_id("turn")
+        )
+        return AgentTurnResult(session_id=final_sid, answer=answer, messages=[], quota=quota[0])
+
+    def stream_llm(
+        self,
+        config: AgentProviderConfig,
+        req: AgentLlmRequest,
+        on_event: Callable[[AgentStreamEvent], None],
+        tool_executor: AgentToolExecutor | None = None,
+        cancelled: Callable[[], bool] | None = None,
+    ) -> AgentTurnResult:
+        return stream_llm_with_tools(config, req, on_event, tool_executor, cancelled)
+
+    def run_llm(
+        self,
+        config: AgentProviderConfig,
+        req: AgentLlmRequest,
+        tool_executor: AgentToolExecutor | None = None,
+        cancelled: Callable[[], bool] | None = None,
+    ) -> AgentTurnResult:
+        return self.stream_llm(config, req, lambda _ev: None, tool_executor, cancelled)
 
     def run_host_loop(
         self,

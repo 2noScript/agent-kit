@@ -1,20 +1,28 @@
 mod protocols;
 mod quota;
+mod sse;
 
 use futures_util::future::BoxFuture;
+use futures_util::StreamExt;
 use serde_json::Value;
 use tokio::sync::{mpsc, watch};
 
+use crate::client::AgentToolExecutor;
 use crate::providers::provider::AgentProvider;
 use crate::providers::types::{
-    AgentModelOption, AgentProviderCapabilities, AgentProviderConfig, AgentProviderDescriptor,
-    AgentQuotaSnapshot, AgentStreamEvent, AgentTurnRequest, ProviderAuthState, ProviderKind,
+    detect_quota_exhaustion_snapshot, next_generated_session_id, AgentLlmMessage, AgentLlmRequest,
+    AgentLlmRole, AgentModelOption, AgentProviderCapabilities, AgentProviderConfig,
+    AgentProviderDescriptor, AgentQuotaSnapshot, AgentStreamEvent, AgentTurnRequest,
+    AgentTurnResult, ProviderAuthState, ProviderKind,
 };
 
-use protocols::{effort_levels_for_http_model, resolve_protocol};
+use protocols::{
+    effort_levels_for_http_model, resolve_protocol, resolved_model, HttpProtocol, SseLlmState,
+};
 use quota::build_http_quota_snapshot;
+use sse::SseDecoder;
 
-/// Parameterized adapter for direct HTTP LLM endpoints (`openai`, `anthropic`, `gemini`, `grok`, `custom`).
+/// Adapter for direct OpenAI-compatible HTTP LLM endpoints (`custom`).
 pub struct HttpProvider {
     id: &'static str,
     display_name: &'static str,
@@ -69,7 +77,7 @@ impl AgentProvider for HttpProvider {
             supports_resume: false,
             supports_mcp: false,
             supports_model_override: true,
-            supports_streaming: false,
+            supports_streaming: true,
             requires_api_key: self.requires_api_key,
         }
     }
@@ -84,32 +92,14 @@ impl AgentProvider for HttpProvider {
         let default_model = self.default_model.to_string();
         let capabilities = self.capabilities();
         let configured_for_self = cfg.provider == self.id;
-        let has_key = configured_for_self && !cfg.api_key.trim().is_empty();
         let has_base = configured_for_self && !cfg.base_url.trim().is_empty();
 
-        let (auth_state, status_detail) = if !self.requires_api_key {
-            if configured_for_self && has_base {
-                (ProviderAuthState::Ready, format!("Endpoint: {}", cfg.base_url))
-            } else {
-                (
-                    ProviderAuthState::Ready,
-                    "Set Base URL in AI Agent & Provider settings".to_string(),
-                )
-            }
-        } else if has_key {
-            let active_model = if cfg.model.trim().is_empty() {
-                &default_model
-            } else {
-                &cfg.model
-            };
-            (
-                ProviderAuthState::Ready,
-                format!("API key configured ({active_model})"),
-            )
+        let (auth_state, status_detail) = if configured_for_self && has_base {
+            (ProviderAuthState::Ready, format!("Endpoint: {}", cfg.base_url))
         } else {
             (
-                ProviderAuthState::NeedsApiKey,
-                "Configure API key in AI Agent & Provider settings".to_string(),
+                ProviderAuthState::Ready,
+                "OpenAI-compatible endpoint (default https://api.openai.com/v1)".to_string(),
             )
         };
 
@@ -135,26 +125,19 @@ impl AgentProvider for HttpProvider {
         cfg: &'a AgentProviderConfig,
     ) -> BoxFuture<'a, Result<Vec<AgentModelOption>, String>> {
         let id = self.id;
-        let display_name = self.display_name;
         let default_model = self.default_model;
-        let requires_key = self.requires_api_key;
+        let protocol = match resolve_protocol(id) {
+            Ok(p) => p,
+            Err(e) => return Box::pin(async move { Err(e) }),
+        };
+
+        let client = reqwest::Client::new();
+        let req = protocol.models_request(&client, cfg);
+
         Box::pin(async move {
-            if requires_key && (cfg.provider != id || cfg.api_key.trim().is_empty()) {
-                return Err(format!(
-                    "Configure your {display_name} API key to fetch available models"
-                ));
-            }
-            let protocol = resolve_protocol(id)?;
-            let client = reqwest::Client::builder()
-                .timeout(std::time::Duration::from_secs(10))
-                .build()
-                .map_err(|e| e.to_string())?;
-
-            let req = protocol.models_request(&client, cfg);
-            let (val, _) = send_json_request(req, &format!("{display_name} /models")).await?;
+            let (val, _headers) = send_json_request(req, id).await?;
             let mut models = protocol.parse_models(&val, default_model, id);
-
-            if models.is_empty() {
+            if !models.iter().any(|m| m.id == default_model) {
                 models.push(AgentModelOption {
                     id: default_model.to_string(),
                     label: default_model.to_string(),
@@ -173,15 +156,11 @@ impl AgentProvider for HttpProvider {
         _cfg: &'a AgentProviderConfig,
         cached: Option<&'a AgentQuotaSnapshot>,
     ) -> BoxFuture<'a, Option<AgentQuotaSnapshot>> {
-        let id = self.id;
         let cached_owned = cached.cloned();
 
         Box::pin(async move {
             let snap = cached_owned?;
-            // Custom OpenAI-compatible endpoints often do not emit rate-limit headers;
-            // only surface a snapshot if real quota data was reported.
-            if id == "custom"
-                && snap.remaining_percent.is_none()
+            if snap.remaining_percent.is_none()
                 && snap.requests_remaining.is_none()
                 && snap.tokens_remaining.is_none()
             {
@@ -193,35 +172,251 @@ impl AgentProvider for HttpProvider {
 
     fn attach_mcp(&self, _mcp_server_name: &str, _mcp_url: &str) -> Result<(), String> {
         Err(format!(
-            "Provider '{}' uses direct HTTP completions and does not require external MCP setup",
+            "Provider '{}' uses direct OpenAI-compatible HTTP calls; supply tools via stream_llm/run_llm instead of MCP",
             self.id
         ))
     }
 
     fn detach_mcp(&self, _mcp_server_name: &str) -> Result<(), String> {
         Err(format!(
-            "Provider '{}' uses direct HTTP completions and does not require external MCP setup",
+            "Provider '{}' uses direct OpenAI-compatible HTTP calls and does not manage external MCP config",
             self.id
         ))
     }
 
     fn execute_turn<'a>(
         &'a self,
-        _req: AgentTurnRequest,
-        _events: mpsc::UnboundedSender<AgentStreamEvent>,
-        _cancel: watch::Receiver<bool>,
+        req: AgentTurnRequest,
+        events: mpsc::UnboundedSender<AgentStreamEvent>,
+        cancel: watch::Receiver<bool>,
     ) -> BoxFuture<'a, Result<(), String>> {
         let id = self.id;
+        let requires_key = self.requires_api_key;
         Box::pin(async move {
-            Err(format!(
-                "Direct HTTP provider '{id}' executes via complete_json / run_host_loop"
-            ))
+            let cfg = AgentProviderConfig {
+                provider: id.to_string(),
+                model: req.model.unwrap_or_default(),
+                effort: req.effort.unwrap_or_default(),
+                api_key: String::new(),
+                auto_approve_tools: req.auto_approve_tools,
+                ..Default::default()
+            };
+            validate_http_api_key(&cfg, requires_key)?;
+            let session_id = req
+                .external_session_id
+                .filter(|s| !s.trim().is_empty())
+                .or_else(|| {
+                    let c = req.chat_id.trim();
+                    if c.is_empty() {
+                        None
+                    } else {
+                        Some(c.to_string())
+                    }
+                });
+            let llm_req = AgentLlmRequest {
+                session_id,
+                messages: vec![AgentLlmMessage::user(req.prompt)],
+                tools: Vec::new(),
+                system_context: req.system_context,
+                max_tool_rounds: None,
+            };
+            let client = reqwest::Client::new();
+            stream_llm_with_tools(&client, &cfg, llm_req, None, events, cancel).await?;
+            Ok(())
         })
     }
 }
 
-/// Executes a single JSON-mode HTTP completion against Anthropic, Gemini, OpenAI, or compatible endpoints
-/// and returns `(parsed_json, quota_snapshot)`.
+fn validate_http_api_key(cfg: &AgentProviderConfig, requires_key: bool) -> Result<(), String> {
+    if requires_key && cfg.api_key.trim().is_empty() {
+        return Err(format!(
+            "API key is required for HTTP provider '{}'",
+            cfg.provider
+        ));
+    }
+    Ok(())
+}
+
+fn resolve_llm_session_id(explicit: Option<&str>) -> String {
+    if let Some(raw) = explicit.map(str::trim).filter(|s| !s.is_empty()) {
+        raw.to_string()
+    } else {
+        next_generated_session_id("llm")
+    }
+}
+
+async fn stream_llm_once(
+    client: &reqwest::Client,
+    protocol: &dyn HttpProtocol,
+    cfg: &AgentProviderConfig,
+    messages: &[AgentLlmMessage],
+    tools: &[crate::providers::types::AgentToolDefinition],
+    events: &mpsc::UnboundedSender<AgentStreamEvent>,
+    mut cancel: watch::Receiver<bool>,
+) -> Result<(String, Vec<crate::providers::types::AgentToolCall>, AgentQuotaSnapshot), String> {
+    let started = std::time::Instant::now();
+    let resp = protocol
+        .llm_request(client, cfg, messages, tools, true)
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
+    if !resp.status().is_success() {
+        let status = resp.status();
+        let body_text = resp.text().await.unwrap_or_default();
+        let msg = if body_text.trim().is_empty() {
+            format!("{} returned HTTP {status}", cfg.provider)
+        } else {
+            format!("{} returned HTTP {status}: {}", cfg.provider, body_text.trim())
+        };
+        if let Some(snap) =
+            detect_quota_exhaustion_snapshot(&cfg.provider, Some(&resolved_model(cfg)), "provider_api", &msg)
+        {
+            let _ = events.send(AgentStreamEvent::QuotaUpdated { quota: snap });
+        }
+        return Err(msg);
+    }
+
+    let headers = resp.headers().clone();
+    let mut byte_stream = resp.bytes_stream();
+    let mut decoder = SseDecoder::default();
+    let mut state = SseLlmState::default();
+
+    loop {
+        if *cancel.borrow() {
+            return Err("Cancelled".to_string());
+        }
+        let next_chunk = tokio::select! {
+            _ = cancel.changed() => return Err("Cancelled".to_string()),
+            item = byte_stream.next() => item,
+        };
+        let Some(chunk_res) = next_chunk else {
+            break;
+        };
+        let bytes = chunk_res.map_err(|e| e.to_string())?;
+        for ev in decoder.push(&bytes) {
+            if let Some(delta) = protocol.parse_llm_sse(ev.event.as_deref(), &ev.data, &mut state)? {
+                let _ = events.send(AgentStreamEvent::AnswerDelta { text: delta });
+            }
+        }
+    }
+
+    for ev in decoder.finish() {
+        if let Some(delta) = protocol.parse_llm_sse(ev.event.as_deref(), &ev.data, &mut state)? {
+            let _ = events.send(AgentStreamEvent::AnswerDelta { text: delta });
+        }
+    }
+
+    let (text, tool_calls, usage_payload) = state.into_turn()?;
+    let quota = build_http_quota_snapshot(
+        &cfg.provider,
+        &resolved_model(cfg),
+        &headers,
+        &usage_payload,
+        started,
+    );
+    Ok((text, tool_calls, quota))
+}
+
+/// Streams a multi-turn OpenAI-compatible HTTP LLM conversation, executing native tool calls when supplied.
+pub async fn stream_llm_with_tools(
+    client: &reqwest::Client,
+    cfg: &AgentProviderConfig,
+    req: AgentLlmRequest,
+    executor: Option<&dyn AgentToolExecutor>,
+    events: mpsc::UnboundedSender<AgentStreamEvent>,
+    cancel: watch::Receiver<bool>,
+) -> Result<AgentTurnResult, String> {
+    let protocol = resolve_protocol(&cfg.provider)?;
+    let requires_key = crate::catalog::http_provider(&cfg.provider)
+        .map(|s| s.requires_api_key)
+        .unwrap_or(false);
+    validate_http_api_key(cfg, requires_key)?;
+
+    let session_id = resolve_llm_session_id(req.session_id.as_deref());
+    let _ = events.send(AgentStreamEvent::SessionStarted {
+        session_id: session_id.clone(),
+    });
+
+    let mut history = Vec::new();
+    if !req.system_context.trim().is_empty() {
+        history.push(AgentLlmMessage::system(req.system_context));
+    }
+    history.extend(req.messages);
+
+    let max_rounds = req.max_tool_rounds.unwrap_or(8).clamp(1, 32);
+    for _round in 0..max_rounds {
+        if *cancel.borrow() {
+            return Err("Cancelled".to_string());
+        }
+        let (text, tool_calls, quota) = stream_llm_once(
+            client,
+            protocol,
+            cfg,
+            &history,
+            &req.tools,
+            &events,
+            cancel.clone(),
+        )
+        .await
+        .inspect_err(|err| {
+            let _ = events.send(AgentStreamEvent::Failed { error: err.clone() });
+        })?;
+        let _ = events.send(AgentStreamEvent::QuotaUpdated {
+            quota: quota.clone(),
+        });
+
+        if tool_calls.is_empty() {
+            history.push(AgentLlmMessage::assistant(text.clone()));
+            let _ = events.send(AgentStreamEvent::Completed {
+                answer: text.clone(),
+                session_id: Some(session_id.clone()),
+            });
+            return Ok(AgentTurnResult {
+                session_id,
+                answer: text,
+                messages: history,
+                quota: Some(quota),
+            });
+        }
+
+        let Some(exec) = executor else {
+            let err = format!(
+                "Model requested tool call '{}' but no AgentToolExecutor was provided",
+                tool_calls[0].name
+            );
+            let _ = events.send(AgentStreamEvent::Failed { error: err.clone() });
+            return Err(err);
+        };
+
+        history.push(AgentLlmMessage {
+            role: AgentLlmRole::Assistant,
+            content: text,
+            tool_call_id: None,
+            tool_calls: tool_calls.clone(),
+        });
+
+        for call in &tool_calls {
+            if *cancel.borrow() {
+                return Err("Cancelled".to_string());
+            }
+            let _ = events.send(AgentStreamEvent::Step {
+                action: "tool_call".to_string(),
+                text: format!("{}({})", call.name, call.arguments),
+                url: None,
+            });
+            let output = exec.execute_tool(call).await.inspect_err(|err| {
+                let _ = events.send(AgentStreamEvent::Failed { error: err.clone() });
+            })?;
+            history.push(AgentLlmMessage::tool_result(&call.id, output));
+        }
+    }
+
+    let err = format!("Exceeded max tool rounds ({max_rounds}) without final answer");
+    let _ = events.send(AgentStreamEvent::Failed { error: err.clone() });
+    Err(err)
+}
+
+/// Executes a single JSON-mode OpenAI-compatible HTTP completion and returns `(parsed_json, quota_snapshot)`.
 pub async fn complete_json(
     client: &reqwest::Client,
     cfg: &AgentProviderConfig,
@@ -229,12 +424,6 @@ pub async fn complete_json(
     user_prompt: &str,
 ) -> Result<(Value, AgentQuotaSnapshot), String> {
     let protocol = resolve_protocol(&cfg.provider)?;
-    if cfg.provider != "custom" && cfg.api_key.trim().is_empty() {
-        return Err(format!(
-            "API key is required for HTTP provider '{}'",
-            cfg.provider
-        ));
-    }
     let started = std::time::Instant::now();
     let req = protocol.completion_request(client, cfg, system_prompt, user_prompt);
     let (val, headers) = send_json_request(req, &cfg.provider).await?;

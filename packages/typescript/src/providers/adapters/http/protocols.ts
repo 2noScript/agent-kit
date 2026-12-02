@@ -1,5 +1,11 @@
 import { getHttpProviderSpec } from '../../../catalog'
-import type { AgentModelOption, AgentProviderConfig } from '../../types'
+import type {
+  AgentLlmMessage,
+  AgentModelOption,
+  AgentProviderConfig,
+  AgentToolCall,
+  AgentToolDefinition,
+} from '../../types'
 
 export interface PreparedHttpRequest {
   url: string
@@ -8,20 +14,82 @@ export interface PreparedHttpRequest {
   body?: string
 }
 
+export interface PartialToolCall {
+  id: string
+  name: string
+  rawArguments: string
+}
+
+export interface SseLlmState {
+  text: string
+  toolCalls: PartialToolCall[]
+  usagePayload: Record<string, unknown>
+}
+
+export function createSseLlmState(): SseLlmState {
+  return { text: '', toolCalls: [], usagePayload: {} }
+}
+
+export function finalizeSseLlmTurn(state: SseLlmState): {
+  text: string
+  toolCalls: AgentToolCall[]
+  usagePayload: Record<string, unknown>
+} {
+  const toolCalls: AgentToolCall[] = []
+  for (let i = 0; i < state.toolCalls.length; i += 1) {
+    const tc = state.toolCalls[i]
+    if (!tc || !tc.name.trim()) continue
+    const raw = tc.rawArguments.trim()
+    let args: Record<string, unknown> = {}
+    if (raw) {
+      const parsed = JSON.parse(raw)
+      if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+        throw new Error(`Tool '${tc.name}' arguments must decode to a JSON object`)
+      }
+      args = parsed as Record<string, unknown>
+    }
+    toolCalls.push({
+      id: tc.id.trim() || `call_${i + 1}`,
+      name: tc.name,
+      arguments: args,
+    })
+  }
+  return { text: state.text, toolCalls, usagePayload: state.usagePayload }
+}
+
+function slotFor(state: SseLlmState, idx: number): PartialToolCall {
+  while (state.toolCalls.length <= idx) {
+    state.toolCalls.push({ id: '', name: '', rawArguments: '' })
+  }
+  return state.toolCalls[idx]
+}
+
 export interface HttpProtocol {
   modelsRequest(cfg: AgentProviderConfig): PreparedHttpRequest
   parseModels(val: Record<string, unknown>, defaultModel: string, providerId: string): AgentModelOption[]
   completionRequest(cfg: AgentProviderConfig, systemPrompt: string, userPrompt: string): PreparedHttpRequest
   extractCompletionText(val: Record<string, unknown>): string
+  llmRequest(
+    cfg: AgentProviderConfig,
+    messages: readonly AgentLlmMessage[],
+    tools: readonly AgentToolDefinition[],
+    stream: boolean
+  ): PreparedHttpRequest
+  parseLlmSse(eventName: string | null, data: string, state: SseLlmState): string | null
 }
 
-export function effortLevelsForHttpModel(providerId: string, modelId: string): string[] {
+export function resolvedModel(cfg: AgentProviderConfig): string {
+  const trimmed = cfg.model.trim()
+  if (trimmed) return trimmed
+  return getHttpProviderSpec('custom').defaultModel
+}
+
+export function effortLevelsForHttpModel(_providerId: string, modelId: string): string[] {
   if (
-    providerId === 'openai' &&
-    (modelId.startsWith('o1') ||
-      modelId.startsWith('o3') ||
-      modelId.startsWith('o4') ||
-      modelId.startsWith('gpt-5'))
+    modelId.startsWith('o1') ||
+    modelId.startsWith('o3') ||
+    modelId.startsWith('o4') ||
+    modelId.startsWith('gpt-5')
   ) {
     return ['low', 'medium', 'high']
   }
@@ -59,15 +127,19 @@ function parseDataArrayModels(
   return out
 }
 
-class OpenAiProtocol implements HttpProtocol {
-  constructor(private readonly defaultBaseUrl: string) {}
+function catalogBaseUrl(providerId: string): string {
+  const baseUrl = getHttpProviderSpec(providerId).defaultBaseUrl
+  if (!baseUrl) throw new Error(`HTTP provider '${providerId}' missing defaultBaseUrl in catalog.json`)
+  return baseUrl
+}
+
+class OpenAiCompatProtocol implements HttpProtocol {
+  private readonly defaultBaseUrl = catalogBaseUrl('custom')
 
   modelsRequest(cfg: AgentProviderConfig): PreparedHttpRequest {
     const base = normalizedBaseUrl(cfg.baseUrl, this.defaultBaseUrl)
     const headers: Record<string, string> = {}
-    if (cfg.apiKey.trim()) {
-      headers.Authorization = `Bearer ${cfg.apiKey}`
-    }
+    if (cfg.apiKey.trim()) headers.Authorization = `Bearer ${cfg.apiKey}`
     return { url: `${base}/models`, method: 'GET', headers }
   }
 
@@ -78,7 +150,7 @@ class OpenAiProtocol implements HttpProtocol {
   completionRequest(cfg: AgentProviderConfig, systemPrompt: string, userPrompt: string): PreparedHttpRequest {
     const base = normalizedBaseUrl(cfg.baseUrl, this.defaultBaseUrl)
     const payload: Record<string, unknown> = {
-      model: cfg.model,
+      model: resolvedModel(cfg),
       response_format: { type: 'json_object' },
       messages: [
         { role: 'system', content: systemPrompt },
@@ -86,13 +158,11 @@ class OpenAiProtocol implements HttpProtocol {
       ],
     }
     const effort = cfg.effort.trim()
-    if (cfg.provider === 'openai' && effort && effort !== 'default') {
+    if (effort && effort !== 'default') {
       payload.reasoning_effort = effort
     }
     const headers: Record<string, string> = { 'Content-Type': 'application/json' }
-    if (cfg.apiKey.trim()) {
-      headers.Authorization = `Bearer ${cfg.apiKey}`
-    }
+    if (cfg.apiKey.trim()) headers.Authorization = `Bearer ${cfg.apiKey}`
     return {
       url: `${base}/chat/completions`,
       method: 'POST',
@@ -108,142 +178,101 @@ class OpenAiProtocol implements HttpProtocol {
     const msg = first?.message as Record<string, unknown> | undefined
     return typeof msg?.content === 'string' ? msg.content : ''
   }
-}
 
-class AnthropicProtocol implements HttpProtocol {
-  private baseUrl(raw: string): string {
-    const stripped = raw.trim().replace(/\/+$/, '').replace(/\/v1$/, '')
-    return normalizedBaseUrl(stripped, catalogBaseUrl('anthropic'))
-  }
+  llmRequest(
+    cfg: AgentProviderConfig,
+    messages: readonly AgentLlmMessage[],
+    tools: readonly AgentToolDefinition[],
+    stream: boolean
+  ): PreparedHttpRequest {
+    const base = normalizedBaseUrl(cfg.baseUrl, this.defaultBaseUrl)
+    const wireMessages = messages.map((m) => {
+      if (m.role === 'tool') {
+        return { role: 'tool', tool_call_id: m.toolCallId ?? '', content: m.content }
+      }
+      if (m.role === 'assistant' && m.toolCalls && m.toolCalls.length > 0) {
+        return {
+          role: 'assistant',
+          content: m.content || null,
+          tool_calls: m.toolCalls.map((tc) => ({
+            id: tc.id,
+            type: 'function',
+            function: { name: tc.name, arguments: JSON.stringify(tc.arguments) },
+          })),
+        }
+      }
+      return { role: m.role, content: m.content }
+    })
 
-  modelsRequest(cfg: AgentProviderConfig): PreparedHttpRequest {
-    return {
-      url: `${this.baseUrl(cfg.baseUrl)}/v1/models`,
-      method: 'GET',
-      headers: {
-        'x-api-key': cfg.apiKey,
-        'anthropic-version': '2023-06-01',
-      },
+    const payload: Record<string, unknown> = {
+      model: resolvedModel(cfg),
+      messages: wireMessages,
+      stream,
     }
-  }
-
-  parseModels(val: Record<string, unknown>, defaultModel: string, providerId: string): AgentModelOption[] {
-    return parseDataArrayModels(val, defaultModel, providerId)
-  }
-
-  completionRequest(cfg: AgentProviderConfig, systemPrompt: string, userPrompt: string): PreparedHttpRequest {
+    if (stream) {
+      payload.stream_options = { include_usage: true }
+    }
+    if (tools.length > 0) {
+      payload.tools = tools.map((t) => ({
+        type: 'function',
+        function: {
+          name: t.name,
+          description: t.description,
+          parameters: t.parameters,
+        },
+      }))
+    }
+    const effort = cfg.effort.trim()
+    if (effort && effort !== 'default') {
+      payload.reasoning_effort = effort
+    }
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' }
+    if (cfg.apiKey.trim()) headers.Authorization = `Bearer ${cfg.apiKey}`
     return {
-      url: `${this.baseUrl(cfg.baseUrl)}/v1/messages`,
+      url: `${base}/chat/completions`,
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'x-api-key': cfg.apiKey,
-        'anthropic-version': '2023-06-01',
-      },
-      body: JSON.stringify({
-        model: cfg.model,
-        max_tokens: 700,
-        system: systemPrompt,
-        messages: [{ role: 'user', content: userPrompt }],
-      }),
+      headers,
+      body: JSON.stringify(payload),
     }
   }
 
-  extractCompletionText(val: Record<string, unknown>): string {
-    const content = val.content
-    if (!Array.isArray(content) || content.length === 0) return ''
-    const first = content[0] as Record<string, unknown> | undefined
-    return typeof first?.text === 'string' ? first.text : ''
+  parseLlmSse(_eventName: string | null, data: string, state: SseLlmState): string | null {
+    const trimmed = data.trim()
+    if (!trimmed || trimmed === '[DONE]') return null
+    const val = JSON.parse(trimmed) as Record<string, unknown>
+    const err = (val.error as Record<string, unknown> | undefined)?.message
+    if (typeof err === 'string' && err) throw new Error(err)
+    if (typeof val.usage === 'object' && val.usage !== null && !Array.isArray(val.usage)) {
+      state.usagePayload = { usage: val.usage }
+    }
+    const choices = Array.isArray(val.choices) ? val.choices : []
+    const delta = (choices[0] as Record<string, unknown> | undefined)?.delta as
+      | Record<string, unknown>
+      | undefined
+    if (!delta) return null
+    if (Array.isArray(delta.tool_calls)) {
+      for (const item of delta.tool_calls) {
+        if (typeof item !== 'object' || item === null) continue
+        const rec = item as Record<string, unknown>
+        const idx = typeof rec.index === 'number' ? rec.index : 0
+        const slot = slotFor(state, idx)
+        if (typeof rec.id === 'string' && rec.id) slot.id = rec.id
+        const fn = rec.function as Record<string, unknown> | undefined
+        if (typeof fn?.name === 'string' && fn.name) slot.name += fn.name
+        if (typeof fn?.arguments === 'string') slot.rawArguments += fn.arguments
+      }
+    }
+    if (typeof delta.content === 'string' && delta.content) {
+      state.text += delta.content
+      return delta.content
+    }
+    return null
   }
 }
 
-class GeminiProtocol implements HttpProtocol {
-  modelsRequest(cfg: AgentProviderConfig): PreparedHttpRequest {
-    const base = normalizedBaseUrl(cfg.baseUrl, catalogBaseUrl('gemini'))
-    return {
-      url: `${base}/models?key=${cfg.apiKey}`,
-      method: 'GET',
-      headers: {},
-    }
-  }
-
-  parseModels(val: Record<string, unknown>, defaultModel: string): AgentModelOption[] {
-    const arr = val.models
-    if (!Array.isArray(arr)) return []
-    const out: AgentModelOption[] = []
-    for (const item of arr) {
-      if (typeof item !== 'object' || item === null) continue
-      const rec = item as Record<string, unknown>
-      const rawName = typeof rec.name === 'string' ? rec.name : ''
-      const id = rawName.replace(/^models\//, '').trim()
-      if (!id) continue
-      const methods = rec.supportedGenerationMethods
-      const supportsGenerate = Array.isArray(methods)
-        ? methods.includes('generateContent')
-        : true
-      if (!supportsGenerate) continue
-      const displayName = typeof rec.displayName === 'string' ? rec.displayName.trim() : ''
-      const desc = typeof rec.description === 'string' ? rec.description.slice(0, 80) : null
-      out.push({
-        id,
-        label: displayName || id,
-        description: desc,
-        isDefault: id === defaultModel,
-        effortLevels: [],
-        quota: null,
-      })
-    }
-    return out
-  }
-
-  completionRequest(cfg: AgentProviderConfig, systemPrompt: string, userPrompt: string): PreparedHttpRequest {
-    const base = normalizedBaseUrl(cfg.baseUrl, catalogBaseUrl('gemini'))
-    return {
-      url: `${base}/models/${cfg.model}:generateContent?key=${cfg.apiKey}`,
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        contents: [{ parts: [{ text: `${systemPrompt}\n\n${userPrompt}` }] }],
-        generationConfig: { responseMimeType: 'application/json' },
-      }),
-    }
-  }
-
-  extractCompletionText(val: Record<string, unknown>): string {
-    const candidates = val.candidates
-    if (!Array.isArray(candidates) || candidates.length === 0) return ''
-    const first = candidates[0] as Record<string, unknown> | undefined
-    const content = first?.content as Record<string, unknown> | undefined
-    const parts = content?.parts
-    if (!Array.isArray(parts) || parts.length === 0) return ''
-    const p0 = parts[0] as Record<string, unknown> | undefined
-    return typeof p0?.text === 'string' ? p0.text : ''
-  }
-}
-
-function catalogBaseUrl(providerId: string): string {
-  const baseUrl = getHttpProviderSpec(providerId).defaultBaseUrl
-  if (!baseUrl) throw new Error(`HTTP provider '${providerId}' missing defaultBaseUrl in catalog.json`)
-  return baseUrl
-}
-
-const OPENAI_PROTOCOL = new OpenAiProtocol(catalogBaseUrl('openai'))
-const GROK_PROTOCOL = new OpenAiProtocol(catalogBaseUrl('grok'))
-const ANTHROPIC_PROTOCOL = new AnthropicProtocol()
-const GEMINI_PROTOCOL = new GeminiProtocol()
+const OPENAI_COMPAT_PROTOCOL = new OpenAiCompatProtocol()
 
 export function resolveProtocol(providerId: string): HttpProtocol {
-  switch (providerId) {
-    case 'anthropic':
-      return ANTHROPIC_PROTOCOL
-    case 'gemini':
-      return GEMINI_PROTOCOL
-    case 'grok':
-      return GROK_PROTOCOL
-    case 'openai':
-    case 'custom':
-      return OPENAI_PROTOCOL
-    default:
-      throw new Error(`Unsupported HTTP LLM provider: ${providerId}`)
-  }
+  if (providerId.trim() === 'custom') return OPENAI_COMPAT_PROTOCOL
+  throw new Error(`Unsupported HTTP LLM provider: ${providerId}`)
 }

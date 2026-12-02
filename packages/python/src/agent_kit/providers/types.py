@@ -1,10 +1,22 @@
 from __future__ import annotations
 
+import itertools
+import threading
 import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from enum import StrEnum
-from typing import Literal, Union
+from typing import Any, Literal, Protocol, Union
+
+_SESSION_LOCK = threading.Lock()
+_SESSION_SEQ = itertools.count(1)
+
+
+def next_generated_session_id(prefix: str) -> str:
+    with _SESSION_LOCK:
+        seq = next(_SESSION_SEQ)
+    ts_hex = format(int(time.time() * 1000), "x")
+    return f"{prefix}-{ts_hex}-{seq}"
 
 
 class ProviderKind(StrEnum):
@@ -120,9 +132,68 @@ class AgentTurnRequest:
 
 @dataclass(frozen=True, slots=True)
 class AgentTurnResult:
+    session_id: str
     answer: str
-    session_id: str | None = None
+    messages: list[AgentLlmMessage] = field(default_factory=list)
     quota: AgentQuotaSnapshot | None = None
+
+
+AgentLlmRole = Literal["system", "user", "assistant", "tool"]
+
+
+@dataclass(frozen=True, slots=True)
+class AgentToolDefinition:
+    name: str
+    description: str
+    parameters: dict[str, Any] = field(default_factory=dict)
+
+
+@dataclass(frozen=True, slots=True)
+class AgentToolCall:
+    id: str
+    name: str
+    arguments: dict[str, Any] = field(default_factory=dict)
+
+
+@dataclass(slots=True)
+class AgentLlmMessage:
+    role: AgentLlmRole
+    content: str = ""
+    tool_call_id: str | None = None
+    tool_calls: list[AgentToolCall] = field(default_factory=list)
+
+    @classmethod
+    def system(cls, content: str) -> AgentLlmMessage:
+        return cls(role="system", content=content)
+
+    @classmethod
+    def user(cls, content: str) -> AgentLlmMessage:
+        return cls(role="user", content=content)
+
+    @classmethod
+    def assistant(cls, content: str) -> AgentLlmMessage:
+        return cls(role="assistant", content=content)
+
+    @classmethod
+    def tool_result(cls, tool_call_id: str, content: str) -> AgentLlmMessage:
+        return cls(role="tool", content=content, tool_call_id=tool_call_id)
+
+
+@dataclass(slots=True)
+class AgentLlmRequest:
+    messages: list[AgentLlmMessage]
+    session_id: str | None = None
+    tools: list[AgentToolDefinition] = field(default_factory=list)
+    system_context: str = ""
+    max_tool_rounds: int = 8
+
+    @classmethod
+    def from_prompt(cls, prompt: str, session_id: str | None = None) -> AgentLlmRequest:
+        return cls(messages=[AgentLlmMessage.user(prompt)], session_id=session_id)
+
+
+class AgentToolExecutor(Protocol):
+    def execute_tool(self, call: AgentToolCall) -> str: ...
 
 
 @dataclass(frozen=True, slots=True)

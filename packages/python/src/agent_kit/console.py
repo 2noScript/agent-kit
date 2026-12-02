@@ -44,62 +44,60 @@ class AgentConsoleSnapshot:
     activity: list[AgentConsoleActivity]
 
 
-class AgentConsoleService:
-    _lock = threading.Lock()
-    _next_id = 1
-    _paused = False
-    _items: deque[AgentThreadItem] = deque(maxlen=_MAX_ITEMS)
-    _activity: deque[AgentConsoleActivity] = deque(maxlen=_MAX_ITEMS)
-    _waiters: dict[int, threading.Event] = {}
+class AgentConsole:
+    """Isolated human-in-the-loop console store suitable for per-session or multi-tenant isolation."""
 
-    @classmethod
-    def _alloc_id(cls) -> int:
-        val = cls._next_id
-        cls._next_id += 1
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._next_id = 1
+        self._paused = False
+        self._items: deque[AgentThreadItem] = deque(maxlen=_MAX_ITEMS)
+        self._activity: deque[AgentConsoleActivity] = deque(maxlen=_MAX_ITEMS)
+        self._waiters: dict[int, threading.Event] = {}
+
+    def _alloc_id(self) -> int:
+        val = self._next_id
+        self._next_id += 1
         return val
 
-    @classmethod
-    def _now_ms(cls) -> int:
+    @staticmethod
+    def _now_ms() -> int:
         return int(time.time() * 1000)
 
-    @classmethod
-    def snapshot(cls) -> AgentConsoleSnapshot:
-        with cls._lock:
+    def snapshot(self) -> AgentConsoleSnapshot:
+        with self._lock:
             return AgentConsoleSnapshot(
-                paused=cls._paused,
-                items=list(cls._items),
-                activity=list(cls._activity),
+                paused=self._paused,
+                items=list(self._items),
+                activity=list(self._activity),
             )
 
-    @classmethod
-    def is_paused(cls) -> bool:
-        with cls._lock:
-            return cls._paused
+    def is_paused(self) -> bool:
+        with self._lock:
+            return self._paused
 
-    @classmethod
-    def set_paused(cls, paused: bool) -> AgentConsoleSnapshot:
-        with cls._lock:
-            cls._paused = paused
+    def set_paused(self, paused: bool) -> AgentConsoleSnapshot:
+        with self._lock:
+            self._paused = paused
             return AgentConsoleSnapshot(
-                paused=cls._paused,
-                items=list(cls._items),
-                activity=list(cls._activity),
+                paused=self._paused,
+                items=list(self._items),
+                activity=list(self._activity),
             )
 
-    @classmethod
     def record_activity(
-        cls,
+        self,
         tool: str,
         profile_id: str | None,
         ok: bool,
         duration_ms: int,
         detail: str | None,
     ) -> None:
-        with cls._lock:
-            cls._activity.appendleft(
+        with self._lock:
+            self._activity.appendleft(
                 AgentConsoleActivity(
-                    id=cls._alloc_id(),
-                    at=cls._now_ms(),
+                    id=self._alloc_id(),
+                    at=self._now_ms(),
                     tool=tool,
                     profile_id=profile_id,
                     ok=ok,
@@ -108,18 +106,17 @@ class AgentConsoleService:
                 )
             )
 
-    @classmethod
     def report_progress(
-        cls,
+        self,
         message: str,
         done: int | None = None,
         total: int | None = None,
         profile_id: str | None = None,
     ) -> AgentThreadItem:
-        with cls._lock:
+        with self._lock:
             item = AgentThreadItem(
-                id=cls._alloc_id(),
-                at=cls._now_ms(),
+                id=self._alloc_id(),
+                at=self._now_ms(),
                 kind="progress",
                 state="none",
                 text=message.strip(),
@@ -127,40 +124,37 @@ class AgentConsoleService:
                 done=done,
                 total=total,
             )
-            cls._items.appendleft(item)
+            self._items.appendleft(item)
             return item
 
-    @classmethod
-    def send_note(cls, text: str, profile_id: str | None = None) -> AgentThreadItem:
+    def send_note(self, text: str, profile_id: str | None = None) -> AgentThreadItem:
         trimmed = text.strip()
         if not trimmed:
             raise ValueError("Operator note cannot be empty")
-        with cls._lock:
+        with self._lock:
             item = AgentThreadItem(
-                id=cls._alloc_id(),
-                at=cls._now_ms(),
+                id=self._alloc_id(),
+                at=self._now_ms(),
                 kind="note",
                 state="pending",
                 text=trimmed,
                 profile_id=profile_id.strip() if profile_id and profile_id.strip() else None,
             )
-            cls._items.appendleft(item)
+            self._items.appendleft(item)
             return item
 
-    @classmethod
-    def take_human_updates(cls) -> tuple[bool, list[AgentThreadItem]]:
-        with cls._lock:
+    def take_human_updates(self) -> tuple[bool, list[AgentThreadItem]]:
+        with self._lock:
             notes: list[AgentThreadItem] = []
-            for item in cls._items:
+            for item in self._items:
                 if item.kind == "note" and item.state == "pending":
                     item.state = "delivered"
                     notes.append(item)
             notes.reverse()
-            return cls._paused, notes
+            return self._paused, notes
 
-    @classmethod
     def ask_and_wait(
-        cls,
+        self,
         kind: Literal["question", "help"],
         text: str,
         choices: list[str] | None = None,
@@ -171,62 +165,134 @@ class AgentConsoleService:
         if not trimmed:
             raise ValueError("Prompt text cannot be empty")
         event = threading.Event()
-        with cls._lock:
-            item_id = cls._alloc_id()
+        with self._lock:
+            item_id = self._alloc_id()
             item = AgentThreadItem(
                 id=item_id,
-                at=cls._now_ms(),
+                at=self._now_ms(),
                 kind=kind,
                 state="open",
                 text=trimmed,
                 profile_id=profile_id.strip() if profile_id and profile_id.strip() else None,
                 choices=list(choices or []),
             )
-            cls._items.appendleft(item)
-            cls._waiters[item_id] = event
+            self._items.appendleft(item)
+            self._waiters[item_id] = event
 
         timeout = max(1.0, min(_MAX_WAIT_SECS, wait_secs if wait_secs is not None else _DEFAULT_WAIT_SECS))
         event.wait(timeout=timeout)
-        with cls._lock:
-            cls._waiters.pop(item_id, None)
-            for it in cls._items:
+        with self._lock:
+            self._waiters.pop(item_id, None)
+            for it in self._items:
                 if it.id == item_id:
                     return it
             return item
 
-    @classmethod
-    def answer_item(cls, item_id: int, answer: str) -> AgentThreadItem:
+    def answer_item(self, item_id: int, answer: str) -> AgentThreadItem:
         trimmed = answer.strip()
-        with cls._lock:
-            for item in cls._items:
+        with self._lock:
+            for item in self._items:
                 if item.id == item_id:
                     item.state = "answered"
                     item.answer = trimmed or "Resolved by operator"
-                    item.answered_at = cls._now_ms()
-                    ev = cls._waiters.get(item_id)
+                    item.answered_at = self._now_ms()
+                    ev = self._waiters.get(item_id)
                     if ev is not None:
                         ev.set()
                     return item
         raise KeyError(f"Agent console item not found: {item_id}")
+
+    def dismiss_item(self, item_id: int) -> AgentThreadItem:
+        with self._lock:
+            for item in self._items:
+                if item.id == item_id:
+                    item.state = "dismissed"
+                    item.answered_at = self._now_ms()
+                    ev = self._waiters.get(item_id)
+                    if ev is not None:
+                        ev.set()
+                    return item
+        raise KeyError(f"Agent console item not found: {item_id}")
+
+    def clear(self) -> AgentConsoleSnapshot:
+        with self._lock:
+            self._items.clear()
+            self._activity.clear()
+            for ev in self._waiters.values():
+                ev.set()
+            return AgentConsoleSnapshot(paused=self._paused, items=[], activity=[])
+
+
+_GLOBAL_CONSOLE = AgentConsole()
+
+
+class AgentConsoleService:
+    """Global singleton console facade delegating to the shared process-wide `AgentConsole`."""
+
+    @classmethod
+    def global_console(cls) -> AgentConsole:
+        return _GLOBAL_CONSOLE
+
+    @classmethod
+    def snapshot(cls) -> AgentConsoleSnapshot:
+        return _GLOBAL_CONSOLE.snapshot()
+
+    @classmethod
+    def is_paused(cls) -> bool:
+        return _GLOBAL_CONSOLE.is_paused()
+
+    @classmethod
+    def set_paused(cls, paused: bool) -> AgentConsoleSnapshot:
+        return _GLOBAL_CONSOLE.set_paused(paused)
+
+    @classmethod
+    def record_activity(
+        cls,
+        tool: str,
+        profile_id: str | None,
+        ok: bool,
+        duration_ms: int,
+        detail: str | None,
+    ) -> None:
+        _GLOBAL_CONSOLE.record_activity(tool, profile_id, ok, duration_ms, detail)
+
+    @classmethod
+    def report_progress(
+        cls,
+        message: str,
+        done: int | None = None,
+        total: int | None = None,
+        profile_id: str | None = None,
+    ) -> AgentThreadItem:
+        return _GLOBAL_CONSOLE.report_progress(message, done, total, profile_id)
+
+    @classmethod
+    def send_note(cls, text: str, profile_id: str | None = None) -> AgentThreadItem:
+        return _GLOBAL_CONSOLE.send_note(text, profile_id)
+
+    @classmethod
+    def take_human_updates(cls) -> tuple[bool, list[AgentThreadItem]]:
+        return _GLOBAL_CONSOLE.take_human_updates()
+
+    @classmethod
+    def ask_and_wait(
+        cls,
+        kind: Literal["question", "help"],
+        text: str,
+        choices: list[str] | None = None,
+        profile_id: str | None = None,
+        wait_secs: float | None = None,
+    ) -> AgentThreadItem:
+        return _GLOBAL_CONSOLE.ask_and_wait(kind, text, choices, profile_id, wait_secs)
+
+    @classmethod
+    def answer_item(cls, item_id: int, answer: str) -> AgentThreadItem:
+        return _GLOBAL_CONSOLE.answer_item(item_id, answer)
 
     @classmethod
     def dismiss_item(cls, item_id: int) -> AgentThreadItem:
-        with cls._lock:
-            for item in cls._items:
-                if item.id == item_id:
-                    item.state = "dismissed"
-                    item.answered_at = cls._now_ms()
-                    ev = cls._waiters.get(item_id)
-                    if ev is not None:
-                        ev.set()
-                    return item
-        raise KeyError(f"Agent console item not found: {item_id}")
+        return _GLOBAL_CONSOLE.dismiss_item(item_id)
 
     @classmethod
     def clear(cls) -> AgentConsoleSnapshot:
-        with cls._lock:
-            cls._items.clear()
-            cls._activity.clear()
-            for ev in cls._waiters.values():
-                ev.set()
-            return AgentConsoleSnapshot(paused=cls._paused, items=[], activity=[])
+        return _GLOBAL_CONSOLE.clear()

@@ -1,6 +1,16 @@
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde::{Deserialize, Serialize};
+
+static SESSION_COUNTER: AtomicU64 = AtomicU64::new(1);
+
+/// Generates a unique monotonic session identifier guaranteed non-empty across callers.
+pub(crate) fn next_generated_session_id(prefix: &str) -> String {
+    let seq = SESSION_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let ts = chrono::Utc::now().timestamp_millis();
+    format!("{prefix}-{ts:x}-{seq}")
+}
 
 /// Distinguishes direct HTTP LLM loops from local external agent CLIs connected over MCP.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -286,13 +296,114 @@ impl AgentTurnRequest {
     }
 }
 
-/// Aggregated result returned by `AgentClient::run_turn`.
+/// Aggregated result returned by `AgentClient::run_turn`, `AgentClient::stream_llm`, and `AgentClient::run_llm`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AgentTurnResult {
+    pub session_id: String,
     pub answer: String,
-    pub session_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub messages: Vec<AgentLlmMessage>,
     pub quota: Option<AgentQuotaSnapshot>,
+}
+
+/// Role of a message in a multi-turn OpenAI-compatible HTTP LLM request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentLlmRole {
+    System,
+    User,
+    Assistant,
+    Tool,
+}
+
+/// JSON-Schema definition of a native function/tool exposed to an LLM provider.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentToolDefinition {
+    pub name: String,
+    pub description: String,
+    pub parameters: serde_json::Value,
+}
+
+/// Normalized tool invocation emitted by an HTTP LLM provider.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentToolCall {
+    pub id: String,
+    pub name: String,
+    pub arguments: serde_json::Value,
+}
+
+/// Single message inside a multi-turn HTTP LLM conversation.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentLlmMessage {
+    pub role: AgentLlmRole,
+    #[serde(default)]
+    pub content: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_call_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tool_calls: Vec<AgentToolCall>,
+}
+
+impl AgentLlmMessage {
+    pub fn system(content: impl Into<String>) -> Self {
+        Self {
+            role: AgentLlmRole::System,
+            content: content.into(),
+            tool_call_id: None,
+            tool_calls: Vec::new(),
+        }
+    }
+
+    pub fn user(content: impl Into<String>) -> Self {
+        Self {
+            role: AgentLlmRole::User,
+            content: content.into(),
+            tool_call_id: None,
+            tool_calls: Vec::new(),
+        }
+    }
+
+    pub fn assistant(content: impl Into<String>) -> Self {
+        Self {
+            role: AgentLlmRole::Assistant,
+            content: content.into(),
+            tool_call_id: None,
+            tool_calls: Vec::new(),
+        }
+    }
+
+    pub fn tool_result(tool_call_id: impl Into<String>, content: impl Into<String>) -> Self {
+        Self {
+            role: AgentLlmRole::Tool,
+            content: content.into(),
+            tool_call_id: Some(tool_call_id.into()),
+            tool_calls: Vec::new(),
+        }
+    }
+}
+
+/// Request payload for `AgentClient::stream_llm` / `AgentClient::run_llm`.
+#[derive(Debug, Clone, Default)]
+pub struct AgentLlmRequest {
+    pub session_id: Option<String>,
+    pub messages: Vec<AgentLlmMessage>,
+    pub tools: Vec<AgentToolDefinition>,
+    pub system_context: String,
+    pub max_tool_rounds: Option<usize>,
+}
+
+impl AgentLlmRequest {
+    /// Creates a minimal single-user-message LLM request.
+    pub fn new(prompt: impl Into<String>) -> Self {
+        Self {
+            messages: vec![AgentLlmMessage::user(prompt)],
+            ..Default::default()
+        }
+    }
 }
 
 /// Normalized streaming event emitted by every external agent adapter back to `agent_runtime`.

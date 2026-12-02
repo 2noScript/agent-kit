@@ -90,7 +90,7 @@ export class GeminiCliProvider implements AgentProvider {
     const spec = getCliProviderSpec('gemini-cli')
     const binary = resolveCliBinary('gemini-cli')
     if (!binary) throw new Error(`Gemini CLI is not installed. Run \`${spec.installCommand}\` first.`)
-    this.attachMcp(req.mcpServerName, req.mcpUrl)
+    if (req.mcpUrl.trim()) this.attachMcp(req.mcpServerName, req.mcpUrl)
     const args = ['-p', composeTurnPrompt(req.systemContext, req.prompt), '--output-format', 'stream-json']
     if (req.autoApproveTools) args.push('--yolo')
     if (req.model?.trim()) args.push('-m', req.model.trim())

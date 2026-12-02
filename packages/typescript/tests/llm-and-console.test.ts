@@ -1,0 +1,168 @@
+import { describe, expect, test } from 'bun:test'
+
+import {
+  AgentClient,
+  AgentConsole,
+  AgentConsoleService,
+  type AgentProviderConfig,
+  type AgentStreamEvent,
+  type AgentToolExecutor,
+  type AgentTurnResult,
+} from '../src/index'
+import { createSseLlmState, finalizeSseLlmTurn, resolveProtocol } from '../src/providers/adapters/http/protocols'
+import { SseDecoder } from '../src/providers/adapters/http/sse'
+
+describe('AgentConsole isolation & OpenAI-compatible HTTP LLM / TurnResult', () => {
+  test('client creates isolated consoles unless explicitly shared', () => {
+    const a = new AgentClient('test-app')
+    const b = new AgentClient('test-app')
+
+    a.console.recordActivity('tap', 'p1', true, 15, null)
+    b.console.setPaused(true)
+
+    expect(a.console).toBeInstanceOf(AgentConsole)
+    expect(a.console.snapshot().activity.length).toBe(1)
+    expect(a.console.snapshot().paused).toBe(false)
+    expect(b.console.snapshot().activity.length).toBe(0)
+    expect(b.console.snapshot().paused).toBe(true)
+
+    const shared = new AgentConsole()
+    const c = new AgentClient('test-app', shared)
+    c.console.reportProgress('step 1', 1, 3, null)
+    expect(shared.snapshot().items.length).toBe(1)
+    expect(AgentConsoleService.snapshot().items.length).toBe(0)
+  })
+
+  test('SseDecoder handles chunked multi-byte UTF-8 SSE frames and custom OpenAI tool calls', () => {
+    const decoder = new SseDecoder()
+    const raw = new TextEncoder().encode(
+      'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c_1","function":{"name":"search","arguments":"{\\"q\\":"}}]}}]}\r\n\r\n' +
+        'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"\\"café\\"}"}}]}}]}\n\n' +
+        'data: {"choices":[{"delta":{"content":"Xin chào"}}]}\n\n' +
+        'data: [DONE]\n\n'
+    )
+    const mid = Math.floor(raw.length / 2)
+    const events = [...decoder.push(raw.slice(0, mid)), ...decoder.push(raw.slice(mid)), ...decoder.finish()]
+
+    const proto = resolveProtocol('custom')
+    const state = createSseLlmState()
+    let deltaText = ''
+    for (const ev of events) {
+      const piece = proto.parseLlmSse(ev.event, ev.data, state)
+      if (piece) deltaText += piece
+    }
+    const done = finalizeSseLlmTurn(state)
+    expect(deltaText).toBe('Xin chào')
+    expect(done.text).toBe('Xin chào')
+    expect(done.toolCalls).toEqual([{ id: 'c_1', name: 'search', arguments: { q: 'café' } }])
+  })
+
+  test('streamLlm and runLlm return unified AgentTurnResult with non-empty sessionId', async () => {
+    const client = new AgentClient('test-app')
+    const cfg: AgentProviderConfig = {
+      provider: 'custom',
+      baseUrl: 'https://mock.local/v1',
+      model: 'gpt-4o-mini',
+      effort: '',
+      apiKey: 'sk-test',
+      maxSteps: 6,
+      autoApproveTools: true,
+    }
+
+    const descriptor = await client.inspectProvider('custom', cfg)
+    expect(descriptor.capabilities.supportsStreaming).toBe(true)
+
+    const originalFetch = globalThis.fetch
+    let callCount = 0
+    const seenPayloads: Array<Record<string, unknown>> = []
+
+    const encoder = new TextEncoder()
+    const sseResponse = (text: string) =>
+      new Response(
+        new ReadableStream({
+          start(controller) {
+            controller.enqueue(encoder.encode(text))
+            controller.close()
+          },
+        }),
+        {
+          status: 200,
+          headers: {
+            'Content-Type': 'text/event-stream',
+            'x-ratelimit-remaining-requests': '99',
+            'x-ratelimit-limit-requests': '100',
+          },
+        }
+      )
+
+    globalThis.fetch = (async (_url: string | URL | Request, init?: RequestInit) => {
+      callCount += 1
+      if (typeof init?.body === 'string') {
+        seenPayloads.push(JSON.parse(init.body))
+      }
+      if (callCount === 1) {
+        return sseResponse(
+          'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c_1","function":{"name":"sum","arguments":"{\\"a\\":2,"}}]}}]}\n\n' +
+            'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"\\"b\\":3}"}}]}}]}\n\n' +
+            'data: [DONE]\n\n'
+        )
+      }
+      return sseResponse(
+        'data: {"choices":[{"delta":{"content":"Total "}}]}\n\n' +
+          'data: {"choices":[{"delta":{"content":"is 5"}}]}\n\n' +
+          'data: [DONE]\n\n'
+      )
+    }) as typeof fetch
+
+    try {
+      const executor: AgentToolExecutor = {
+        async executeTool(call) {
+          return String(Number(call.arguments.a) + Number(call.arguments.b))
+        },
+      }
+      const events: AgentStreamEvent[] = []
+      const res: AgentTurnResult = await client.streamLlm(
+        cfg,
+        {
+          sessionId: 'chat-app-1',
+          messages: [{ role: 'user', content: 'Add 2 and 3' }],
+          tools: [
+            {
+              name: 'sum',
+              description: 'Add two numbers',
+              parameters: { type: 'object', properties: { a: { type: 'number' }, b: { type: 'number' } } },
+            },
+          ],
+          systemContext: 'Calculator mode',
+        },
+        executor,
+        (ev) => events.push(ev)
+      )
+
+      expect(res.sessionId).toBe('chat-app-1')
+      expect(res.answer).toBe('Total is 5')
+      expect(res.messages.length).toBe(5)
+      expect(res.messages[0]?.role).toBe('system')
+      expect(res.messages[3]?.role).toBe('tool')
+      expect(res.messages[3]?.content).toBe('5')
+      expect(seenPayloads.length).toBe(2)
+      expect(events.some((e) => e.type === 'session_started' && e.sessionId === 'chat-app-1')).toBe(true)
+      expect(events.some((e) => e.type === 'step' && e.action === 'tool_call')).toBe(true)
+      expect(
+        events.some((e) => e.type === 'completed' && e.answer === 'Total is 5' && e.sessionId === 'chat-app-1')
+      ).toBe(true)
+
+      callCount = 1
+      const autoSidRes = await client.runLlm(cfg, { messages: [{ role: 'user', content: 'Hi' }] }, null)
+      expect(autoSidRes.sessionId.trim().length).toBeGreaterThan(0)
+      expect(autoSidRes.answer).toBe('Total is 5')
+
+      callCount = 0
+      await expect(
+        client.runLlm(cfg, { messages: [{ role: 'user', content: 'Add 2 and 3' }] }, null)
+      ).rejects.toThrow('AgentToolExecutor')
+    } finally {
+      globalThis.fetch = originalFetch
+    }
+  })
+})

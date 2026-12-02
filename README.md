@@ -27,10 +27,6 @@ Multi-language monorepo for unifying **local AI CLI agents**, **direct HTTP LLM 
 
 | Logo | Name | ID |
 | :---: | --- | --- |
-| <img src="https://cdn.jsdelivr.net/gh/T2Bamboo/w-resources-icos@main/icos/openai.png" width="20" height="20" alt="OpenAI API" /> | OpenAI API | `openai` |
-| <img src="https://cdn.jsdelivr.net/gh/T2Bamboo/w-resources-icos@main/icos/anthropic.png" width="20" height="20" alt="Anthropic API" /> | Anthropic API | `anthropic` |
-| <img src="https://cdn.jsdelivr.net/gh/T2Bamboo/w-resources-icos@main/icos/gemini.png" width="20" height="20" alt="Google Gemini API" /> | Google Gemini API | `gemini` |
-| <img src="https://cdn.jsdelivr.net/gh/T2Bamboo/w-resources-icos@main/icos/grok.png" width="20" height="20" alt="xAI Grok API" /> | xAI Grok API | `grok` |
 | <img src="https://cdn.jsdelivr.net/gh/T2Bamboo/w-resources-icos@main/icos/custom.png" width="20" height="20" alt="Custom OpenAI-Compatible" /> | Custom OpenAI-Compatible | `custom` |
 
 ### MCP Clients (`mcp_agents`)

@@ -57,26 +57,24 @@ class AgentKitPythonTests(unittest.TestCase):
             "opencode",
             "gemini-cli",
             "grok-cli",
-            "openai",
-            "anthropic",
-            "gemini",
-            "grok",
             "custom",
         ):
             self.assertEqual(get_provider(pid).id(), pid)
         self.assertEqual(get_provider("grok-cli").display_name(), "Grok CLI")
-        with self.assertRaises(KeyError):
-            get_provider("unknown-agent")
+        for bad in ("openai", "anthropic", "gemini", "grok", "unknown-agent"):
+            with self.assertRaises(KeyError):
+                get_provider(bad)
 
-    def test_builds_http_protocol_requests_and_fails_fast_without_api_key(self) -> None:
-        cfg = AgentProviderConfig(provider="grok", model="grok-3", api_key="xai-key")
-        req = resolve_protocol("grok").completion_request(cfg, "sys", "usr")
-        self.assertEqual(req.url, "https://api.x.ai/v1/chat/completions")
-        with self.assertRaises(ValueError):
-            resolve_protocol("unknown-http")
+    def test_builds_http_protocol_requests_and_rejects_unsupported_http(self) -> None:
+        cfg = AgentProviderConfig(provider="custom", base_url="https://api.example.com/v1", model="gpt-4o-mini", api_key="test-key")
+        req = resolve_protocol("custom").completion_request(cfg, "sys", "usr")
+        self.assertEqual(req.url, "https://api.example.com/v1/chat/completions")
+        for legacy in ("openai", "anthropic", "gemini", "grok", "unknown-http"):
+            with self.assertRaises(ValueError):
+                resolve_protocol(legacy)
         client = AgentClient("test-app")
-        with self.assertRaisesRegex(RuntimeError, "API key is required"):
-            client.complete_json(AgentProviderConfig(provider="grok", model="grok-3", api_key="  "), "sys", "usr")
+        with self.assertRaisesRegex(ValueError, "Unsupported HTTP LLM provider"):
+            client.complete_json(AgentProviderConfig(provider="openai", model="gpt-4o-mini"), "sys", "usr")
 
     def test_parses_claude_and_grok_streaming_events(self) -> None:
         events: list[str] = []
@@ -149,16 +147,16 @@ class AgentKitPythonTests(unittest.TestCase):
         self.assertGreaterEqual(plan_human_hold(500).hold_ms, 500)
 
         client = AgentClient("test-app")
-        desc = client.inspect_provider("openai", AgentProviderConfig(provider="openai"))
-        self.assertEqual(desc.id, "openai")
+        desc = client.inspect_provider("custom", AgentProviderConfig(provider="custom"))
+        self.assertEqual(desc.id, "custom")
         with self.assertRaises(KeyError):
-            client.inspect_provider("unknown-agent", AgentProviderConfig(provider="openai"))
-        with self.assertRaisesRegex(RuntimeError, "direct HTTP completions"):
-            client.detach_mcp("grok")
+            client.inspect_provider("unknown-agent", AgentProviderConfig(provider="custom"))
+        with self.assertRaisesRegex(RuntimeError, "direct OpenAI-compatible HTTP calls"):
+            client.detach_mcp("custom")
 
         loop_events: list[HostLoopEvent] = []
         outcome = client.run_host_loop(
-            AgentProviderConfig(provider="openai", model="gpt-4o-mini", max_steps=2),
+            AgentProviderConfig(provider="custom", model="gpt-4o-mini", max_steps=2),
             _PauseHost(),
             AgentHostLoopConfig(goal="test", max_steps=2),
             loop_events.append,

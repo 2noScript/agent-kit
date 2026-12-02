@@ -78,7 +78,7 @@ export class OpenCodeProvider implements AgentProvider {
     const spec = getCliProviderSpec('opencode')
     const binary = resolveCliBinary('opencode')
     if (!binary) throw new Error(`OpenCode CLI is not installed. Run \`${spec.installCommand}\` first.`)
-    this.attachMcp(req.mcpServerName, req.mcpUrl)
+    if (req.mcpUrl.trim()) this.attachMcp(req.mcpServerName, req.mcpUrl)
     const args = ['run', '--format', 'json']
     if (req.model?.trim()) args.push('-m', req.model.trim())
     if (req.externalSessionId?.trim()) args.push('--session', req.externalSessionId.trim())
