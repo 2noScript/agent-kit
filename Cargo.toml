@@ -1,0 +1,17 @@
+[package]
+name = "agent-kit"
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+description = "Reusable AI agent provider harness, HTTP/CLI LLM adapters, human-in-the-loop console, humanized input planner, and MCP client registration"
+keywords = ["ai", "agent", "mcp", "llm", "automation"]
+categories = ["asynchronous", "api-bindings"]
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+chrono = { version = "0.4", features = ["serde"] }
+tokio = { version = "1", features = ["full"] }
+futures-util = "0.3"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "stream", "socks"] }
+rand = "0.8"
