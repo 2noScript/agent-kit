@@ -49,6 +49,14 @@ Multi-language monorepo for unifying **local AI CLI agents**, **direct HTTP LLM 
 | <img src="https://cdn.jsdelivr.net/gh/T2Bamboo/w-resources-icos@main/icos/grok-cli.png" width="20" height="20" alt="Grok CLI" /> | Grok CLI | `grok-cli` |
 | <img src="https://cdn.jsdelivr.net/gh/T2Bamboo/w-resources-icos@main/icos/mcporter.png" width="20" height="20" alt="MCPorter" /> | MCPorter | `mcporter` |
 
+## Skills (AI Agent Setup)
+
+This repository includes ready-to-use `SKILL.md` guides under [`skills/`](skills) so AI coding assistants (Claude Code, Codex, Antigravity, Cursor, Gemini CLI, OpenCode) can install and integrate `agent-kit` correctly:
+
+- [skills/agent-kit](skills/agent-kit/SKILL.md) — SDK installation, `AgentClient` API, canonical provider IDs, sessions, and `AgentError` handling.
+- [skills/agent-kit-mcp](skills/agent-kit-mcp/SKILL.md) — discovering MCP clients and registering `.mcp.json` servers across 15 targets.
+- [skills/agent-kit-contributing](skills/agent-kit-contributing/SKILL.md) — keeping Rust/TS/Python packages symmetric, syncing `specs/catalog.json`, and running tests.
+
 ## Documentation
 
 - [Package Directory Standard](docs/package-structure.md) — unified directory layout, naming rules, and checklist for adding new language packages.
