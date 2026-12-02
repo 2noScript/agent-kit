@@ -132,18 +132,6 @@ export class HttpProvider implements AgentProvider {
     return cached
   }
 
-  attachMcp(): void {
-    throw new Error(
-      `Provider '${this.providerId}' uses direct OpenAI-compatible HTTP calls; supply tools via streamLlm/runLlm instead of MCP`
-    )
-  }
-
-  detachMcp(): void {
-    throw new Error(
-      `Provider '${this.providerId}' uses direct OpenAI-compatible HTTP calls and does not manage external MCP config`
-    )
-  }
-
   async executeTurn(
     req: AgentTurnRequest,
     onEvent: (event: AgentStreamEvent) => void,

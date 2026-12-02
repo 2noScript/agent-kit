@@ -4,6 +4,7 @@ import {
   AgentConsoleService,
   detectQuotaExhaustionSnapshot,
   getProvider,
+  hasMcpServer,
   installMcpServer,
   listMcpAgents,
   listProviders,
@@ -11,12 +12,15 @@ import {
   planHumanTyping,
   uninstallMcpServer,
   type AgentProviderConfig,
-  type AgentToolHost,
-  type HostLoopEvent,
   type McpAgentInfo,
 } from '../src/index'
 import * as rootExports from '../src/index'
-import { MCP_AGENT_SPECS, configPathFor, upsertTomlMcpSection } from '../src/mcp-agents'
+import {
+  MCP_AGENT_SPECS,
+  configPathFor,
+  parseMcpServersConfig,
+  upsertTomlMcpSection,
+} from '../src/mcp-agents'
 import { handleClaudeEvent } from '../src/providers/adapters/claude'
 import {
   handleGrokEvent,
@@ -108,22 +112,35 @@ describe('agent-kit TypeScript SDK', () => {
   })
 
   test('generates grok-cli and codex TOML MCP blocks cleanly', () => {
-    const grokToml = upsertTomlMcpSection('grok-cli', '', 'my-app', 'http://127.0.0.1:4100/mcp/t')
+    const grokToml = upsertTomlMcpSection('grok-cli', '', 'my-app', {
+      kind: 'http',
+      url: 'http://127.0.0.1:4100/mcp/t',
+      serverType: null,
+      headers: {},
+    })
     expect(grokToml).toContain('[mcp_servers.my-app]')
     expect(grokToml).toContain('enabled = true')
     expect(grokToml).not.toContain('type = "http"')
+    const parsedMcp = parseMcpServersConfig({
+      mcpServers: {
+        'my-app': { url: 'http://127.0.0.1:4100/mcp/t' },
+        playwright: { command: 'npx', args: ['-y', '@playwright/mcp'] },
+      },
+    })
+    expect(parsedMcp.length).toBe(2)
 
     expect(MCP_AGENT_SPECS.some((s) => s.id === 'grok-cli')).toBe(true)
     expect(configPathFor('grok-cli')?.endsWith('config.toml')).toBe(true)
     expect(typeof listProviders).toBe('function')
     expect(typeof listMcpAgents).toBe('function')
+    expect(typeof hasMcpServer).toBe('function')
     expect(typeof installMcpServer).toBe('function')
     expect(typeof uninstallMcpServer).toBe('function')
     expect('upsertTomlMcpSection' in rootExports).toBe(false)
     expect('configPathFor' in rootExports).toBe(false)
   })
 
-  test('console Q&A, humanized input, and host loop work end-to-end', async () => {
+  test('console Q&A, humanized input, and provider inspection work end-to-end', async () => {
     AgentConsoleService.clear()
     const waitPromise = AgentConsoleService.askAndWait('question', 'Proceed?', ['yes', 'no'], null, 2)
     const snap = AgentConsoleService.snapshot()
@@ -143,7 +160,7 @@ describe('agent-kit TypeScript SDK', () => {
     expect(planHumanHold(500).holdMs).toBeGreaterThanOrEqual(500)
 
     const client = new AgentClient('test-app')
-    expect(() => client.detachMcp('custom')).toThrow('direct OpenAI-compatible HTTP calls')
+    expect(() => client.hasMcpServer('unknown-agent')).toThrow('Unknown MCP agent')
     const desc = await client.inspectProvider('custom', {
       provider: 'custom',
       baseUrl: '',
@@ -165,41 +182,6 @@ describe('agent-kit TypeScript SDK', () => {
         autoApproveTools: true,
       })
     ).rejects.toThrow('Unknown agent provider')
-
-    const host: AgentToolHost = {
-      observe: async () => ({
-        url: 'https://example.com',
-        promptContext: 'ready',
-        immediatePause: ['approval', 'Confirm?'],
-      }),
-      buildPrompts: () => ['sys', 'usr'],
-      executePlan: async () => ({
-        kind: 'finished',
-        action: 'finish',
-        text: 'done',
-        url: null,
-        answer: 'ok',
-        structuredOutput: {},
-        memoryUpdates: [],
-      }),
-    }
-    const loopEvents: HostLoopEvent[] = []
-    const outcome = await client.runHostLoop(
-      {
-        provider: 'custom',
-        baseUrl: '',
-        model: 'gpt-4o-mini',
-        effort: '',
-        apiKey: '',
-        maxSteps: 2,
-        autoApproveTools: true,
-      },
-      host,
-      { goal: 'test', maxSteps: 2 },
-      (ev) => loopEvents.push(ev)
-    )
-    expect(outcome.kind).toBe('paused_for_human')
-    expect(loopEvents[0].type).toBe('step')
 
     const quota = detectQuotaExhaustionSnapshot('grok', 'grok-3', 'provider_api', '429 rate limit')
     expect(quota?.status).toBe('exhausted')

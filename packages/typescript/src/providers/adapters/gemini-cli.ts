@@ -2,7 +2,6 @@ import { existsSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { getCliProviderSpec } from '../../catalog'
-import { installMcpServer, uninstallMcpServer } from '../../mcp-agents'
 import {
   CLI_CAPABILITIES,
   compactSummary,
@@ -74,14 +73,6 @@ export class GeminiCliProvider implements AgentProvider {
     return cached
   }
 
-  attachMcp(mcpServerName: string, mcpUrl: string): void {
-    installMcpServer('gemini-cli', mcpServerName, mcpUrl)
-  }
-
-  detachMcp(mcpServerName: string): void {
-    uninstallMcpServer('gemini-cli', mcpServerName)
-  }
-
   async executeTurn(
     req: AgentTurnRequest,
     onEvent: (event: AgentStreamEvent) => void,
@@ -90,7 +81,6 @@ export class GeminiCliProvider implements AgentProvider {
     const spec = getCliProviderSpec('gemini-cli')
     const binary = resolveCliBinary('gemini-cli')
     if (!binary) throw new Error(`Gemini CLI is not installed. Run \`${spec.installCommand}\` first.`)
-    if (req.mcpUrl.trim()) this.attachMcp(req.mcpServerName, req.mcpUrl)
     const args = ['-p', composeTurnPrompt(req.systemContext, req.prompt), '--output-format', 'stream-json']
     if (req.autoApproveTools) args.push('--yolo')
     if (req.model?.trim()) args.push('-m', req.model.trim())

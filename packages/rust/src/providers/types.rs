@@ -280,8 +280,6 @@ pub struct AgentTurnRequest {
     pub model: Option<String>,
     pub effort: Option<String>,
     pub external_session_id: Option<String>,
-    pub mcp_url: String,
-    pub mcp_server_name: String,
     pub working_dir: PathBuf,
     pub auto_approve_tools: bool,
 }

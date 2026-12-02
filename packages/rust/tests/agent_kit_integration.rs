@@ -1,5 +1,3 @@
-use std::collections::HashMap;
-
 use agent_kit::console::AgentConsoleService;
 use agent_kit::human_input::{plan_human_hold, plan_human_typing, TypingAction};
 use agent_kit::mcp_agents::McpAgentInfo;
@@ -7,54 +5,7 @@ use agent_kit::providers::types::{
     detect_quota_exhaustion_snapshot, quota_status_for_percent, AgentProviderConfig,
     AgentStreamEvent, AgentTurnRequest,
 };
-use agent_kit::{
-    AgentClient, AgentHostLoopConfig, AgentToolHost, HostLoopEvent, HostLoopOutcome,
-    HostObservation, HostStepOutcome,
-};
-use futures_util::future::BoxFuture;
-use serde_json::Value;
-use tokio::sync::{mpsc, watch};
-
-struct DummyHost;
-
-impl AgentToolHost for DummyHost {
-    fn observe<'a>(&'a self, _step_idx: usize) -> BoxFuture<'a, Result<HostObservation, String>> {
-        Box::pin(async move {
-            Ok(HostObservation {
-                url: Some("https://example.com".to_string()),
-                prompt_context: "page loaded".to_string(),
-                immediate_pause: Some(("captcha".to_string(), "Please solve captcha".to_string())),
-            })
-        })
-    }
-
-    fn build_prompts(
-        &self,
-        goal: &str,
-        _history: &[String],
-        obs: &HostObservation,
-    ) -> (String, String) {
-        ("system".to_string(), format!("{goal}: {}", obs.prompt_context))
-    }
-
-    fn execute_plan<'a>(
-        &'a self,
-        _step_idx: usize,
-        _observation: &'a HostObservation,
-        _plan: Value,
-    ) -> BoxFuture<'a, Result<HostStepOutcome, String>> {
-        Box::pin(async move {
-            Ok(HostStepOutcome::Finished {
-                action: "finish".to_string(),
-                text: "done".to_string(),
-                url: None,
-                answer: "completed".to_string(),
-                structured_output: HashMap::new(),
-                memory_updates: Vec::new(),
-            })
-        })
-    }
-}
+use agent_kit::AgentClient;
 
 #[test]
 fn canonical_providers_and_strict_rejection_work_from_public_api() {
@@ -73,7 +24,10 @@ fn canonical_providers_and_strict_rejection_work_from_public_api() {
     for removed in ["openai", "anthropic", "gemini", "grok", "invalid-alias"] {
         assert!(client.provider(removed).is_err());
     }
-    assert!(client.detach_mcp("custom").is_err());
+    assert!(client.has_mcp_server("unknown-agent", None).is_err());
+    assert!(client
+        .install_mcp_server("claude-code", &serde_json::json!({ "url": "http://localhost" }))
+        .is_err());
 
     let minimal_req = AgentTurnRequest::new("Hello");
     assert_eq!(minimal_req.prompt, "Hello");
@@ -114,83 +68,19 @@ fn console_human_input_and_quota_helpers_behave_deterministically() {
 }
 
 #[tokio::test]
-async fn host_loop_stops_on_immediate_pause() {
+async fn inspect_provider_complete_json_fail_fast_and_events_serialize() {
     let client = AgentClient::new("test-suite");
-    let cfg = AgentProviderConfig {
-        provider: "openai".to_string(),
-        max_steps: 2,
-        ..Default::default()
-    };
-    let (tx, mut rx) = mpsc::unbounded_channel();
-    let (_cancel_tx, cancel_rx) = watch::channel(false);
-
     let custom_cfg = AgentProviderConfig {
         provider: "custom".to_string(),
         ..Default::default()
     };
-    let desc = client.inspect_provider("custom", &custom_cfg).await.expect("inspect_provider");
-    assert_eq!(desc.id, "custom");
-    assert!(client.inspect_provider("nonexistent", &cfg).await.is_err());
-
-    let outcome = client
-        .run_host_loop(
-            &cfg,
-            &DummyHost,
-            AgentHostLoopConfig {
-                goal: "Check".to_string(),
-                max_steps: 2,
-                initial_history: Vec::new(),
-            },
-            tx,
-            cancel_rx,
-        )
+    let desc = client
+        .inspect_provider("custom", &custom_cfg)
         .await
-        .unwrap();
+        .expect("inspect_provider");
+    assert_eq!(desc.id, "custom");
+    assert!(client.inspect_provider("nonexistent", &custom_cfg).await.is_err());
 
-    assert!(matches!(
-        outcome,
-        HostLoopOutcome::PausedForHuman { reason, .. } if reason == "captcha"
-    ));
-    assert!(matches!(
-        rx.recv().await,
-        Some(HostLoopEvent::Step { action, .. }) if action == "ask_human"
-    ));
-}
-
-struct CompletionHost;
-
-impl AgentToolHost for CompletionHost {
-    fn observe<'a>(&'a self, _step_idx: usize) -> BoxFuture<'a, Result<HostObservation, String>> {
-        Box::pin(async move {
-            Ok(HostObservation {
-                url: None,
-                prompt_context: "ready".to_string(),
-                immediate_pause: None,
-            })
-        })
-    }
-
-    fn build_prompts(
-        &self,
-        goal: &str,
-        _history: &[String],
-        obs: &HostObservation,
-    ) -> (String, String) {
-        ("system".to_string(), format!("{goal}: {}", obs.prompt_context))
-    }
-
-    fn execute_plan<'a>(
-        &'a self,
-        _step_idx: usize,
-        _observation: &'a HostObservation,
-        _plan: Value,
-    ) -> BoxFuture<'a, Result<HostStepOutcome, String>> {
-        Box::pin(async move { unreachable!("should fail fast before execute_plan") })
-    }
-}
-
-#[tokio::test]
-async fn http_host_loop_fails_fast_without_api_key_and_events_serialize() {
     let ev = AgentStreamEvent::SessionStarted {
         session_id: "s-1".to_string(),
     };
@@ -208,27 +98,13 @@ async fn http_host_loop_fails_fast_without_api_key_and_events_serialize() {
     let decoded: AgentStreamEvent = serde_json::from_value(json).expect("deserialize event");
     assert!(matches!(decoded, AgentStreamEvent::Completed { answer, .. } if answer == "ok"));
 
-    let client = AgentClient::new("test-suite");
-    let cfg = AgentProviderConfig {
+    let legacy_cfg = AgentProviderConfig {
         provider: "openai".to_string(),
         api_key: "   ".to_string(),
         ..Default::default()
     };
-    let (tx, _rx) = mpsc::unbounded_channel();
-    let (_cancel_tx, cancel_rx) = watch::channel(false);
-
     let err = client
-        .run_host_loop(
-            &cfg,
-            &CompletionHost,
-            AgentHostLoopConfig {
-                goal: "Check".to_string(),
-                max_steps: 2,
-                initial_history: Vec::new(),
-            },
-            tx,
-            cancel_rx,
-        )
+        .complete_json(&legacy_cfg, "system", "Check")
         .await
         .expect_err("unsupported HTTP provider must fail fast");
     assert!(err.contains("Unsupported HTTP LLM provider"));

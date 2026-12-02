@@ -6,7 +6,6 @@ from pathlib import Path
 from typing import Any
 
 from ...catalog import get_cli_provider_spec
-from ...mcp_agents import install_mcp_server, uninstall_mcp_server
 from ..cli_common import (
     CLI_CAPABILITIES,
     compact_summary,
@@ -109,12 +108,6 @@ class AntigravityProvider:
     def inspect_quota(self, cfg: AgentProviderConfig, cached: AgentQuotaSnapshot | None = None) -> AgentQuotaSnapshot | None:
         return cached
 
-    def attach_mcp(self, mcp_server_name: str, mcp_url: str) -> None:
-        install_mcp_server("antigravity", mcp_server_name, mcp_url)
-
-    def detach_mcp(self, mcp_server_name: str) -> None:
-        uninstall_mcp_server("antigravity", mcp_server_name)
-
     def execute_turn(
         self,
         req: AgentTurnRequest,
@@ -125,8 +118,6 @@ class AntigravityProvider:
         binary = resolve_cli_binary("antigravity")
         if not binary:
             raise RuntimeError(f"Antigravity CLI (`agy`) is not installed. Run `{spec['installCommand']}` first.")
-        if req.mcp_url.strip():
-            self.attach_mcp(req.mcp_server_name, req.mcp_url)
         args = ["-p", "--output-format", "stream-json"]
         if req.auto_approve_tools:
             args.append("--yolo")

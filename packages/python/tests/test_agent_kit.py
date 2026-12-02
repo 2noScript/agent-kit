@@ -9,12 +9,10 @@ import agent_kit
 from agent_kit import (
     AgentClient,
     AgentConsoleService,
-    AgentHostLoopConfig,
     AgentProviderConfig,
-    HostLoopEvent,
-    HostObservation,
     detect_quota_exhaustion_snapshot,
     get_provider,
+    has_mcp_server,
     install_mcp_server,
     list_mcp_agents,
     list_providers,
@@ -22,7 +20,13 @@ from agent_kit import (
     plan_human_typing,
     uninstall_mcp_server,
 )
-from agent_kit.mcp_agents import MCP_AGENT_SPECS, config_path_for, upsert_toml_mcp_section
+from agent_kit.mcp_agents import (
+    HttpMcpTransport,
+    MCP_AGENT_SPECS,
+    config_path_for,
+    parse_mcp_servers_config,
+    upsert_toml_mcp_section,
+)
 from agent_kit.providers.adapters.claude import ClaudeParseState, handle_claude_event
 from agent_kit.providers.adapters.grok_cli import (
     GrokParseState,
@@ -31,21 +35,6 @@ from agent_kit.providers.adapters.grok_cli import (
     parse_grok_models_output,
 )
 from agent_kit.providers.adapters.http.protocols import resolve_protocol
-
-
-class _PauseHost:
-    def observe(self, step_idx: int) -> HostObservation:
-        return HostObservation(
-            url="https://example.com",
-            prompt_context="ready",
-            immediate_pause=("approval", "Confirm?"),
-        )
-
-    def build_prompts(self, goal: str, history: list[str], observation: HostObservation) -> tuple[str, str]:
-        return ("sys", "usr")
-
-    def execute_plan(self, step_idx: int, observation: HostObservation, plan: dict[str, object]):
-        raise AssertionError("Should not execute when paused")
 
 
 class AgentKitPythonTests(unittest.TestCase):
@@ -99,10 +88,24 @@ class AgentKitPythonTests(unittest.TestCase):
         self.assertEqual(claude_state.session_id, "c-1")
 
     def test_generates_grok_cli_and_codex_toml_mcp_sections(self) -> None:
-        grok_toml = upsert_toml_mcp_section("grok-cli", "", "my-app", "http://127.0.0.1:4100/mcp/t")
+        grok_toml = upsert_toml_mcp_section(
+            "grok-cli",
+            "",
+            "my-app",
+            HttpMcpTransport(url="http://127.0.0.1:4100/mcp/t", server_type=None, headers={}),
+        )
         self.assertIn("[mcp_servers.my-app]", grok_toml)
         self.assertIn("enabled = true", grok_toml)
         self.assertNotIn('type = "http"', grok_toml)
+        parsed = parse_mcp_servers_config(
+            {
+                "mcpServers": {
+                    "my-app": {"url": "http://127.0.0.1:4100/mcp/t"},
+                    "playwright": {"command": "npx", "args": ["-y", "@playwright/mcp"]},
+                }
+            }
+        )
+        self.assertEqual(len(parsed), 2)
         self.assertTrue(any(spec.id == "grok-cli" for spec in MCP_AGENT_SPECS))
         path = config_path_for("grok-cli")
         self.assertIsNotNone(path)
@@ -110,12 +113,13 @@ class AgentKitPythonTests(unittest.TestCase):
         self.assertEqual(path.name, "config.toml")
         self.assertTrue(callable(list_providers))
         self.assertTrue(callable(list_mcp_agents))
+        self.assertTrue(callable(has_mcp_server))
         self.assertTrue(callable(install_mcp_server))
         self.assertTrue(callable(uninstall_mcp_server))
         self.assertFalse(hasattr(agent_kit, "upsert_toml_mcp_section"))
         self.assertFalse(hasattr(agent_kit, "config_path_for"))
 
-    def test_console_human_input_host_loop_and_quota(self) -> None:
+    def test_console_human_input_provider_and_quota(self) -> None:
         AgentConsoleService.clear()
         result_box: list[object] = []
 
@@ -151,18 +155,8 @@ class AgentKitPythonTests(unittest.TestCase):
         self.assertEqual(desc.id, "custom")
         with self.assertRaises(KeyError):
             client.inspect_provider("unknown-agent", AgentProviderConfig(provider="custom"))
-        with self.assertRaisesRegex(RuntimeError, "direct OpenAI-compatible HTTP calls"):
-            client.detach_mcp("custom")
-
-        loop_events: list[HostLoopEvent] = []
-        outcome = client.run_host_loop(
-            AgentProviderConfig(provider="custom", model="gpt-4o-mini", max_steps=2),
-            _PauseHost(),
-            AgentHostLoopConfig(goal="test", max_steps=2),
-            loop_events.append,
-        )
-        self.assertEqual(outcome.kind, "paused_for_human")
-        self.assertEqual(loop_events[0].type, "step")
+        with self.assertRaisesRegex(ValueError, "Unknown MCP agent"):
+            client.has_mcp_server("unknown-agent")
 
         snap = detect_quota_exhaustion_snapshot("grok", "grok-3", "provider_api", "HTTP 429 rate limit")
         self.assertIsNotNone(snap)

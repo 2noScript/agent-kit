@@ -7,7 +7,6 @@ from pathlib import Path
 from typing import Any
 
 from ...catalog import get_cli_provider_spec
-from ...mcp_agents import install_mcp_server, uninstall_mcp_server
 from ..cli_common import (
     CLI_CAPABILITIES,
     compact_summary,
@@ -96,12 +95,6 @@ class GeminiCliProvider:
     def inspect_quota(self, cfg: AgentProviderConfig, cached: AgentQuotaSnapshot | None = None) -> AgentQuotaSnapshot | None:
         return cached
 
-    def attach_mcp(self, mcp_server_name: str, mcp_url: str) -> None:
-        install_mcp_server("gemini-cli", mcp_server_name, mcp_url)
-
-    def detach_mcp(self, mcp_server_name: str) -> None:
-        uninstall_mcp_server("gemini-cli", mcp_server_name)
-
     def execute_turn(
         self,
         req: AgentTurnRequest,
@@ -112,8 +105,6 @@ class GeminiCliProvider:
         binary = resolve_cli_binary("gemini-cli")
         if not binary:
             raise RuntimeError(f"Gemini CLI is not installed. Run `{spec['installCommand']}` first.")
-        if req.mcp_url.strip():
-            self.attach_mcp(req.mcp_server_name, req.mcp_url)
         args = ["-p", compose_turn_prompt(req.system_context, req.prompt), "--output-format", "stream-json"]
         if req.auto_approve_tools:
             args.append("--yolo")

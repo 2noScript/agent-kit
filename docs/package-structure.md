@@ -44,7 +44,7 @@ src/                           # (`src/agent_kit/` for Python)
 ├── <entry>                    # lib.rs | index.ts | __init__.py (public re-exports only)
 ├── catalog.json               # Embedded copy synced from `specs/catalog.json`
 ├── catalog.*                  # Catalog loader and OS path template resolver
-├── client.*                   # AgentClient facade, HTTP chat/tool loop, and AgentToolHost loop
+├── client.*                   # AgentClient facade, CLI turns, and HTTP LLM streaming/tool loop
 ├── console.*                  # AgentConsole (isolated) & AgentConsoleService (global) Q&A/activity
 ├── human_input.*              # Typing and hold tremor planners
 ├── mcp_agents.*               # External MCP client detection and config registration (`mcp-agents.ts` in TS)
@@ -87,13 +87,11 @@ src/                           # (`src/agent_kit/` for Python)
 - **Serialized wire keys**: Use `camelCase` for cross-process JSON contracts (`providerId`, `defaultModel`, `remainingPercent`, `displayName`, `sessionId`, `settleMs`) so payloads match cleanly across Rust, TypeScript, and Python.
 - **Canonical `AgentClient` API contract** (`snake_case` in Rust/Python $\leftrightarrow$ `camelCase` in TypeScript/JS):
   - Provider discovery & readiness: `provider`, `inspect_provider` / `inspectProvider`, `list_providers` / `listProviders`, `list_models` / `listModels`, `inspect_quota` / `inspectQuota`
-  - Provider MCP registration: `attach_mcp` / `attachMcp`, `detach_mcp` / `detachMcp`
-  - External MCP client setup: `list_mcp_agents` / `listMcpAgents`, `install_mcp_server` / `installMcpServer`, `uninstall_mcp_server` / `uninstallMcpServer`
+  - External MCP config management (single `.mcp.json` `{ "mcpServers": { ... } }` format across 15 CLI/IDE/App targets; `install_mcp_server` / `installMcpServer` overwrites matching keys and returns `McpInstallResult` `{ installed, overwritten, warning }`): `list_mcp_agents` / `listMcpAgents`, `has_mcp_server` / `hasMcpServer`, `install_mcp_server` / `installMcpServer`, `uninstall_mcp_server` / `uninstallMcpServer`
   - Execution & streaming (all return unified `AgentTurnResult` with guaranteed `session_id` / `sessionId`):
     - `complete_json` / `completeJson`
     - `stream_llm` / `streamLlm`, `run_llm` / `runLlm` (OpenAI-compatible `custom` SSE + native `AgentToolExecutor`)
-    - `execute_turn` / `executeTurn`, `run_turn` / `runTurn` (CLI turns with auto-attached MCP when `mcp_url` is set)
-    - `run_host_loop` / `runHostLoop`
+    - `execute_turn` / `executeTurn`, `run_turn` / `runTurn` (CLI turns reading configured MCP servers)
   - Session console: `console` (`AgentConsole` per-client instance, or `AgentConsoleService` singleton)
 
 ## 5. Checklist for Adding a New Language Package

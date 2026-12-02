@@ -1,4 +1,3 @@
-use std::collections::HashMap;
 use std::path::PathBuf;
 
 use futures_util::future::BoxFuture;
@@ -6,112 +5,24 @@ use serde_json::Value;
 use tokio::sync::{mpsc, watch};
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
-use crate::mcp_agents::{install_mcp_server, list_mcp_agents, uninstall_mcp_server, McpAgentInfo};
+use crate::mcp_agents::{
+    has_mcp_server, install_mcp_server, list_mcp_agents, uninstall_mcp_server, McpAgentInfo,
+    McpInstallResult,
+};
 use crate::console::AgentConsole;
 use crate::providers;
 use crate::providers::adapters::http::{complete_json, stream_llm_with_tools};
 use crate::providers::provider::AgentProvider;
 use crate::providers::types::{
-    detect_quota_exhaustion_snapshot, next_generated_session_id, AgentLlmRequest, AgentModelOption,
-    AgentProviderConfig, AgentProviderDescriptor, AgentQuotaSnapshot, AgentStreamEvent,
-    AgentToolCall, AgentTurnRequest, AgentTurnResult,
+    next_generated_session_id, AgentLlmRequest, AgentModelOption, AgentProviderConfig,
+    AgentProviderDescriptor, AgentQuotaSnapshot, AgentStreamEvent, AgentToolCall, AgentTurnRequest,
+    AgentTurnResult,
 };
 
-/// Host-supplied tool executor invoked automatically by `AgentClient::stream_chat` / `run_chat`
+/// Host-supplied tool executor invoked automatically by `AgentClient::stream_llm` / `run_llm`
 /// when an HTTP LLM provider emits native function/tool calls.
 pub trait AgentToolExecutor: Send + Sync {
     fn execute_tool<'a>(&'a self, call: &'a AgentToolCall) -> BoxFuture<'a, Result<String, String>>;
-}
-
-/// Observation captured by an application host (Browser, Editor, etc.) before each HTTP LLM step.
-#[derive(Debug, Clone)]
-pub struct HostObservation {
-    pub url: Option<String>,
-    pub prompt_context: String,
-    pub immediate_pause: Option<(String, String)>,
-}
-
-/// Normalized step outcome returned by an `AgentToolHost` after executing one LLM plan.
-#[derive(Debug, Clone)]
-pub enum HostStepOutcome {
-    Continue {
-        action: String,
-        text: String,
-        url: Option<String>,
-        log_entry: String,
-    },
-    PauseForHuman {
-        action: String,
-        text: String,
-        url: Option<String>,
-        reason: String,
-        question: String,
-    },
-    Finished {
-        action: String,
-        text: String,
-        url: Option<String>,
-        answer: String,
-        structured_output: HashMap<String, String>,
-        memory_updates: Vec<String>,
-    },
-}
-
-/// Optional host interface allowing any app (Editor, Browser, CLI) to reuse the built-in
-/// multi-step HTTP JSON agent loop through `AgentClient::run_host_loop`.
-pub trait AgentToolHost: Send + Sync {
-    fn observe<'a>(&'a self, step_idx: usize) -> BoxFuture<'a, Result<HostObservation, String>>;
-
-    fn build_prompts(
-        &self,
-        goal: &str,
-        history: &[String],
-        observation: &HostObservation,
-    ) -> (String, String);
-
-    fn execute_plan<'a>(
-        &'a self,
-        step_idx: usize,
-        observation: &'a HostObservation,
-        plan: Value,
-    ) -> BoxFuture<'a, Result<HostStepOutcome, String>>;
-}
-
-/// Execution options for `AgentClient::run_host_loop`.
-#[derive(Debug, Clone)]
-pub struct AgentHostLoopConfig {
-    pub goal: String,
-    pub max_steps: usize,
-    pub initial_history: Vec<String>,
-}
-
-/// Terminal outcome returned by `AgentClient::run_host_loop`.
-#[derive(Debug, Clone)]
-pub enum HostLoopOutcome {
-    Finished {
-        answer: String,
-        structured_output: HashMap<String, String>,
-        memory_updates: Vec<String>,
-    },
-    PausedForHuman {
-        reason: String,
-        question: String,
-    },
-    ReachedMaxSteps,
-    Cancelled,
-}
-
-/// Progress events emitted by `AgentClient::run_host_loop`.
-#[derive(Debug, Clone)]
-#[allow(clippy::large_enum_variant)]
-pub enum HostLoopEvent {
-    Step {
-        index: usize,
-        action: String,
-        text: String,
-        url: Option<String>,
-    },
-    QuotaUpdated(AgentQuotaSnapshot),
 }
 
 /// Single unified entry-point interface for consuming `agent-kit` in any application
@@ -206,32 +117,49 @@ impl AgentClient {
         providers::inspect_provider_quota(provider_id, cfg, cached).await
     }
 
-    /// Attaches the host application's MCP endpoint to an external CLI provider.
-    pub fn attach_mcp(&self, provider_id: &str, mcp_url: &str) -> Result<(), String> {
-        providers::attach_provider_mcp(provider_id, &self.mcp_server_name, mcp_url)
-    }
-
-    /// Removes the host application's MCP endpoint from an external CLI provider.
-    pub fn detach_mcp(&self, provider_id: &str) -> Result<(), String> {
-        providers::detach_provider_mcp(provider_id, &self.mcp_server_name)
-    }
-
     /// Lists detected external MCP agent clients and whether this app's server is connected.
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     pub fn list_mcp_agents(&self) -> Vec<McpAgentInfo> {
         list_mcp_agents(&self.mcp_server_name)
     }
 
-    /// Installs this app's MCP server into the specified external MCP client config.
+    /// Checks whether `server_name` (or this client's `mcp_server_name` when `None`) is configured for `agent_id`.
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
-    pub fn install_mcp_server(&self, agent_id: &str, mcp_url: &str) -> Result<(), String> {
-        install_mcp_server(agent_id, &self.mcp_server_name, mcp_url)
+    pub fn has_mcp_server(
+        &self,
+        agent_id: &str,
+        server_name: Option<&str>,
+    ) -> Result<bool, String> {
+        let name = server_name
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(&self.mcp_server_name);
+        has_mcp_server(agent_id, name)
     }
 
-    /// Removes this app's MCP server from the specified external MCP client config.
+    /// Installs or overwrites MCP server(s) in `agent_id` from a standard `.mcp.json` `{ "mcpServers": { ... } }` payload.
+    /// When any key already exists, it is overwritten and reported in `overwritten` / `warning`.
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
-    pub fn uninstall_mcp_server(&self, agent_id: &str) -> Result<(), String> {
-        uninstall_mcp_server(agent_id, &self.mcp_server_name)
+    pub fn install_mcp_server(
+        &self,
+        agent_id: &str,
+        mcp_config: &Value,
+    ) -> Result<McpInstallResult, String> {
+        install_mcp_server(agent_id, mcp_config)
+    }
+
+    /// Removes `server_name` (or this client's `mcp_server_name` when `None`) from `agent_id` config.
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    pub fn uninstall_mcp_server(
+        &self,
+        agent_id: &str,
+        server_name: Option<&str>,
+    ) -> Result<(), String> {
+        let name = server_name
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(&self.mcp_server_name);
+        uninstall_mcp_server(agent_id, name)
     }
 
     /// Executes a single JSON-mode HTTP completion using the configured HTTP provider.
@@ -276,9 +204,6 @@ impl AgentClient {
         events: mpsc::UnboundedSender<AgentStreamEvent>,
         cancel: watch::Receiver<bool>,
     ) -> Result<(), String> {
-        if req.mcp_server_name.trim().is_empty() {
-            req.mcp_server_name = self.mcp_server_name.clone();
-        }
         if req.working_dir.as_os_str().is_empty() {
             req.working_dir = PathBuf::from(".");
         }
@@ -346,162 +271,11 @@ impl AgentClient {
             quota,
         })
     }
-
-    /// Runs a built-in HTTP JSON action loop driven by a host-supplied `AgentToolHost`.
-    pub async fn run_host_loop(
-        &self,
-        cfg: &AgentProviderConfig,
-        host: &dyn AgentToolHost,
-        loop_cfg: AgentHostLoopConfig,
-        events: mpsc::UnboundedSender<HostLoopEvent>,
-        cancel: watch::Receiver<bool>,
-    ) -> Result<HostLoopOutcome, String> {
-        let mut history = loop_cfg.initial_history;
-        let max_steps = loop_cfg.max_steps.clamp(1, 50);
-
-        for step_idx in 1..=max_steps {
-            if *cancel.borrow() {
-                return Ok(HostLoopOutcome::Cancelled);
-            }
-            let obs = host.observe(step_idx).await?;
-            if let Some((reason, question)) = obs.immediate_pause.clone() {
-                let _ = events.send(HostLoopEvent::Step {
-                    index: step_idx,
-                    action: "ask_human".to_string(),
-                    text: question.clone(),
-                    url: obs.url.clone(),
-                });
-                return Ok(HostLoopOutcome::PausedForHuman { reason, question });
-            }
-
-            let (system_prompt, user_prompt) =
-                host.build_prompts(&loop_cfg.goal, &history, &obs);
-            let (plan, quota) = match self
-                .complete_json(cfg, &system_prompt, &user_prompt)
-                .await
-            {
-                Ok(res) => res,
-                Err(err) => {
-                    if let Some(snap) = detect_quota_exhaustion_snapshot(
-                        &cfg.provider,
-                        Some(&cfg.model),
-                        "provider_api",
-                        &err,
-                    ) {
-                        let _ = events.send(HostLoopEvent::QuotaUpdated(snap));
-                    }
-                    return Err(err);
-                }
-            };
-            let _ = events.send(HostLoopEvent::QuotaUpdated(quota));
-
-            match host.execute_plan(step_idx, &obs, plan).await? {
-                HostStepOutcome::Continue {
-                    action,
-                    text,
-                    url,
-                    log_entry,
-                } => {
-                    history.push(log_entry);
-                    let _ = events.send(HostLoopEvent::Step {
-                        index: step_idx,
-                        action,
-                        text,
-                        url,
-                    });
-                }
-                HostStepOutcome::PauseForHuman {
-                    action,
-                    text,
-                    url,
-                    reason,
-                    question,
-                } => {
-                    let _ = events.send(HostLoopEvent::Step {
-                        index: step_idx,
-                        action,
-                        text,
-                        url,
-                    });
-                    return Ok(HostLoopOutcome::PausedForHuman { reason, question });
-                }
-                HostStepOutcome::Finished {
-                    action,
-                    text,
-                    url,
-                    answer,
-                    structured_output,
-                    memory_updates,
-                } => {
-                    let _ = events.send(HostLoopEvent::Step {
-                        index: step_idx,
-                        action,
-                        text,
-                        url,
-                    });
-                    return Ok(HostLoopOutcome::Finished {
-                        answer,
-                        structured_output,
-                        memory_updates,
-                    });
-                }
-            }
-        }
-
-        Ok(HostLoopOutcome::ReachedMaxSteps)
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    struct MockHost {
-        pause: Option<(String, String)>,
-    }
-
-    impl AgentToolHost for MockHost {
-        fn observe<'a>(
-            &'a self,
-            _step_idx: usize,
-        ) -> BoxFuture<'a, Result<HostObservation, String>> {
-            let pause = self.pause.clone();
-            Box::pin(async move {
-                Ok(HostObservation {
-                    url: Some("editor://project/1".to_string()),
-                    prompt_context: "Timeline ready".to_string(),
-                    immediate_pause: pause,
-                })
-            })
-        }
-
-        fn build_prompts(
-            &self,
-            goal: &str,
-            _history: &[String],
-            obs: &HostObservation,
-        ) -> (String, String) {
-            ("sys".to_string(), format!("{goal}: {}", obs.prompt_context))
-        }
-
-        fn execute_plan<'a>(
-            &'a self,
-            _step_idx: usize,
-            _observation: &'a HostObservation,
-            _plan: Value,
-        ) -> BoxFuture<'a, Result<HostStepOutcome, String>> {
-            Box::pin(async move {
-                Ok(HostStepOutcome::Finished {
-                    action: "finish".to_string(),
-                    text: "done".to_string(),
-                    url: None,
-                    answer: "ok".to_string(),
-                    structured_output: HashMap::new(),
-                    memory_updates: Vec::new(),
-                })
-            })
-        }
-    }
 
     #[test]
     fn client_resolves_providers_and_rejects_unknown() {
@@ -512,63 +286,5 @@ mod tests {
         assert!(client.provider("openai").is_err());
         assert!(client.provider("grok").is_err());
         assert!(client.provider("nonexistent").is_err());
-    }
-
-    #[tokio::test]
-    async fn run_host_loop_handles_pause_and_cancellation() {
-        let client = AgentClient::new("test-editor");
-        let cfg = AgentProviderConfig {
-            provider: "custom".to_string(),
-            max_steps: 3,
-            ..Default::default()
-        };
-
-        let host_pause = MockHost {
-            pause: Some(("approval".to_string(), "Confirm cut?".to_string())),
-        };
-        let (tx, mut rx) = mpsc::unbounded_channel();
-        let (_cancel_tx, cancel_rx) = watch::channel(false);
-        let outcome = client
-            .run_host_loop(
-                &cfg,
-                &host_pause,
-                AgentHostLoopConfig {
-                    goal: "Cut intro".to_string(),
-                    max_steps: 3,
-                    initial_history: Vec::new(),
-                },
-                tx,
-                cancel_rx,
-            )
-            .await
-            .unwrap();
-        assert!(matches!(
-            outcome,
-            HostLoopOutcome::PausedForHuman { reason, question }
-            if reason == "approval" && question == "Confirm cut?"
-        ));
-        assert!(matches!(
-            rx.recv().await,
-            Some(HostLoopEvent::Step { action, .. }) if action == "ask_human"
-        ));
-
-        let host_idle = MockHost { pause: None };
-        let (tx2, _rx2) = mpsc::unbounded_channel();
-        let (_cancel_tx2, cancel_rx2) = watch::channel(true);
-        let cancelled = client
-            .run_host_loop(
-                &cfg,
-                &host_idle,
-                AgentHostLoopConfig {
-                    goal: "Noop".to_string(),
-                    max_steps: 2,
-                    initial_history: Vec::new(),
-                },
-                tx2,
-                cancel_rx2,
-            )
-            .await
-            .unwrap();
-        assert!(matches!(cancelled, HostLoopOutcome::Cancelled));
     }
 }

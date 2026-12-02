@@ -1,5 +1,8 @@
 import json
+import os
+import tempfile
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
 from agent_kit import (
@@ -182,6 +185,62 @@ class LlmAndConsoleTest(unittest.TestCase):
             with self.assertRaises(RuntimeError) as ctx:
                 client.run_llm(cfg, AgentLlmRequest.from_prompt("Multiply"), tool_executor=None)
         self.assertIn("AgentToolExecutor", str(ctx.exception))
+
+    def test_mcp_has_install_and_uninstall_multi_server_configs(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            with patch.dict(os.environ, {"HOME": tmp_dir}):
+                client = AgentClient("my-app")
+                self.assertFalse(client.has_mcp_server("claude-code"))
+                self.assertFalse(client.has_mcp_server("claude-code", "playwright"))
+
+                first_install = client.install_mcp_server(
+                    "claude-code",
+                    {
+                        "mcpServers": {
+                            "my-app": {
+                                "url": "http://127.0.0.1:4100/mcp/t",
+                                "headers": {"Authorization": "Bearer k"},
+                            },
+                            "playwright": {
+                                "command": "npx",
+                                "args": ["-y", "@playwright/mcp@latest"],
+                                "env": {"HEADLESS": "1"},
+                            },
+                        }
+                    },
+                )
+                self.assertEqual(first_install.installed, ["my-app", "playwright"])
+                self.assertEqual(first_install.overwritten, [])
+                self.assertIsNone(first_install.warning)
+
+                self.assertTrue(client.has_mcp_server("claude-code"))
+                self.assertTrue(client.has_mcp_server("claude-code", "playwright"))
+
+                second_install = client.install_mcp_server(
+                    "claude-code",
+                    {
+                        "mcpServers": {
+                            "my-app": {"url": "http://127.0.0.1:4200/mcp/new-token"},
+                        }
+                    },
+                )
+                self.assertEqual(second_install.installed, ["my-app"])
+                self.assertEqual(second_install.overwritten, ["my-app"])
+                self.assertIsNotNone(second_install.warning)
+                self.assertIn("my-app", second_install.warning or "")
+
+                saved = json.loads((Path(tmp_dir) / ".claude.json").read_text("utf-8"))
+                self.assertEqual(saved["mcpServers"]["my-app"]["url"], "http://127.0.0.1:4200/mcp/new-token")
+                self.assertEqual(saved["mcpServers"]["playwright"]["command"], "npx")
+
+                client.uninstall_mcp_server("claude-code", "playwright")
+                self.assertFalse(client.has_mcp_server("claude-code", "playwright"))
+                self.assertTrue(client.has_mcp_server("claude-code"))
+
+                with self.assertRaises(ValueError):
+                    client.install_mcp_server("claude-code", {"url": "bad-shape"})
+                with self.assertRaises(ValueError):
+                    client.has_mcp_server("unknown-agent")
 
 
 if __name__ == "__main__":

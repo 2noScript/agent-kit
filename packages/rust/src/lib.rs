@@ -6,7 +6,4 @@ pub mod human_input;
 pub mod mcp_agents;
 pub mod providers;
 
-pub use client::{
-    AgentClient, AgentHostLoopConfig, AgentToolExecutor, AgentToolHost, HostLoopEvent,
-    HostLoopOutcome, HostObservation, HostStepOutcome,
-};
+pub use client::{AgentClient, AgentToolExecutor};

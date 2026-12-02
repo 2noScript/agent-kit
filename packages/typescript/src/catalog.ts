@@ -73,11 +73,15 @@ export function getCliProviderSpec(id: string): CliProviderSpec {
   return spec
 }
 
+function defaultHomeDir(): string {
+  return process.env.HOME?.trim() || process.env.USERPROFILE?.trim() || homedir()
+}
+
 function xdgConfigHome(home: string): string {
   return process.env.XDG_CONFIG_HOME?.trim() || join(home, '.config')
 }
 
-export function resolvePathTemplate(tpl: PathTemplate, home = homedir()): string | null {
+export function resolvePathTemplate(tpl: PathTemplate, home = defaultHomeDir()): string | null {
   let root: string | null = null
   if (tpl.envVar) {
     const val = process.env[tpl.envVar]?.trim()
@@ -96,7 +100,7 @@ export function resolvePathTemplate(tpl: PathTemplate, home = homedir()): string
   return tpl.path ? join(root, tpl.path) : root
 }
 
-export function resolveOsConfigPath(paths: OsConfigPaths, home = homedir()): string | null {
+export function resolveOsConfigPath(paths: OsConfigPaths, home = defaultHomeDir()): string | null {
   const tpl =
     process.platform === 'darwin'
       ? paths.macos

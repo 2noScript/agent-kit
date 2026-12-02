@@ -1,7 +1,4 @@
-import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
 import { getCliProviderSpec } from '../../catalog'
-import { installMcpServer, uninstallMcpServer } from '../../mcp-agents'
 import {
   CLI_CAPABILITIES,
   compactSummary,
@@ -86,14 +83,6 @@ export class ClaudeCodeProvider implements AgentProvider {
     return cached
   }
 
-  attachMcp(mcpServerName: string, mcpUrl: string): void {
-    installMcpServer('claude-code', mcpServerName, mcpUrl)
-  }
-
-  detachMcp(mcpServerName: string): void {
-    uninstallMcpServer('claude-code', mcpServerName)
-  }
-
   async executeTurn(
     req: AgentTurnRequest,
     onEvent: (event: AgentStreamEvent) => void,
@@ -104,20 +93,12 @@ export class ClaudeCodeProvider implements AgentProvider {
     if (!binary) {
       throw new Error(`Claude Code CLI is not installed. Run \`${spec.installCommand}\` first.`)
     }
-    mkdirSync(req.workingDir, { recursive: true })
-    const mcpFile = join(req.workingDir, `claude-mcp-${req.turnId}.json`)
-    writeFileSync(
-      mcpFile,
-      JSON.stringify({ mcpServers: { [req.mcpServerName]: { type: 'http', url: req.mcpUrl } } }, null, 2)
-    )
 
     const args = [
       '-p',
       '--verbose',
       '--output-format',
       'stream-json',
-      '--mcp-config',
-      mcpFile,
       '--permission-mode',
       req.autoApproveTools ? 'bypassPermissions' : 'acceptEdits',
     ]
@@ -154,8 +135,6 @@ export class ClaudeCodeProvider implements AgentProvider {
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err)
       failCliTurn('claude-code', state.modelId, state.resultError ?? msg, onEvent)
-    } finally {
-      if (existsSync(mcpFile)) rmSync(mcpFile, { force: true })
     }
 
     if (state.resultError) {

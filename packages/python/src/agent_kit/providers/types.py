@@ -124,8 +124,6 @@ class AgentTurnRequest:
     model: str | None = None
     effort: str | None = None
     external_session_id: str | None = None
-    mcp_url: str = ""
-    mcp_server_name: str = ""
     working_dir: str = "."
     auto_approve_tools: bool = False
 

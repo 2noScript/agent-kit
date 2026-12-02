@@ -56,14 +56,6 @@ def list_providers(
     return [p.inspect_status(cfg, mcp_server_name) for p in _REGISTRY]
 
 
-def attach_provider_mcp(provider_id: str, mcp_server_name: str, mcp_url: str) -> None:
-    get_provider(provider_id).attach_mcp(mcp_server_name, mcp_url)
-
-
-def detach_provider_mcp(provider_id: str, mcp_server_name: str) -> None:
-    get_provider(provider_id).detach_mcp(mcp_server_name)
-
-
 def list_provider_models(provider_id: str, cfg: AgentProviderConfig) -> list[AgentModelOption]:
     return get_provider(provider_id).list_models(cfg)
 

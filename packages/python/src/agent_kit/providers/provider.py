@@ -35,10 +35,6 @@ class AgentProvider(Protocol):
         cached: AgentQuotaSnapshot | None = None,
     ) -> AgentQuotaSnapshot | None: ...
 
-    def attach_mcp(self, mcp_server_name: str, mcp_url: str) -> None: ...
-
-    def detach_mcp(self, mcp_server_name: str) -> None: ...
-
     def execute_turn(
         self,
         req: AgentTurnRequest,

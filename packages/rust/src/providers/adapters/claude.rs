@@ -1,11 +1,9 @@
 use std::env;
-use std::fs;
-use std::path::PathBuf;
 use std::time::Duration;
 
 use chrono::Utc;
 use futures_util::future::BoxFuture;
-use serde_json::{json, Value};
+use serde_json::Value;
 use tokio::process::Command;
 use tokio::sync::{mpsc, watch};
 
@@ -27,36 +25,6 @@ pub struct ClaudeCodeProvider;
 impl ClaudeCodeProvider {
     pub const fn new() -> Self {
         Self
-    }
-}
-
-struct EphemeralMcpFile {
-    path: PathBuf,
-}
-
-impl EphemeralMcpFile {
-    fn create(req: &AgentTurnRequest) -> Result<Self, String> {
-        fs::create_dir_all(&req.working_dir).map_err(|e| e.to_string())?;
-        let path = req
-            .working_dir
-            .join(format!("claude-mcp-{}.json", req.turn_id));
-        let payload = json!({
-            "mcpServers": {
-                req.mcp_server_name.clone(): {
-                    "type": "http",
-                    "url": req.mcp_url.clone()
-                }
-            }
-        });
-        let text = serde_json::to_string_pretty(&payload).map_err(|e| e.to_string())?;
-        fs::write(&path, text).map_err(|e| e.to_string())?;
-        Ok(Self { path })
-    }
-}
-
-impl Drop for EphemeralMcpFile {
-    fn drop(&mut self) {
-        let _ = fs::remove_file(&self.path);
     }
 }
 
@@ -244,14 +212,6 @@ impl AgentProvider for ClaudeCodeProvider {
         Box::pin(async move { cached_owned })
     }
 
-    fn attach_mcp(&self, mcp_server_name: &str, mcp_url: &str) -> Result<(), String> {
-        mcp_agents::install_mcp_server("claude-code", mcp_server_name, mcp_url)
-    }
-
-    fn detach_mcp(&self, mcp_server_name: &str) -> Result<(), String> {
-        mcp_agents::uninstall_mcp_server("claude-code", mcp_server_name)
-    }
-
     fn execute_turn<'a>(
         &'a self,
         req: AgentTurnRequest,
@@ -267,16 +227,12 @@ impl AgentProvider for ClaudeCodeProvider {
                 )
             })?;
 
-            let mcp_file = EphemeralMcpFile::create(&req)?;
-
             let mut cmd = Command::new(&binary);
             cmd.current_dir(&req.working_dir)
                 .arg("-p")
                 .arg("--verbose")
                 .arg("--output-format")
                 .arg("stream-json")
-                .arg("--mcp-config")
-                .arg(&mcp_file.path)
                 .arg("--permission-mode")
                 .arg(if req.auto_approve_tools {
                     "bypassPermissions"
@@ -319,8 +275,6 @@ impl AgentProvider for ClaudeCodeProvider {
                 }
             })
             .await;
-
-            drop(mcp_file);
 
             if let Some(err) = parse_state.result_error {
                 if let Some(snap) = detect_quota_exhaustion_snapshot(
@@ -548,6 +502,7 @@ fn extract_url_hint(val: Option<&Value>) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     #[test]
     fn parses_claude_stream_json_events() {

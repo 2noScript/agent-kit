@@ -7,7 +7,6 @@ from pathlib import Path
 from typing import Any
 
 from ...catalog import get_cli_provider_spec
-from ...mcp_agents import install_mcp_server, uninstall_mcp_server
 from ..cli_common import (
     CLI_CAPABILITIES,
     compact_summary,
@@ -133,12 +132,6 @@ class CodexProvider:
     def inspect_quota(self, cfg: AgentProviderConfig, cached: AgentQuotaSnapshot | None = None) -> AgentQuotaSnapshot | None:
         return cached
 
-    def attach_mcp(self, mcp_server_name: str, mcp_url: str) -> None:
-        install_mcp_server("codex", mcp_server_name, mcp_url)
-
-    def detach_mcp(self, mcp_server_name: str) -> None:
-        uninstall_mcp_server("codex", mcp_server_name)
-
     def execute_turn(
         self,
         req: AgentTurnRequest,
@@ -154,10 +147,6 @@ class CodexProvider:
             "exec",
             "--json",
             "--skip-git-repo-check",
-            "-c",
-            f'mcp_servers.{req.mcp_server_name}.type="http"',
-            "-c",
-            f'mcp_servers.{req.mcp_server_name}.url="{req.mcp_url}"',
             "--dangerously-bypass-approvals-and-sandbox" if req.auto_approve_tools else "--full-auto",
         ]
         if req.model and req.model.strip():

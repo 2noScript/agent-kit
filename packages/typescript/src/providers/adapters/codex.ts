@@ -2,7 +2,6 @@ import { existsSync, readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { getCliProviderSpec } from '../../catalog'
-import { installMcpServer, uninstallMcpServer } from '../../mcp-agents'
 import {
   CLI_CAPABILITIES,
   compactSummary,
@@ -114,14 +113,6 @@ export class CodexProvider implements AgentProvider {
     return cached
   }
 
-  attachMcp(mcpServerName: string, mcpUrl: string): void {
-    installMcpServer('codex', mcpServerName, mcpUrl)
-  }
-
-  detachMcp(mcpServerName: string): void {
-    uninstallMcpServer('codex', mcpServerName)
-  }
-
   async executeTurn(
     req: AgentTurnRequest,
     onEvent: (event: AgentStreamEvent) => void,
@@ -137,10 +128,6 @@ export class CodexProvider implements AgentProvider {
       'exec',
       '--json',
       '--skip-git-repo-check',
-      '-c',
-      `mcp_servers.${req.mcpServerName}.type="http"`,
-      '-c',
-      `mcp_servers.${req.mcpServerName}.url="${req.mcpUrl}"`,
       req.autoApproveTools ? '--dangerously-bypass-approvals-and-sandbox' : '--full-auto',
     ]
     if (req.model?.trim()) args.push('-m', req.model.trim())

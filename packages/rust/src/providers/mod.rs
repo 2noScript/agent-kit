@@ -73,22 +73,6 @@ pub async fn list_providers(
     out
 }
 
-/// Attach the caller's MCP endpoint to a platform through the unified trait.
-pub fn attach_provider_mcp(
-    id: &str,
-    mcp_server_name: &str,
-    mcp_url: &str,
-) -> Result<(), String> {
-    let provider = get_provider(id)?;
-    provider.attach_mcp(mcp_server_name, mcp_url)
-}
-
-/// Detach the caller's MCP endpoint from a platform through the unified trait.
-pub fn detach_provider_mcp(id: &str, mcp_server_name: &str) -> Result<(), String> {
-    let provider = get_provider(id)?;
-    provider.detach_mcp(mcp_server_name)
-}
-
 /// Fetch selectable models for a platform through the unified trait.
 pub async fn list_provider_models(
     id: &str,

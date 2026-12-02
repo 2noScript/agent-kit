@@ -6,7 +6,7 @@ Multi-language monorepo for unifying **local AI CLI agents**, **direct HTTP LLM 
 
 | Package | Path | Description |
 | --- | --- | --- |
-| Rust crate (`agent-kit`) | [packages/rust](packages/rust) | Full `AgentClient` harness, CLI/HTTP adapters, `AgentToolHost` loop, `console`, `human_input`, `mcp_agents` |
+| Rust crate (`agent-kit`) | [packages/rust](packages/rust) | Full `AgentClient` harness, CLI/HTTP adapters, `console`, `human_input`, `mcp_agents` |
 | TypeScript SDK (`@2noscript/agent-kit`) | [packages/typescript](packages/typescript) | Unified `AgentClient`, Bun CLI/HTTP adapters, `AgentConsoleService`, `human-input`, `mcp-agents` |
 | Python SDK (`agent-kit`) | [packages/python](packages/python) | Unified `AgentClient`, uv CLI/HTTP adapters, `AgentConsoleService`, `human_input`, `mcp_agents` |
 

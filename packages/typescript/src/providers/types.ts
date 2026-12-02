@@ -88,8 +88,6 @@ export interface AgentTurnRequest {
   model: string | null
   effort: string | null
   externalSessionId: string | null
-  mcpUrl: string
-  mcpServerName: string
   workingDir: string
   autoApproveTools: boolean
 }

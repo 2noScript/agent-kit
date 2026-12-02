@@ -1,6 +1,6 @@
 # @2noscript/agent-kit (TypeScript / Bun)
 
-TypeScript SDK built for **Bun**, mirroring the unified `agent-kit` surface: CLI/HTTP `AgentProvider` adapters, SSE chat streaming + native tool calling, `AgentToolHost` multi-step loop, per-session `AgentConsole`, `human-input` planners, and `mcp-agents` config registration.
+TypeScript SDK built for **Bun**, mirroring the unified `agent-kit` surface: CLI/HTTP `AgentProvider` adapters, SSE chat streaming + native tool calling, per-session `AgentConsole`, `human-input` planners, and `mcp-agents` config registration.
 
 ## Development
 
@@ -110,7 +110,15 @@ import { AgentClient, planHumanTyping } from '@2noscript/agent-kit'
 const client = new AgentClient('my-app')
 const mcpAgents = client.listMcpAgents()
 console.log('Detected MCP clients:', mcpAgents.length)
-client.installMcpServer('cursor', 'http://127.0.0.1:4100/mcp/token')
+
+if (!client.hasMcpServer('claude-code', 'my-app')) {
+  const result = client.installMcpServer('claude-code', {
+    mcpServers: {
+      'my-app': { url: 'http://127.0.0.1:4100/mcp/token' },
+    },
+  })
+  if (result.warning) console.warn(result.warning)
+}
 
 const keystrokes = planHumanTyping('hello', 75)
 console.log('Planned keystrokes:', keystrokes.length)

@@ -1,6 +1,6 @@
 # agent-kit (Python / uv)
 
-Python SDK managed with **uv**, mirroring the unified `agent-kit` surface: CLI/HTTP `AgentProvider` adapters, SSE chat streaming + native tool calling, `AgentToolHost` multi-step loop, per-session `AgentConsole`, `human_input` planners, and `mcp_agents` config registration.
+Python SDK managed with **uv**, mirroring the unified `agent-kit` surface: CLI/HTTP `AgentProvider` adapters, SSE chat streaming + native tool calling, per-session `AgentConsole`, `human_input` planners, and `mcp_agents` config registration.
 
 ## Development
 
@@ -105,7 +105,18 @@ from agent_kit import AgentClient, plan_human_typing
 client = AgentClient("my-app")
 mcp_agents = client.list_mcp_agents()
 print("Detected MCP clients:", len(mcp_agents))
-client.install_mcp_server("cursor", "http://127.0.0.1:4100/mcp/token")
+
+if not client.has_mcp_server("claude-code", "my-app"):
+    result = client.install_mcp_server(
+        "claude-code",
+        {
+            "mcpServers": {
+                "my-app": {"url": "http://127.0.0.1:4100/mcp/token"},
+            }
+        },
+    )
+    if result.warning:
+        print("Warning:", result.warning)
 
 keystrokes = plan_human_typing("hello", 75.0)
 print("Planned keystrokes:", len(keystrokes))

@@ -1,5 +1,4 @@
 import { getCliProviderSpec } from '../../catalog'
-import { installMcpServer, uninstallMcpServer } from '../../mcp-agents'
 import {
   CLI_CAPABILITIES,
   compactSummary,
@@ -62,14 +61,6 @@ export class OpenCodeProvider implements AgentProvider {
     return cached
   }
 
-  attachMcp(mcpServerName: string, mcpUrl: string): void {
-    installMcpServer('opencode', mcpServerName, mcpUrl)
-  }
-
-  detachMcp(mcpServerName: string): void {
-    uninstallMcpServer('opencode', mcpServerName)
-  }
-
   async executeTurn(
     req: AgentTurnRequest,
     onEvent: (event: AgentStreamEvent) => void,
@@ -78,7 +69,6 @@ export class OpenCodeProvider implements AgentProvider {
     const spec = getCliProviderSpec('opencode')
     const binary = resolveCliBinary('opencode')
     if (!binary) throw new Error(`OpenCode CLI is not installed. Run \`${spec.installCommand}\` first.`)
-    if (req.mcpUrl.trim()) this.attachMcp(req.mcpServerName, req.mcpUrl)
     const args = ['run', '--format', 'json']
     if (req.model?.trim()) args.push('-m', req.model.trim())
     if (req.externalSessionId?.trim()) args.push('--session', req.externalSessionId.trim())

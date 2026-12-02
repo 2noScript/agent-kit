@@ -154,16 +154,6 @@ class HttpProvider:
             return None
         return cached
 
-    def attach_mcp(self, _mcp_server_name: str, _mcp_url: str) -> None:
-        raise RuntimeError(
-            f"Provider '{self._id}' uses direct OpenAI-compatible HTTP calls; supply tools via stream_llm/run_llm instead of MCP"
-        )
-
-    def detach_mcp(self, _mcp_server_name: str) -> None:
-        raise RuntimeError(
-            f"Provider '{self._id}' uses direct OpenAI-compatible HTTP calls and does not manage external MCP config"
-        )
-
     def execute_turn(
         self,
         req: AgentTurnRequest,

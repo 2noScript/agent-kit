@@ -170,20 +170,6 @@ impl AgentProvider for HttpProvider {
         })
     }
 
-    fn attach_mcp(&self, _mcp_server_name: &str, _mcp_url: &str) -> Result<(), String> {
-        Err(format!(
-            "Provider '{}' uses direct OpenAI-compatible HTTP calls; supply tools via stream_llm/run_llm instead of MCP",
-            self.id
-        ))
-    }
-
-    fn detach_mcp(&self, _mcp_server_name: &str) -> Result<(), String> {
-        Err(format!(
-            "Provider '{}' uses direct OpenAI-compatible HTTP calls and does not manage external MCP config",
-            self.id
-        ))
-    }
-
     fn execute_turn<'a>(
         &'a self,
         req: AgentTurnRequest,

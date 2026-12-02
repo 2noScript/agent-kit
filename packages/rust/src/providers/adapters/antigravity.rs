@@ -822,14 +822,6 @@ impl AgentProvider for AntigravityProvider {
         })
     }
 
-    fn attach_mcp(&self, mcp_server_name: &str, mcp_url: &str) -> Result<(), String> {
-        mcp_agents::install_mcp_server("antigravity", mcp_server_name, mcp_url)
-    }
-
-    fn detach_mcp(&self, mcp_server_name: &str) -> Result<(), String> {
-        mcp_agents::uninstall_mcp_server("antigravity", mcp_server_name)
-    }
-
     fn execute_turn<'a>(
         &'a self,
         req: AgentTurnRequest,
@@ -844,10 +836,6 @@ impl AgentProvider for AntigravityProvider {
                     spec.install_command
                 )
             })?;
-
-            if !req.mcp_url.trim().is_empty() {
-                self.attach_mcp(&req.mcp_server_name, &req.mcp_url)?;
-            }
 
             let composed_prompt = if req.system_context.trim().is_empty() {
                 req.prompt.clone()

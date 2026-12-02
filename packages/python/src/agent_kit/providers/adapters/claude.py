@@ -9,7 +9,6 @@ from pathlib import Path
 from typing import Any
 
 from ...catalog import get_cli_provider_spec
-from ...mcp_agents import install_mcp_server, uninstall_mcp_server
 from ..cli_common import (
     CLI_CAPABILITIES,
     compact_summary,
@@ -202,12 +201,6 @@ class ClaudeCodeProvider:
     ) -> AgentQuotaSnapshot | None:
         return cached
 
-    def attach_mcp(self, mcp_server_name: str, mcp_url: str) -> None:
-        install_mcp_server("claude-code", mcp_server_name, mcp_url)
-
-    def detach_mcp(self, mcp_server_name: str) -> None:
-        uninstall_mcp_server("claude-code", mcp_server_name)
-
     def execute_turn(
         self,
         req: AgentTurnRequest,
@@ -218,20 +211,11 @@ class ClaudeCodeProvider:
         binary = resolve_cli_binary("claude-code")
         if not binary:
             raise RuntimeError(f"Claude Code CLI is not installed. Run `{spec['installCommand']}` first.")
-        work_dir = Path(req.working_dir)
-        work_dir.mkdir(parents=True, exist_ok=True)
-        mcp_file = work_dir / f"claude-mcp-{req.turn_id}.json"
-        mcp_file.write_text(
-            json.dumps({"mcpServers": {req.mcp_server_name: {"type": "http", "url": req.mcp_url}}}, indent=2),
-            "utf-8",
-        )
         args = [
             "-p",
             "--verbose",
             "--output-format",
             "stream-json",
-            "--mcp-config",
-            str(mcp_file),
             "--permission-mode",
             "bypassPermissions" if req.auto_approve_tools else "acceptEdits",
         ]
@@ -259,8 +243,6 @@ class ClaudeCodeProvider:
             run_streaming_cli(binary, args, req.working_dir, _on_line, cancelled)
         except Exception as exc:
             fail_cli_turn("claude-code", state.model_id, state.result_error or str(exc), on_event)
-        finally:
-            mcp_file.unlink(missing_ok=True)
 
         if state.result_error:
             fail_cli_turn("claude-code", state.model_id, state.result_error, on_event)

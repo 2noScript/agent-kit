@@ -54,14 +54,6 @@ export async function listProviders(
   return await Promise.all(REGISTRY.map((p) => p.inspectStatus(cfg, mcpServerName)))
 }
 
-export function attachProviderMcp(id: string, mcpServerName: string, mcpUrl: string): void {
-  getProvider(id).attachMcp(mcpServerName, mcpUrl)
-}
-
-export function detachProviderMcp(id: string, mcpServerName: string): void {
-  getProvider(id).detachMcp(mcpServerName)
-}
-
 export async function listProviderModels(id: string, cfg: AgentProviderConfig): Promise<AgentModelOption[]> {
   return await getProvider(id).listModels(cfg)
 }

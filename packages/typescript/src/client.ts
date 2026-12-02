@@ -1,13 +1,13 @@
 import { AgentConsole } from './console'
 import {
+  hasMcpServer,
   installMcpServer,
   listMcpAgents,
   uninstallMcpServer,
   type McpAgentInfo,
+  type McpInstallResult,
 } from './mcp-agents'
 import {
-  attachProviderMcp,
-  detachProviderMcp,
   getProvider,
   inspectProvider,
   inspectProviderQuota,
@@ -17,7 +17,6 @@ import {
 import { completeJson, streamLlmWithTools } from './providers/adapters/http'
 import type { AgentProvider } from './providers/provider'
 import {
-  detectQuotaExhaustionSnapshot,
   nextGeneratedSessionId,
   type AgentLlmRequest,
   type AgentModelOption,
@@ -32,51 +31,6 @@ import {
 
 export type AgentTurnInput = Pick<AgentTurnRequest, 'prompt'> &
   Partial<Omit<AgentTurnRequest, 'prompt'>>
-
-export interface HostObservation {
-  url: string | null
-  promptContext: string
-  immediatePause: [string, string] | null
-}
-
-export type HostStepOutcome =
-  | { kind: 'continue'; action: string; text: string; url: string | null; logEntry: string }
-  | { kind: 'pause_for_human'; action: string; text: string; url: string | null; reason: string; question: string }
-  | {
-      kind: 'finished'
-      action: string
-      text: string
-      url: string | null
-      answer: string
-      structuredOutput: Record<string, string>
-      memoryUpdates: string[]
-    }
-
-export interface AgentToolHost {
-  observe(stepIdx: number): Promise<HostObservation>
-  buildPrompts(goal: string, history: readonly string[], observation: HostObservation): [string, string]
-  executePlan(
-    stepIdx: number,
-    observation: HostObservation,
-    plan: Record<string, unknown>
-  ): Promise<HostStepOutcome>
-}
-
-export interface AgentHostLoopConfig {
-  goal: string
-  maxSteps: number
-  initialHistory?: string[]
-}
-
-export type HostLoopOutcome =
-  | { kind: 'finished'; answer: string; structuredOutput: Record<string, string>; memoryUpdates: string[] }
-  | { kind: 'paused_for_human'; reason: string; question: string }
-  | { kind: 'reached_max_steps' }
-  | { kind: 'cancelled' }
-
-export type HostLoopEvent =
-  | { type: 'step'; index: number; action: string; text: string; url: string | null }
-  | { type: 'quota_updated'; quota: AgentQuotaSnapshot }
 
 export class AgentClient {
   private readonly consoleStore: AgentConsole
@@ -117,24 +71,22 @@ export class AgentClient {
     return await inspectProviderQuota(providerId, cfg, cached)
   }
 
-  attachMcp(providerId: string, mcpUrl: string): void {
-    attachProviderMcp(providerId, this.serverName, mcpUrl)
-  }
-
-  detachMcp(providerId: string): void {
-    detachProviderMcp(providerId, this.serverName)
-  }
-
   listMcpAgents(): McpAgentInfo[] {
     return listMcpAgents(this.serverName)
   }
 
-  installMcpServer(agentId: string, mcpUrl: string): void {
-    installMcpServer(agentId, this.serverName, mcpUrl)
+  hasMcpServer(agentId: string, serverName?: string): boolean {
+    const target = serverName?.trim() || this.serverName
+    return hasMcpServer(agentId, target)
   }
 
-  uninstallMcpServer(agentId: string): void {
-    uninstallMcpServer(agentId, this.serverName)
+  installMcpServer(agentId: string, mcpConfig: Record<string, unknown>): McpInstallResult {
+    return installMcpServer(agentId, mcpConfig)
+  }
+
+  uninstallMcpServer(agentId: string, serverName?: string): void {
+    const target = serverName?.trim() || this.serverName
+    uninstallMcpServer(agentId, target)
   }
 
   async completeJson(
@@ -180,8 +132,6 @@ export class AgentClient {
       model: req.model ?? null,
       effort: req.effort ?? null,
       externalSessionId: req.externalSessionId ?? null,
-      mcpUrl: req.mcpUrl ?? '',
-      mcpServerName: req.mcpServerName?.trim() ? req.mcpServerName : this.serverName,
       workingDir: req.workingDir?.trim() ? req.workingDir : '.',
       autoApproveTools: req.autoApproveTools ?? false,
     }
@@ -236,60 +186,5 @@ export class AgentClient {
       messages: [],
       quota: state.quota,
     }
-  }
-
-  async runHostLoop(
-    cfg: AgentProviderConfig,
-    host: AgentToolHost,
-    loopCfg: AgentHostLoopConfig,
-    onEvent: (event: HostLoopEvent) => void,
-    signal?: AbortSignal
-  ): Promise<HostLoopOutcome> {
-    const history = [...(loopCfg.initialHistory ?? [])]
-    const maxSteps = Math.min(50, Math.max(1, loopCfg.maxSteps))
-
-    for (let stepIdx = 1; stepIdx <= maxSteps; stepIdx += 1) {
-      if (signal?.aborted) return { kind: 'cancelled' }
-
-      const obs = await host.observe(stepIdx)
-      if (obs.immediatePause) {
-        const [reason, question] = obs.immediatePause
-        onEvent({ type: 'step', index: stepIdx, action: 'ask_human', text: question, url: obs.url })
-        return { kind: 'paused_for_human', reason, question }
-      }
-
-      const [systemPrompt, userPrompt] = host.buildPrompts(loopCfg.goal, history, obs)
-      let plan: Record<string, unknown>
-      let quota: AgentQuotaSnapshot
-      try {
-        const res = await this.completeJson(cfg, systemPrompt, userPrompt)
-        plan = res.json
-        quota = res.quota
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : String(err)
-        const snap = detectQuotaExhaustionSnapshot(cfg.provider, cfg.model, 'provider_api', msg)
-        if (snap) onEvent({ type: 'quota_updated', quota: snap })
-        throw err
-      }
-      onEvent({ type: 'quota_updated', quota })
-
-      const outcome = await host.executePlan(stepIdx, obs, plan)
-      onEvent({ type: 'step', index: stepIdx, action: outcome.action, text: outcome.text, url: outcome.url })
-
-      if (outcome.kind === 'continue') {
-        history.push(outcome.logEntry)
-      } else if (outcome.kind === 'pause_for_human') {
-        return { kind: 'paused_for_human', reason: outcome.reason, question: outcome.question }
-      } else {
-        return {
-          kind: 'finished',
-          answer: outcome.answer,
-          structuredOutput: outcome.structuredOutput,
-          memoryUpdates: outcome.memoryUpdates,
-        }
-      }
-    }
-
-    return { kind: 'reached_max_steps' }
   }
 }

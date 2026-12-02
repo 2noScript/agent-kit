@@ -1,14 +1,18 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import dataclass, field, replace
-from typing import Any, Literal, Protocol, Union
+from typing import Any
 
 from .console import AgentConsole
-from .mcp_agents import McpAgentInfo, install_mcp_server, list_mcp_agents, uninstall_mcp_server
+from .mcp_agents import (
+    McpAgentInfo,
+    McpInstallResult,
+    has_mcp_server,
+    install_mcp_server,
+    list_mcp_agents,
+    uninstall_mcp_server,
+)
 from .providers import (
-    attach_provider_mcp,
-    detach_provider_mcp,
     get_provider,
     inspect_provider,
     inspect_provider_quota,
@@ -31,90 +35,8 @@ from .providers.types import (
     FailedEvent,
     QuotaUpdatedEvent,
     SessionStartedEvent,
-    detect_quota_exhaustion_snapshot,
     next_generated_session_id,
 )
-
-
-@dataclass(frozen=True, slots=True)
-class HostObservation:
-    url: str | None
-    prompt_context: str
-    immediate_pause: tuple[str, str] | None = None
-
-
-@dataclass(frozen=True, slots=True)
-class HostContinueStep:
-    action: str
-    text: str
-    log_entry: str
-    url: str | None = None
-    kind: Literal["continue"] = "continue"
-
-
-@dataclass(frozen=True, slots=True)
-class HostPauseStep:
-    action: str
-    text: str
-    reason: str
-    question: str
-    url: str | None = None
-    kind: Literal["pause_for_human"] = "pause_for_human"
-
-
-@dataclass(frozen=True, slots=True)
-class HostFinishedStep:
-    action: str
-    text: str
-    answer: str
-    url: str | None = None
-    structured_output: dict[str, str] = field(default_factory=dict)
-    memory_updates: list[str] = field(default_factory=list)
-    kind: Literal["finished"] = "finished"
-
-
-HostStepOutcome = Union[HostContinueStep, HostPauseStep, HostFinishedStep]
-
-
-class AgentToolHost(Protocol):
-    def observe(self, step_idx: int) -> HostObservation: ...
-    def build_prompts(self, goal: str, history: list[str], observation: HostObservation) -> tuple[str, str]: ...
-    def execute_plan(self, step_idx: int, observation: HostObservation, plan: dict[str, Any]) -> HostStepOutcome: ...
-
-
-@dataclass(slots=True)
-class AgentHostLoopConfig:
-    goal: str
-    max_steps: int
-    initial_history: list[str] = field(default_factory=list)
-
-
-@dataclass(frozen=True, slots=True)
-class HostLoopOutcome:
-    kind: Literal["finished", "paused_for_human", "reached_max_steps", "cancelled"]
-    answer: str = ""
-    structured_output: dict[str, str] = field(default_factory=dict)
-    memory_updates: list[str] = field(default_factory=list)
-    reason: str = ""
-    question: str = ""
-
-
-@dataclass(frozen=True, slots=True)
-class HostStepEvent:
-    index: int
-    action: str
-    text: str
-    url: str | None = None
-    type: Literal["step"] = "step"
-
-
-@dataclass(frozen=True, slots=True)
-class HostQuotaEvent:
-    quota: AgentQuotaSnapshot
-    type: Literal["quota_updated"] = "quota_updated"
-
-
-HostLoopEvent = Union[HostStepEvent, HostQuotaEvent]
 
 
 class AgentClient:
@@ -150,20 +72,19 @@ class AgentClient:
     ) -> AgentQuotaSnapshot | None:
         return inspect_provider_quota(provider_id, cfg, cached)
 
-    def attach_mcp(self, provider_id: str, mcp_url: str) -> None:
-        attach_provider_mcp(provider_id, self._mcp_server_name, mcp_url)
-
-    def detach_mcp(self, provider_id: str) -> None:
-        detach_provider_mcp(provider_id, self._mcp_server_name)
-
     def list_mcp_agents(self) -> list[McpAgentInfo]:
         return list_mcp_agents(self._mcp_server_name)
 
-    def install_mcp_server(self, agent_id: str, mcp_url: str) -> None:
-        install_mcp_server(agent_id, self._mcp_server_name, mcp_url)
+    def has_mcp_server(self, agent_id: str, server_name: str | None = None) -> bool:
+        target = server_name.strip() if server_name and server_name.strip() else self._mcp_server_name
+        return has_mcp_server(agent_id, target)
 
-    def uninstall_mcp_server(self, agent_id: str) -> None:
-        uninstall_mcp_server(agent_id, self._mcp_server_name)
+    def install_mcp_server(self, agent_id: str, mcp_config: dict[str, Any]) -> McpInstallResult:
+        return install_mcp_server(agent_id, mcp_config)
+
+    def uninstall_mcp_server(self, agent_id: str, server_name: str | None = None) -> None:
+        target = server_name.strip() if server_name and server_name.strip() else self._mcp_server_name
+        uninstall_mcp_server(agent_id, target)
 
     def complete_json(
         self,
@@ -180,9 +101,8 @@ class AgentClient:
         on_event: Callable[[AgentStreamEvent], None],
         cancelled: Callable[[], bool] | None = None,
     ) -> None:
-        mcp_server_name = req.mcp_server_name.strip() or self._mcp_server_name
         working_dir = req.working_dir.strip() or "."
-        normalized = replace(req, mcp_server_name=mcp_server_name, working_dir=working_dir)
+        normalized = replace(req, working_dir=working_dir)
         self.provider(provider_id).execute_turn(normalized, on_event, cancelled)
 
     def run_turn(
@@ -243,49 +163,3 @@ class AgentClient:
         cancelled: Callable[[], bool] | None = None,
     ) -> AgentTurnResult:
         return self.stream_llm(config, req, lambda _ev: None, tool_executor, cancelled)
-
-    def run_host_loop(
-        self,
-        cfg: AgentProviderConfig,
-        host: AgentToolHost,
-        loop_cfg: AgentHostLoopConfig,
-        on_event: Callable[[HostLoopEvent], None],
-        cancelled: Callable[[], bool] | None = None,
-    ) -> HostLoopOutcome:
-        history = list(loop_cfg.initial_history)
-        max_steps = max(1, min(50, loop_cfg.max_steps))
-
-        for step_idx in range(1, max_steps + 1):
-            if cancelled is not None and cancelled():
-                return HostLoopOutcome(kind="cancelled")
-            obs = host.observe(step_idx)
-            if obs.immediate_pause is not None:
-                reason, question = obs.immediate_pause
-                on_event(HostStepEvent(index=step_idx, action="ask_human", text=question, url=obs.url))
-                return HostLoopOutcome(kind="paused_for_human", reason=reason, question=question)
-
-            system_prompt, user_prompt = host.build_prompts(loop_cfg.goal, history, obs)
-            try:
-                plan, quota = self.complete_json(cfg, system_prompt, user_prompt)
-            except Exception as exc:
-                snap = detect_quota_exhaustion_snapshot(cfg.provider, cfg.model, "provider_api", str(exc))
-                if snap is not None:
-                    on_event(HostQuotaEvent(quota=snap))
-                raise
-            on_event(HostQuotaEvent(quota=quota))
-
-            outcome = host.execute_plan(step_idx, obs, plan)
-            on_event(HostStepEvent(index=step_idx, action=outcome.action, text=outcome.text, url=outcome.url))
-            if isinstance(outcome, HostContinueStep):
-                history.append(outcome.log_entry)
-            elif isinstance(outcome, HostPauseStep):
-                return HostLoopOutcome(kind="paused_for_human", reason=outcome.reason, question=outcome.question)
-            else:
-                return HostLoopOutcome(
-                    kind="finished",
-                    answer=outcome.answer,
-                    structured_output=outcome.structured_output,
-                    memory_updates=outcome.memory_updates,
-                )
-
-        return HostLoopOutcome(kind="reached_max_steps")

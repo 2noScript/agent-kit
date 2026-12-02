@@ -1,4 +1,7 @@
 import { describe, expect, test } from 'bun:test'
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 
 import {
   AgentClient,
@@ -163,6 +166,55 @@ describe('AgentConsole isolation & OpenAI-compatible HTTP LLM / TurnResult', () 
       ).rejects.toThrow('AgentToolExecutor')
     } finally {
       globalThis.fetch = originalFetch
+    }
+  })
+
+  test('hasMcpServer, installMcpServer, and uninstallMcpServer support multi-server HTTP + Stdio configs', () => {
+    const tempHome = mkdtempSync(join(tmpdir(), 'agent-kit-mcp-ts-'))
+    const prevHome = process.env.HOME
+    process.env.HOME = tempHome
+    try {
+      const client = new AgentClient('my-app')
+      expect(client.hasMcpServer('claude-code')).toBe(false)
+      expect(client.hasMcpServer('claude-code', 'playwright')).toBe(false)
+
+      const firstInstall = client.installMcpServer('claude-code', {
+        mcpServers: {
+          'my-app': { url: 'http://127.0.0.1:4100/mcp/t', headers: { Authorization: 'Bearer k' } },
+          playwright: { command: 'npx', args: ['-y', '@playwright/mcp@latest'], env: { HEADLESS: '1' } },
+        },
+      })
+      expect(firstInstall.installed).toEqual(['my-app', 'playwright'])
+      expect(firstInstall.overwritten).toEqual([])
+      expect(firstInstall.warning).toBeNull()
+
+      expect(client.hasMcpServer('claude-code')).toBe(true)
+      expect(client.hasMcpServer('claude-code', 'my-app')).toBe(true)
+      expect(client.hasMcpServer('claude-code', 'playwright')).toBe(true)
+
+      const secondInstall = client.installMcpServer('claude-code', {
+        mcpServers: {
+          'my-app': { url: 'http://127.0.0.1:4200/mcp/new-token' },
+        },
+      })
+      expect(secondInstall.installed).toEqual(['my-app'])
+      expect(secondInstall.overwritten).toEqual(['my-app'])
+      expect(secondInstall.warning).toContain('my-app')
+
+      const saved = JSON.parse(readFileSync(join(tempHome, '.claude.json'), 'utf8'))
+      expect(saved.mcpServers['my-app'].url).toBe('http://127.0.0.1:4200/mcp/new-token')
+      expect(saved.mcpServers.playwright.command).toBe('npx')
+
+      client.uninstallMcpServer('claude-code', 'playwright')
+      expect(client.hasMcpServer('claude-code', 'playwright')).toBe(false)
+      expect(client.hasMcpServer('claude-code')).toBe(true)
+
+      expect(() => client.installMcpServer('claude-code', { url: 'bad-shape' })).toThrow('mcpServers')
+      expect(() => client.hasMcpServer('unknown-agent')).toThrow('Unknown MCP agent')
+    } finally {
+      if (prevHome === undefined) delete process.env.HOME
+      else process.env.HOME = prevHome
+      rmSync(tempHome, { recursive: true, force: true })
     }
   })
 })

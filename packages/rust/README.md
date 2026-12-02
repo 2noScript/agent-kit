@@ -1,6 +1,6 @@
 # agent-kit (Rust)
 
-Rust crate providing the unified `AgentClient` facade, CLI/HTTP `AgentProvider` adapters, SSE chat streaming + native tool calling, `AgentToolHost` multi-step loop, per-session `AgentConsole`, `human_input` planners, and `mcp_agents` configuration management.
+Rust crate providing the unified `AgentClient` facade, CLI/HTTP `AgentProvider` adapters, SSE chat streaming + native tool calling, per-session `AgentConsole`, `human_input` planners, and `mcp_agents` configuration management.
 
 ## Installation
 
@@ -132,12 +132,26 @@ fn manage_console() {
 ```rust
 use agent_kit::human_input::plan_human_typing;
 use agent_kit::AgentClient;
+use serde_json::json;
 
 fn setup_mcp_and_typing() -> Result<(), String> {
     let client = AgentClient::new("my-app");
     let mcp_agents = client.list_mcp_agents();
     println!("Detected MCP clients: {}", mcp_agents.len());
-    client.install_mcp_server("cursor", "http://127.0.0.1:4100/mcp/token")?;
+
+    if !client.has_mcp_server("claude-code", Some("my-app"))? {
+        let install = client.install_mcp_server(
+            "claude-code",
+            &json!({
+                "mcpServers": {
+                    "my-app": { "url": "http://127.0.0.1:4100/mcp/token" }
+                }
+            }),
+        )?;
+        if let Some(warning) = install.warning {
+            eprintln!("Warning: {warning}");
+        }
+    }
 
     let keystrokes = plan_human_typing("hello", Some(75.0));
     println!("Planned {} keystrokes", keystrokes.len());
