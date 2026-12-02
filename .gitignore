@@ -1,2 +1,22 @@
+# Rust
 /target/
+**/target/
+
+# TypeScript / Bun
+node_modules/
+**/node_modules/
+dist/
+**/dist/
+*.tsbuildinfo
+
+# Python / uv
+.venv/
+**/.venv/
+__pycache__/
+**/__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+
+# OS
 **/*.DS_Store
