@@ -142,12 +142,37 @@ impl AgentProvider for OpenCodeProvider {
         let cached_owned = cached.filter(|s| s.has_telemetry()).cloned();
         let model = (!cfg.model.trim().is_empty()).then(|| cfg.model.trim().to_string());
         Box::pin(async move {
+            if let Some(binary) = resolve_cli_binary("opencode") {
+                if let Ok(out) = run_probe_command(
+                    &binary,
+                    &["stats", "--json", "--models", "--days", "1"],
+                    Duration::from_secs(5),
+                )
+                .await
+                {
+                    let stdout = String::from_utf8_lossy(&out.stdout);
+                    if let Some(mut live) =
+                        parse_opencode_stats_snapshot(&stdout, model.as_deref())
+                    {
+                        if let Some(tps) = cached_owned
+                            .as_ref()
+                            .and_then(|c| c.usage.as_ref())
+                            .and_then(|u| u.tokens_per_sec)
+                        {
+                            if let Some(ref mut u) = live.usage {
+                                u.tokens_per_sec = Some(tps);
+                            }
+                        }
+                        return live;
+                    }
+                }
+            }
             cached_owned.unwrap_or_else(|| {
                 AgentQuotaSnapshot::unavailable(
                     "opencode",
                     model.as_deref(),
-                    "unsupported",
-                    "OpenCode CLI does not expose live quota; token/cost telemetry is captured after running a turn.",
+                    "local_usage",
+                    "No OpenCode usage telemetry yet; run a turn to capture tokens.",
                 )
             })
         })
@@ -332,6 +357,64 @@ fn handle_opencode_json(
     }
 }
 
+fn parse_opencode_stats_snapshot(raw: &str, requested_model: Option<&str>) -> Option<AgentQuotaSnapshot> {
+    let parsed: Value = serde_json::from_str(raw.trim()).ok()?;
+    let target_model = requested_model.map(str::trim).filter(|s| !s.is_empty());
+
+    let matched_model = target_model.and_then(|wanted| {
+        parsed.get("models")?.as_array()?.iter().find(|entry| {
+            let Some(m) = entry.get("model") else {
+                return false;
+            };
+            let id = m.get("id").and_then(|v| v.as_str()).unwrap_or("");
+            let provider = m.get("providerID").and_then(|v| v.as_str()).unwrap_or("");
+            let full = if provider.is_empty() {
+                id.to_string()
+            } else {
+                format!("{provider}/{id}")
+            };
+            wanted == id || wanted == full
+        })
+    });
+
+    let metrics = matched_model.unwrap_or(&parsed);
+    let tokens_obj = metrics.get("tokens")?;
+    let input_tokens = tokens_obj.get("input").and_then(|v| v.as_u64());
+    let output_tokens = tokens_obj.get("output").and_then(|v| v.as_u64());
+    let used_tokens = match (input_tokens, output_tokens) {
+        (Some(i), Some(o)) if i + o > 0 => Some(i + o),
+        (Some(i), None) if i > 0 => Some(i),
+        (None, Some(o)) if o > 0 => Some(o),
+        _ => None,
+    }?;
+    let cost_val = metrics.get("cost").and_then(|v| v.as_f64());
+    let total_cost_usd = cost_val.filter(|c| *c > 0.0).or(cost_val);
+
+    let mut summary_parts = vec![format!("24h: {used_tokens} tok")];
+    if let Some(cost) = total_cost_usd.filter(|c| *c > 0.0) {
+        summary_parts.push(format!("${cost:.4}"));
+    }
+    if let Some(sessions) = parsed.get("sessions").and_then(|v| v.as_u64()).filter(|s| *s > 0) {
+        summary_parts.push(format!("{sessions} sessions"));
+    }
+
+    let usage = AgentQuotaUsage {
+        used_tokens: Some(used_tokens),
+        input_tokens,
+        output_tokens,
+        tokens_per_sec: None,
+        total_cost_usd,
+    };
+
+    Some(AgentQuotaSnapshot::from_usage(
+        "opencode",
+        target_model.map(ToOwned::to_owned),
+        "local_usage",
+        usage,
+        summary_parts.join(" · "),
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -365,5 +448,33 @@ mod tests {
 
         assert_eq!(st.session_id.as_deref(), Some("oc-42"));
         assert_eq!(st.text_chunks.join(""), "All done");
+    }
+
+    #[test]
+    fn parses_opencode_stats_json_snapshot() {
+        let stats_raw = r#"{
+            "sessions": 2,
+            "prompts": 4,
+            "tokens": { "input": 397984, "output": 104599 },
+            "cost": 0,
+            "models": [
+                {
+                    "model": { "id": "big-pickle", "providerID": "opencode" },
+                    "tokens": { "input": 120000, "output": 30000 },
+                    "cost": 0.125
+                }
+            ]
+        }"#;
+
+        let by_model = parse_opencode_stats_snapshot(stats_raw, Some("opencode/big-pickle")).unwrap();
+        assert!(by_model.available);
+        assert_eq!(by_model.source, "local_usage");
+        assert_eq!(by_model.status, "unavailable");
+        assert_eq!(by_model.usage.as_ref().and_then(|u| u.used_tokens), Some(150000));
+        assert_eq!(by_model.usage.as_ref().and_then(|u| u.total_cost_usd), Some(0.125));
+
+        let global_snap = parse_opencode_stats_snapshot(stats_raw, None).unwrap();
+        assert_eq!(global_snap.usage.as_ref().and_then(|u| u.used_tokens), Some(502583));
+        assert!(global_snap.summary.contains("2 sessions"));
     }
 }

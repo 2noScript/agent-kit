@@ -13,6 +13,7 @@ import type { AgentProvider } from '../provider'
 import {
   hasQuotaTelemetry,
   unavailableQuotaSnapshot,
+  usageQuotaSnapshot,
   type AgentModelOption,
   type AgentProviderConfig,
   type AgentProviderDescriptor,
@@ -20,6 +21,64 @@ import {
   type AgentStreamEvent,
   type AgentTurnRequest,
 } from '../types'
+
+export function parseOpencodeStatsSnapshot(
+  raw: string,
+  requestedModel: string | null
+): AgentQuotaSnapshot | null {
+  let parsed: Record<string, unknown>
+  try {
+    parsed = JSON.parse(raw.trim()) as Record<string, unknown>
+  } catch {
+    return null
+  }
+  const targetModel = requestedModel?.trim() || null
+  const modelsList = Array.isArray(parsed.models) ? parsed.models : []
+  const matched =
+    targetModel === null
+      ? undefined
+      : modelsList.find((entry) => {
+          if (typeof entry !== 'object' || entry === null) return false
+          const modelObj = (entry as Record<string, unknown>).model as
+            | Record<string, unknown>
+            | undefined
+          const id = typeof modelObj?.id === 'string' ? modelObj.id : ''
+          const prov = typeof modelObj?.providerID === 'string' ? modelObj.providerID : ''
+          const full = prov ? `${prov}/${id}` : id
+          return targetModel === id || targetModel === full
+        })
+  const metrics = ((matched as Record<string, unknown> | undefined) ?? parsed) as Record<
+    string,
+    unknown
+  >
+  const tokObj = metrics.tokens as Record<string, unknown> | undefined
+  if (!tokObj) return null
+  const inputTokens = typeof tokObj.input === 'number' ? tokObj.input : null
+  const outputTokens = typeof tokObj.output === 'number' ? tokObj.output : null
+  const total = (inputTokens ?? 0) + (outputTokens ?? 0)
+  const usedTokens = total > 0 ? total : null
+  if (usedTokens === null) return null
+  const totalCostUsd = typeof metrics.cost === 'number' ? metrics.cost : null
+  const sessions = typeof parsed.sessions === 'number' ? parsed.sessions : 0
+
+  const parts = [`24h: ${usedTokens} tok`]
+  if (totalCostUsd !== null && totalCostUsd > 0) parts.push(`$${totalCostUsd.toFixed(4)}`)
+  if (sessions > 0) parts.push(`${sessions} sessions`)
+
+  return usageQuotaSnapshot(
+    'opencode',
+    targetModel,
+    'local_usage',
+    {
+      usedTokens,
+      inputTokens,
+      outputTokens,
+      tokensPerSec: null,
+      totalCostUsd,
+    },
+    parts.join(' · ')
+  )
+}
 
 export class OpenCodeProvider implements AgentProvider {
   id = () => 'opencode'
@@ -60,12 +119,27 @@ export class OpenCodeProvider implements AgentProvider {
   }
 
   async inspectQuota(cfg: AgentProviderConfig, cached: AgentQuotaSnapshot | null): Promise<AgentQuotaSnapshot> {
+    const binary = resolveCliBinary('opencode')
+    if (binary) {
+      try {
+        const res = await runProbeCommand(binary, ['stats', '--json', '--models', '--days', '1'], 5_000)
+        const live = parseOpencodeStatsSnapshot(res.stdout, cfg.model)
+        if (live) {
+          if (cached?.usage?.tokensPerSec != null && live.usage) {
+            live.usage.tokensPerSec = cached.usage.tokensPerSec
+          }
+          return live
+        }
+      } catch {
+        // fall through to cached / unavailable
+      }
+    }
     if (hasQuotaTelemetry(cached) && cached) return cached
     return unavailableQuotaSnapshot(
       'opencode',
       cfg.model,
-      'unsupported',
-      'OpenCode CLI does not expose live quota; token/cost telemetry is captured after running a turn.'
+      'local_usage',
+      'No OpenCode usage telemetry yet; run a turn to capture tokens.'
     )
   }
 

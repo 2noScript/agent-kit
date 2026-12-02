@@ -21,6 +21,7 @@ from ..types import (
     AgentProviderConfig,
     AgentProviderDescriptor,
     AgentQuotaSnapshot,
+    AgentQuotaUsage,
     AgentStreamEvent,
     AgentTurnRequest,
     AnswerDeltaEvent,
@@ -30,6 +31,60 @@ from ..types import (
     SessionStartedEvent,
     StepEvent,
 )
+
+
+def parse_opencode_stats_snapshot(raw: str, requested_model: str | None = None) -> AgentQuotaSnapshot | None:
+    try:
+        parsed = json.loads(raw.strip())
+    except json.JSONDecodeError:
+        return None
+    if not isinstance(parsed, dict):
+        return None
+    target_model = requested_model.strip() if isinstance(requested_model, str) and requested_model.strip() else None
+    models_list = parsed.get("models") if isinstance(parsed.get("models"), list) else []
+    matched: dict[str, Any] | None = None
+    if target_model:
+        for entry in models_list:
+            if not isinstance(entry, dict):
+                continue
+            model_obj = entry.get("model") if isinstance(entry.get("model"), dict) else {}
+            mid = str(model_obj.get("id") or "")
+            prov = str(model_obj.get("providerID") or "")
+            full = f"{prov}/{mid}" if prov else mid
+            if target_model in (mid, full):
+                matched = entry
+                break
+    metrics = matched if matched is not None else parsed
+    tok_obj = metrics.get("tokens") if isinstance(metrics.get("tokens"), dict) else None
+    if tok_obj is None:
+        return None
+    inp = tok_obj.get("input") if isinstance(tok_obj.get("input"), int) else None
+    out = tok_obj.get("output") if isinstance(tok_obj.get("output"), int) else None
+    total = (inp or 0) + (out or 0)
+    if total <= 0:
+        return None
+    cost = metrics.get("cost") if isinstance(metrics.get("cost"), (int, float)) else None
+    sessions = parsed.get("sessions") if isinstance(parsed.get("sessions"), int) else 0
+
+    parts = [f"24h: {total} tok"]
+    if cost is not None and cost > 0:
+        parts.append(f"${float(cost):.4f}")
+    if sessions > 0:
+        parts.append(f"{sessions} sessions")
+
+    return AgentQuotaSnapshot.from_usage(
+        provider_id="opencode",
+        model_id=target_model,
+        source="local_usage",
+        usage=AgentQuotaUsage(
+            used_tokens=total,
+            input_tokens=inp,
+            output_tokens=out,
+            tokens_per_sec=None,
+            total_cost_usd=float(cost) if cost is not None else None,
+        ),
+        summary=" · ".join(parts),
+    )
 
 
 class OpenCodeProvider:
@@ -79,13 +134,24 @@ class OpenCodeProvider:
         return models
 
     def inspect_quota(self, cfg: AgentProviderConfig, cached: AgentQuotaSnapshot | None = None) -> AgentQuotaSnapshot:
+        binary = resolve_cli_binary("opencode")
+        if binary:
+            try:
+                out = run_probe_command(binary, ["stats", "--json", "--models", "--days", "1"], 5.0)
+                live = parse_opencode_stats_snapshot(out.stdout, cfg.model)
+                if live is not None:
+                    if cached and cached.usage and cached.usage.tokens_per_sec is not None and live.usage is not None:
+                        live.usage.tokens_per_sec = cached.usage.tokens_per_sec
+                    return live
+            except Exception:
+                pass
         if cached is not None and cached.has_telemetry():
             return cached
         return AgentQuotaSnapshot.unavailable(
             "opencode",
             cfg.model,
-            "unsupported",
-            "OpenCode CLI does not expose live quota; token/cost telemetry is captured after running a turn.",
+            "local_usage",
+            "No OpenCode usage telemetry yet; run a turn to capture tokens.",
         )
 
     def execute_turn(
