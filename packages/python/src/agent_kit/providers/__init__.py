@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from ..catalog import http_providers_specs
 from .adapters import (
     AntigravityProvider,
     ClaudeCodeProvider,
@@ -24,11 +25,10 @@ _REGISTRY: tuple[AgentProvider, ...] = (
     OpenCodeProvider(),
     GeminiCliProvider(),
     GrokCliProvider(),
-    HttpProvider("openai", "OpenAI API", "gpt-4o-mini", True),
-    HttpProvider("anthropic", "Anthropic API", "claude-3-5-sonnet-latest", True),
-    HttpProvider("gemini", "Google Gemini API", "gemini-2.0-flash", True),
-    HttpProvider("grok", "xAI Grok API", "grok-3", True),
-    HttpProvider("custom", "Custom OpenAI-Compatible", "gpt-4o-mini", False),
+    *(
+        HttpProvider(spec["id"], spec["displayName"], spec["defaultModel"], bool(spec["requiresApiKey"]))
+        for spec in http_providers_specs()
+    ),
 )
 
 
@@ -41,7 +41,7 @@ def get_provider(provider_id: str) -> AgentProvider:
     raise KeyError(f"Unknown agent provider: {provider_id}")
 
 
-def list_provider_statuses(
+def list_providers(
     cfg: AgentProviderConfig,
     mcp_server_name: str,
 ) -> list[AgentProviderDescriptor]:

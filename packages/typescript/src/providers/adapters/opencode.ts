@@ -1,11 +1,12 @@
-import { installServerToAgent } from '../../mcp-agents'
+import { getCliProviderSpec } from '../../catalog'
+import { installMcpServer } from '../../mcp-agents'
 import {
   CLI_CAPABILITIES,
   compactSummary,
   composeTurnPrompt,
   failCliTurn,
   makeCliDescriptor,
-  resolveBinary,
+  resolveCliBinary,
   runProbeCommand,
   runStreamingCli,
 } from '../cli-common'
@@ -19,32 +20,30 @@ import type {
   AgentTurnRequest,
 } from '../types'
 
-const OPENCODE_EXTRA_DIRS = ['~/.opencode/bin', '~/.local/bin']
-const INSTALL_CMD = 'curl -fsSL https://opencode.ai/install | bash'
-
 export class OpenCodeProvider implements AgentProvider {
   id = () => 'opencode'
-  displayName = () => 'OpenCode'
+  displayName = () => getCliProviderSpec('opencode').displayName
   kind = () => 'external_cli' as const
   capabilities = () => CLI_CAPABILITIES
 
   async inspectStatus(_cfg: AgentProviderConfig, mcpServerName: string): Promise<AgentProviderDescriptor> {
-    const binary = resolveBinary('opencode', OPENCODE_EXTRA_DIRS)
+    const spec = getCliProviderSpec('opencode')
+    const binary = resolveCliBinary('opencode')
     return makeCliDescriptor({
       id: 'opencode',
-      displayName: 'OpenCode',
+      displayName: spec.displayName,
       mcpServerName,
       authState: binary ? 'ready' : 'not_installed',
       binaryPath: binary,
       statusDetail: binary ? 'OpenCode CLI ready' : 'OpenCode CLI not found on this machine',
-      defaultModel: '',
-      installCommand: INSTALL_CMD,
-      loginCommand: 'opencode auth login',
+      defaultModel: spec.defaultModel,
+      installCommand: spec.installCommand,
+      loginCommand: spec.loginCommand,
     })
   }
 
   async listModels(): Promise<AgentModelOption[]> {
-    const binary = resolveBinary('opencode', OPENCODE_EXTRA_DIRS)
+    const binary = resolveCliBinary('opencode')
     if (!binary) throw new Error('OpenCode CLI is not installed')
     const out = await runProbeCommand(binary, ['models'], 5_000)
     const models = out.stdout
@@ -64,7 +63,7 @@ export class OpenCodeProvider implements AgentProvider {
   }
 
   attachMcp(mcpServerName: string, mcpUrl: string): void {
-    installServerToAgent('opencode', mcpServerName, mcpUrl)
+    installMcpServer('opencode', mcpServerName, mcpUrl)
   }
 
   async executeTurn(
@@ -72,8 +71,9 @@ export class OpenCodeProvider implements AgentProvider {
     onEvent: (event: AgentStreamEvent) => void,
     signal?: AbortSignal
   ): Promise<void> {
-    const binary = resolveBinary('opencode', OPENCODE_EXTRA_DIRS)
-    if (!binary) throw new Error(`OpenCode CLI is not installed. Run \`${INSTALL_CMD}\` first.`)
+    const spec = getCliProviderSpec('opencode')
+    const binary = resolveCliBinary('opencode')
+    if (!binary) throw new Error(`OpenCode CLI is not installed. Run \`${spec.installCommand}\` first.`)
     this.attachMcp(req.mcpServerName, req.mcpUrl)
     const args = ['run', '--format', 'json']
     if (req.model?.trim()) args.push('-m', req.model.trim())

@@ -1,6 +1,12 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
-import { homedir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { dirname } from 'node:path'
+import {
+  CATALOG,
+  getMcpAgentSpec,
+  resolveOsConfigPath,
+  resolvePathTemplate,
+  type McpAgentSpec,
+} from './catalog'
 
 export interface McpAgentInfo {
   id: string
@@ -10,118 +16,25 @@ export interface McpAgentInfo {
   detected: boolean
 }
 
-type ConfigFormat = 'json' | 'toml' | 'yaml'
-
-interface AgentSpec {
-  id: string
-  displayName: string
-  category: string
-  configKey: string
-  format: ConfigFormat
-}
-
-export const MCP_AGENT_SPECS: readonly AgentSpec[] = [
-  { id: 'claude-desktop', displayName: 'Claude Desktop', category: 'desktop-app', configKey: 'mcpServers', format: 'json' },
-  { id: 'claude-code', displayName: 'Claude Code', category: 'cli', configKey: 'mcpServers', format: 'json' },
-  { id: 'cursor', displayName: 'Cursor', category: 'editor', configKey: 'mcpServers', format: 'json' },
-  { id: 'vscode', displayName: 'VS Code', category: 'editor', configKey: 'servers', format: 'json' },
-  { id: 'zed', displayName: 'Zed', category: 'editor', configKey: 'context_servers', format: 'json' },
-  { id: 'cline-cli', displayName: 'Cline CLI', category: 'cli', configKey: 'mcpServers', format: 'json' },
-  { id: 'cline', displayName: 'Cline VSCode', category: 'editor-ext', configKey: 'mcpServers', format: 'json' },
-  { id: 'codex', displayName: 'Codex', category: 'cli', configKey: 'mcp_servers', format: 'toml' },
-  { id: 'gemini-cli', displayName: 'Gemini CLI', category: 'cli', configKey: 'mcpServers', format: 'json' },
-  { id: 'github-copilot-cli', displayName: 'GitHub Copilot CLI', category: 'cli', configKey: 'mcpServers', format: 'json' },
-  { id: 'goose', displayName: 'Goose', category: 'cli', configKey: 'extensions', format: 'yaml' },
-  { id: 'antigravity', displayName: 'Antigravity', category: 'editor', configKey: 'mcpServers', format: 'json' },
-  { id: 'opencode', displayName: 'OpenCode', category: 'cli', configKey: 'mcp', format: 'json' },
-  { id: 'grok-cli', displayName: 'Grok CLI', category: 'cli', configKey: 'mcp_servers', format: 'toml' },
-  { id: 'mcporter', displayName: 'MCPorter', category: 'cli', configKey: 'mcpServers', format: 'json' },
-]
-
-function xdgConfigHome(home: string): string {
-  return process.env.XDG_CONFIG_HOME?.trim() || join(home, '.config')
-}
-
-function platformAppConfigDir(home: string, macSubpath: string, winSubpath: string, linuxSubpath: string): string | null {
-  if (process.platform === 'darwin') return join(home, 'Library/Application Support', macSubpath)
-  if (process.platform === 'win32') {
-    const appData = process.env.APPDATA
-    return appData ? join(appData, winSubpath) : null
-  }
-  return join(xdgConfigHome(home), linuxSubpath)
-}
+export const MCP_AGENT_SPECS: readonly McpAgentSpec[] = CATALOG.mcpAgents
 
 export function configPathFor(agentId: string): string | null {
-  const h = homedir()
-  switch (agentId) {
-    case 'antigravity':
-      return join(h, '.gemini/antigravity/mcp_config.json')
-    case 'cline': {
-      const dir = platformAppConfigDir(h, 'Code/User', 'Code/User', 'Code/User')
-      return dir ? join(dir, 'globalStorage/saoudrizwan.claude-dev/settings/cline_mcp_settings.json') : null
-    }
-    case 'cline-cli':
-      return join(process.env.CLINE_DIR || join(h, '.cline'), 'data/settings/cline_mcp_settings.json')
-    case 'claude-code':
-      return join(h, '.claude.json')
-    case 'claude-desktop':
-      return platformAppConfigDir(h, 'Claude/claude_desktop_config.json', 'Claude/claude_desktop_config.json', 'Claude/claude_desktop_config.json')
-    case 'codex':
-      return join(process.env.CODEX_HOME || join(h, '.codex'), 'config.toml')
-    case 'cursor':
-      return join(h, '.cursor/mcp.json')
-    case 'gemini-cli':
-      return join(h, '.gemini/settings.json')
-    case 'goose':
-      if (process.platform === 'win32') {
-        return process.env.APPDATA ? join(process.env.APPDATA, 'Block/goose/config/config.yaml') : null
-      }
-      return join(xdgConfigHome(h), 'goose/config.yaml')
-    case 'grok-cli':
-      return join(process.env.GROK_HOME || join(h, '.grok'), 'config.toml')
-    case 'github-copilot-cli':
-      return join(process.env.XDG_CONFIG_HOME || join(h, '.copilot'), 'mcp-config.json')
-    case 'mcporter':
-      return join(h, '.mcporter/mcporter.json')
-    case 'opencode':
-      return join(h, '.config/opencode/opencode.json')
-    case 'vscode': {
-      const dir = platformAppConfigDir(h, 'Code/User', 'Code/User', 'Code/User')
-      return dir ? join(dir, 'mcp.json') : null
-    }
-    case 'zed':
-      return platformAppConfigDir(h, 'Zed/settings.json', 'Zed/settings.json', 'zed/settings.json')
-    default:
-      return null
-  }
+  const spec = getMcpAgentSpec(agentId)
+  return spec ? resolveOsConfigPath(spec.configPaths) : null
 }
 
-export function detectAgentDirectory(agentId: string): boolean {
-  const h = homedir()
-  switch (agentId) {
-    case 'antigravity':
-    case 'gemini-cli':
-      return existsSync(join(h, '.gemini'))
-    case 'claude-code':
-      return existsSync(join(h, '.claude')) || existsSync(join(h, '.claude.json'))
-    case 'codex':
-      return existsSync(join(h, '.codex'))
-    case 'grok-cli':
-      return existsSync(process.env.GROK_HOME || join(h, '.grok'))
-    case 'cursor':
-      return existsSync(join(h, '.cursor'))
-    case 'mcporter':
-      return existsSync(join(h, '.mcporter'))
-    case 'opencode':
-      return existsSync(join(h, '.config/opencode'))
-    default: {
-      const p = configPathFor(agentId)
-      return Boolean(p && (existsSync(p) || existsSync(dirname(p))))
-    }
+function detectAgentDirectory(spec: McpAgentSpec): boolean {
+  if (spec.detectPaths.length > 0) {
+    return spec.detectPaths.some((tpl) => {
+      const target = resolvePathTemplate(tpl)
+      return Boolean(target && existsSync(target))
+    })
   }
+  const p = resolveOsConfigPath(spec.configPaths)
+  return Boolean(p && (existsSync(p) || existsSync(dirname(p))))
 }
 
-export function removeTomlMcpSection(content: string, serverName: string): string {
+function removeTomlMcpSection(content: string, serverName: string): string {
   const kept: string[] = []
   let skipping = false
   for (const line of content.split(/\r?\n/)) {
@@ -141,16 +54,26 @@ export function removeTomlMcpSection(content: string, serverName: string): strin
   return kept.join('\n').trimEnd()
 }
 
-export function upsertTomlMcpSection(agentId: string, content: string, serverName: string, url: string): string {
+export function upsertTomlMcpSection(
+  agentId: string,
+  content: string,
+  serverName: string,
+  url: string
+): string {
   const base = removeTomlMcpSection(content, serverName)
-  const block =
-    agentId === 'grok-cli'
-      ? `[mcp_servers.${serverName}]\nurl = "${url}"\nenabled = true\n`
-      : `[mcp_servers.${serverName}]\ntype = "http"\nurl = "${url}"\n`
+  const lines = [`[mcp_servers.${serverName}]`, `url = "${url}"`]
+  const spec = getMcpAgentSpec(agentId)
+  if (spec) {
+    for (const [key, value] of Object.entries(spec.tomlFields)) {
+      if (typeof value === 'string') lines.push(`${key} = "${value}"`)
+      else if (typeof value === 'boolean') lines.push(`${key} = ${String(value)}`)
+    }
+  }
+  const block = `${lines.join('\n')}\n`
   return base ? `${base}\n\n${block}` : block
 }
 
-export function removeYamlExtension(content: string, serverName: string): string {
+function removeYamlExtension(content: string, serverName: string): string {
   const kept: string[] = []
   let skippingIndent: number | null = null
   for (const line of content.split(/\r?\n/)) {
@@ -174,7 +97,7 @@ export function removeYamlExtension(content: string, serverName: string): string
   return kept.join('\n').trimEnd()
 }
 
-export function upsertYamlExtension(content: string, serverName: string, url: string): string {
+function upsertYamlExtension(content: string, serverName: string, url: string): string {
   const base = removeYamlExtension(content, serverName)
   const item = `  - name: ${serverName}\n    type: streamable_http\n    uri: "${url}"\n    enabled: true`
   const lines = base.split(/\r?\n/)
@@ -205,30 +128,12 @@ function readJsonRoot(path: string): Record<string, unknown> {
   }
 }
 
-function transformRemoteConfig(agentId: string, url: string): Record<string, unknown> {
-  switch (agentId) {
-    case 'zed':
-      return { source: 'custom', type: 'http', url }
-    case 'opencode':
-      return { type: 'remote', url, enabled: true }
-    case 'antigravity':
-      return { serverUrl: url }
-    case 'cursor':
-      return { url }
-    case 'cline':
-    case 'cline-cli':
-      return { url, type: 'streamableHttp', disabled: false }
-    case 'github-copilot-cli':
-      return { type: 'http', url, tools: ['*'] }
-    default:
-      return { type: 'http', url }
-  }
+function buildRemoteJsonConfig(spec: McpAgentSpec, url: string): Record<string, unknown> {
+  return { ...spec.remoteFields, [spec.remoteUrlKey]: url }
 }
 
-export function isAgentIdConnected(agentId: string, serverName: string): boolean {
-  const spec = MCP_AGENT_SPECS.find((s) => s.id === agentId)
-  if (!spec) return false
-  const path = configPathFor(spec.id)
+function isAgentConnected(spec: McpAgentSpec, serverName: string): boolean {
+  const path = resolveOsConfigPath(spec.configPaths)
   if (!path || !existsSync(path)) return false
   if (spec.format === 'json') {
     const root = readJsonRoot(path)
@@ -250,20 +155,25 @@ export function isAgentIdConnected(agentId: string, serverName: string): boolean
   return raw.includes(serverName) && raw.includes('/mcp')
 }
 
+export function isAgentIdConnected(agentId: string, serverName: string): boolean {
+  const spec = getMcpAgentSpec(agentId)
+  return Boolean(spec && isAgentConnected(spec, serverName))
+}
+
 export function listMcpAgents(serverName: string): McpAgentInfo[] {
-  return MCP_AGENT_SPECS.map((spec) => ({
+  return CATALOG.mcpAgents.map((spec) => ({
     id: spec.id,
     displayName: spec.displayName,
     category: spec.category,
-    connected: isAgentIdConnected(spec.id, serverName),
-    detected: detectAgentDirectory(spec.id),
+    connected: isAgentConnected(spec, serverName),
+    detected: detectAgentDirectory(spec),
   }))
 }
 
-export function installServerToAgent(agentId: string, serverName: string, url: string): void {
-  const spec = MCP_AGENT_SPECS.find((s) => s.id === agentId)
+export function installMcpServer(agentId: string, serverName: string, url: string): void {
+  const spec = getMcpAgentSpec(agentId)
   if (!spec) throw new Error(`Unknown agent: ${agentId}`)
-  const path = configPathFor(agentId)
+  const path = resolveOsConfigPath(spec.configPaths)
   if (!path) throw new Error(`Unable to resolve config path for ${agentId}`)
 
   mkdirSync(dirname(path), { recursive: true })
@@ -283,15 +193,15 @@ export function installServerToAgent(agentId: string, serverName: string, url: s
     typeof existingServers === 'object' && existingServers !== null && !Array.isArray(existingServers)
       ? { ...(existingServers as Record<string, unknown>) }
       : {}
-  servers[serverName] = transformRemoteConfig(agentId, url)
+  servers[serverName] = buildRemoteJsonConfig(spec, url)
   root[spec.configKey] = servers
   writeFileSync(path, `${JSON.stringify(root, null, 2)}\n`)
 }
 
-export function uninstallServerFromAgent(agentId: string, serverName: string): void {
-  const spec = MCP_AGENT_SPECS.find((s) => s.id === agentId)
+export function uninstallMcpServer(agentId: string, serverName: string): void {
+  const spec = getMcpAgentSpec(agentId)
   if (!spec) throw new Error(`Unknown agent: ${agentId}`)
-  const path = configPathFor(agentId)
+  const path = resolveOsConfigPath(spec.configPaths)
   if (!path || !existsSync(path)) return
 
   if (spec.format === 'toml') {

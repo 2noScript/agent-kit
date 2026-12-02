@@ -3,41 +3,11 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Map, Value};
+use serde_json::{Map, Value};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ConfigFormat {
-    Json,
-    Toml,
-    Yaml,
-}
-
-#[derive(Debug, Clone, Copy)]
-struct AgentSpec {
-    id: &'static str,
-    display_name: &'static str,
-    category: &'static str,
-    config_key: &'static str,
-    format: ConfigFormat,
-}
-
-const AGENT_SPECS: &[AgentSpec] = &[
-    AgentSpec { id: "claude-desktop", display_name: "Claude Desktop", category: "desktop-app", config_key: "mcpServers", format: ConfigFormat::Json },
-    AgentSpec { id: "claude-code", display_name: "Claude Code", category: "cli", config_key: "mcpServers", format: ConfigFormat::Json },
-    AgentSpec { id: "cursor", display_name: "Cursor", category: "editor", config_key: "mcpServers", format: ConfigFormat::Json },
-    AgentSpec { id: "vscode", display_name: "VS Code", category: "editor", config_key: "servers", format: ConfigFormat::Json },
-    AgentSpec { id: "zed", display_name: "Zed", category: "editor", config_key: "context_servers", format: ConfigFormat::Json },
-    AgentSpec { id: "cline-cli", display_name: "Cline CLI", category: "cli", config_key: "mcpServers", format: ConfigFormat::Json },
-    AgentSpec { id: "cline", display_name: "Cline VSCode", category: "editor-ext", config_key: "mcpServers", format: ConfigFormat::Json },
-    AgentSpec { id: "codex", display_name: "Codex", category: "cli", config_key: "mcp_servers", format: ConfigFormat::Toml },
-    AgentSpec { id: "gemini-cli", display_name: "Gemini CLI", category: "cli", config_key: "mcpServers", format: ConfigFormat::Json },
-    AgentSpec { id: "github-copilot-cli", display_name: "GitHub Copilot CLI", category: "cli", config_key: "mcpServers", format: ConfigFormat::Json },
-    AgentSpec { id: "goose", display_name: "Goose", category: "cli", config_key: "extensions", format: ConfigFormat::Yaml },
-    AgentSpec { id: "antigravity", display_name: "Antigravity", category: "editor", config_key: "mcpServers", format: ConfigFormat::Json },
-    AgentSpec { id: "opencode", display_name: "OpenCode", category: "cli", config_key: "mcp", format: ConfigFormat::Json },
-    AgentSpec { id: "grok-cli", display_name: "Grok CLI", category: "cli", config_key: "mcp_servers", format: ConfigFormat::Toml },
-    AgentSpec { id: "mcporter", display_name: "MCPorter", category: "cli", config_key: "mcpServers", format: ConfigFormat::Json },
-];
+use crate::catalog::{
+    catalog, mcp_agent, resolve_os_config_path, resolve_path_template, ConfigFormat, McpAgentSpec,
+};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct McpAgentInfo {
@@ -55,115 +25,24 @@ fn home_dir() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("."))
 }
 
-fn xdg_config_home(home: &Path) -> PathBuf {
-    env::var_os("XDG_CONFIG_HOME")
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from)
-        .unwrap_or_else(|| home.join(".config"))
+#[cfg(test)]
+fn config_path_for(agent_id: &str) -> Option<PathBuf> {
+    let spec = mcp_agent(agent_id)?;
+    resolve_os_config_path(&spec.config_paths, &home_dir())
 }
 
-fn vscode_user_dir(home: &Path) -> Option<PathBuf> {
-    if cfg!(target_os = "macos") {
-        Some(home.join("Library/Application Support/Code/User"))
-    } else if cfg!(target_os = "windows") {
-        env::var_os("APPDATA").map(|a| PathBuf::from(a).join("Code/User"))
-    } else {
-        Some(xdg_config_home(home).join("Code/User"))
+fn detect_agent_directory(spec: &McpAgentSpec) -> bool {
+    let home = home_dir();
+    if !spec.detect_paths.is_empty() {
+        return spec
+            .detect_paths
+            .iter()
+            .filter_map(|tpl| resolve_path_template(tpl, &home))
+            .any(|p| p.exists());
     }
-}
-
-fn zed_config_dir(home: &Path) -> Option<PathBuf> {
-    if cfg!(target_os = "macos") {
-        Some(home.join("Library/Application Support/Zed"))
-    } else if cfg!(target_os = "windows") {
-        env::var_os("APPDATA").map(|a| PathBuf::from(a).join("Zed"))
-    } else {
-        Some(xdg_config_home(home).join("zed"))
-    }
-}
-
-fn claude_desktop_path(home: &Path) -> Option<PathBuf> {
-    if cfg!(target_os = "macos") {
-        Some(home.join("Library/Application Support/Claude/claude_desktop_config.json"))
-    } else if cfg!(target_os = "windows") {
-        env::var_os("APPDATA").map(|a| PathBuf::from(a).join("Claude/claude_desktop_config.json"))
-    } else {
-        Some(xdg_config_home(home).join("Claude/claude_desktop_config.json"))
-    }
-}
-
-fn goose_config_path(home: &Path) -> Option<PathBuf> {
-    if cfg!(target_os = "windows") {
-        env::var_os("APPDATA").map(|a| PathBuf::from(a).join("Block/goose/config/config.yaml"))
-    } else {
-        Some(xdg_config_home(home).join("goose/config.yaml"))
-    }
-}
-
-pub fn config_path_for(agent_id: &str) -> Option<PathBuf> {
-    let h = home_dir();
-    match agent_id {
-        "antigravity" => Some(h.join(".gemini/antigravity/mcp_config.json")),
-        "cline" => vscode_user_dir(&h).map(|d| {
-            d.join("globalStorage/saoudrizwan.claude-dev/settings/cline_mcp_settings.json")
-        }),
-        "cline-cli" => {
-            let base = env::var_os("CLINE_DIR")
-                .map(PathBuf::from)
-                .unwrap_or_else(|| h.join(".cline"));
-            Some(base.join("data/settings/cline_mcp_settings.json"))
-        }
-        "claude-code" => Some(h.join(".claude.json")),
-        "claude-desktop" => claude_desktop_path(&h),
-        "codex" => {
-            let base = env::var_os("CODEX_HOME")
-                .map(PathBuf::from)
-                .unwrap_or_else(|| h.join(".codex"));
-            Some(base.join("config.toml"))
-        }
-        "cursor" => Some(h.join(".cursor/mcp.json")),
-        "gemini-cli" => Some(h.join(".gemini/settings.json")),
-        "goose" => goose_config_path(&h),
-        "grok-cli" => {
-            let base = env::var_os("GROK_HOME")
-                .map(PathBuf::from)
-                .unwrap_or_else(|| h.join(".grok"));
-            Some(base.join("config.toml"))
-        }
-        "github-copilot-cli" => {
-            let base = env::var_os("XDG_CONFIG_HOME")
-                .map(PathBuf::from)
-                .unwrap_or_else(|| h.join(".copilot"));
-            Some(base.join("mcp-config.json"))
-        }
-        "mcporter" => Some(h.join(".mcporter/mcporter.json")),
-        "opencode" => Some(h.join(".config/opencode/opencode.json")),
-        "vscode" => vscode_user_dir(&h).map(|d| d.join("mcp.json")),
-        "zed" => zed_config_dir(&h).map(|d| d.join("settings.json")),
-        _ => None,
-    }
-}
-
-fn detect_agent_directory(agent_id: &str) -> bool {
-    let h = home_dir();
-    match agent_id {
-        "antigravity" | "gemini-cli" => h.join(".gemini").exists(),
-        "claude-code" => h.join(".claude").exists() || h.join(".claude.json").exists(),
-        "codex" => h.join(".codex").exists(),
-        "grok-cli" => env::var_os("GROK_HOME")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| h.join(".grok"))
-            .exists(),
-        "cursor" => h.join(".cursor").exists(),
-        "mcporter" => h.join(".mcporter").exists(),
-        "opencode" => h.join(".config/opencode").exists(),
-        "goose" => config_path_for(agent_id)
-            .map(|p| p.exists() || p.parent().is_some_and(Path::exists))
-            .unwrap_or(false),
-        _ => config_path_for(agent_id)
-            .and_then(|p| p.parent().map(Path::exists))
-            .unwrap_or(false),
-    }
+    resolve_os_config_path(&spec.config_paths, &home)
+        .map(|p| p.exists() || p.parent().is_some_and(Path::exists))
+        .unwrap_or(false)
 }
 
 fn config_matches_local_mcp(value: &Value) -> bool {
@@ -182,16 +61,10 @@ fn config_matches_local_mcp(value: &Value) -> bool {
     false
 }
 
-fn transform_remote_config(agent_id: &str, url: &str) -> Value {
-    match agent_id {
-        "zed" => json!({ "source": "custom", "type": "http", "url": url }),
-        "opencode" => json!({ "type": "remote", "url": url, "enabled": true }),
-        "antigravity" => json!({ "serverUrl": url }),
-        "cursor" => json!({ "url": url }),
-        "cline" | "cline-cli" => json!({ "url": url, "type": "streamableHttp", "disabled": false }),
-        "github-copilot-cli" => json!({ "type": "http", "url": url, "tools": ["*"] }),
-        _ => json!({ "type": "http", "url": url }),
-    }
+fn build_remote_json_config(spec: &McpAgentSpec, url: &str) -> Value {
+    let mut map = spec.remote_fields.clone();
+    map.insert(spec.remote_url_key.clone(), Value::String(url.to_string()));
+    Value::Object(map)
 }
 
 fn read_json_value(path: &Path) -> Value {
@@ -202,8 +75,8 @@ fn read_json_value(path: &Path) -> Value {
         .unwrap_or_else(|| Value::Object(Map::new()))
 }
 
-fn is_agent_connected(spec: &AgentSpec, server_name: &str) -> bool {
-    let Some(path) = config_path_for(spec.id) else {
+fn is_agent_connected(spec: &McpAgentSpec, server_name: &str) -> bool {
+    let Some(path) = resolve_os_config_path(&spec.config_paths, &home_dir()) else {
         return false;
     };
     if !path.exists() {
@@ -212,7 +85,7 @@ fn is_agent_connected(spec: &AgentSpec, server_name: &str) -> bool {
     match spec.format {
         ConfigFormat::Json => {
             let root = read_json_value(&path);
-            let Some(servers) = root.get(spec.config_key).and_then(|v| v.as_object()) else {
+            let Some(servers) = root.get(&spec.config_key).and_then(|v| v.as_object()) else {
                 return false;
             };
             if let Some(v) = servers.get(server_name) {
@@ -226,22 +99,20 @@ fn is_agent_connected(spec: &AgentSpec, server_name: &str) -> bool {
     }
 }
 
-pub fn is_agent_id_connected(agent_id: &str, server_name: &str) -> bool {
-    AGENT_SPECS
-        .iter()
-        .find(|spec| spec.id == agent_id)
-        .is_some_and(|spec| is_agent_connected(spec, server_name))
+pub(crate) fn is_agent_id_connected(agent_id: &str, server_name: &str) -> bool {
+    mcp_agent(agent_id).is_some_and(|spec| is_agent_connected(spec, server_name))
 }
 
 pub fn list_mcp_agents(server_name: &str) -> Vec<McpAgentInfo> {
-    AGENT_SPECS
+    catalog()
+        .mcp_agents
         .iter()
         .map(|spec| McpAgentInfo {
-            id: spec.id.to_string(),
-            display_name: spec.display_name.to_string(),
-            category: spec.category.to_string(),
+            id: spec.id.clone(),
+            display_name: spec.display_name.clone(),
+            category: spec.category.clone(),
             connected: is_agent_connected(spec, server_name),
-            detected: detect_agent_directory(spec.id),
+            detected: detect_agent_directory(spec),
         })
         .collect()
 }
@@ -274,10 +145,20 @@ fn upsert_toml_mcp_section(
     url: &str,
 ) -> String {
     let base = remove_toml_mcp_section(content, server_name);
-    let block = match agent_id {
-        "grok-cli" => format!("[mcp_servers.{server_name}]\nurl = \"{url}\"\nenabled = true\n"),
-        _ => format!("[mcp_servers.{server_name}]\ntype = \"http\"\nurl = \"{url}\"\n"),
-    };
+    let mut lines = vec![
+        format!("[mcp_servers.{server_name}]"),
+        format!("url = \"{url}\""),
+    ];
+    if let Some(spec) = mcp_agent(agent_id) {
+        for (key, value) in &spec.toml_fields {
+            if let Some(s) = value.as_str() {
+                lines.push(format!("{key} = \"{s}\""));
+            } else if let Some(b) = value.as_bool() {
+                lines.push(format!("{key} = {b}"));
+            }
+        }
+    }
+    let block = format!("{}\n", lines.join("\n"));
     if base.is_empty() {
         block
     } else {
@@ -324,35 +205,26 @@ fn upsert_yaml_extension(content: &str, server_name: &str, url: &str) -> String 
     let item = format!(
         "  - name: {server_name}\n    type: streamable_http\n    uri: \"{url}\"\n    enabled: true"
     );
-    if base.lines().any(|l| l.trim() == "extensions:") {
-        let mut out = Vec::new();
-        let mut inserted = false;
-        for line in base.lines() {
-            out.push(line.to_string());
-            if !inserted && line.trim() == "extensions:" {
-                out.push(item.clone());
-                inserted = true;
+    let lines: Vec<&str> = base.lines().collect();
+    if let Some(ext_idx) = lines.iter().position(|l| l.trim() == "extensions:") {
+        let mut out = Vec::with_capacity(lines.len() + 4);
+        for (i, line) in lines.iter().enumerate() {
+            out.push(*line);
+            if i == ext_idx {
+                out.push(&item);
             }
         }
-        return format!("{}\n", out.join("\n").trim_end());
-    }
-    if base.is_empty() {
+        format!("{}\n", out.join("\n").trim_end())
+    } else if base.is_empty() {
         format!("extensions:\n{item}\n")
     } else {
         format!("{base}\n\nextensions:\n{item}\n")
     }
 }
 
-pub fn install_server_to_agent(
-    agent_id: &str,
-    server_name: &str,
-    url: &str,
-) -> Result<(), String> {
-    let spec = AGENT_SPECS
-        .iter()
-        .find(|s| s.id == agent_id)
-        .ok_or_else(|| format!("Unknown agent: {agent_id}"))?;
-    let path = config_path_for(agent_id)
+pub fn install_mcp_server(agent_id: &str, server_name: &str, url: &str) -> Result<(), String> {
+    let spec = mcp_agent(agent_id).ok_or_else(|| format!("Unknown agent: {agent_id}"))?;
+    let path = resolve_os_config_path(&spec.config_paths, &home_dir())
         .ok_or_else(|| format!("Unable to resolve config path for {agent_id}"))?;
 
     if let Some(parent) = path.parent() {
@@ -364,19 +236,19 @@ pub fn install_server_to_agent(
             let mut root = read_json_value(&path);
             let root_obj = root.as_object_mut().expect("object");
             let entry = root_obj
-                .entry(spec.config_key.to_string())
+                .entry(spec.config_key.clone())
                 .or_insert_with(|| Value::Object(Map::new()));
             if !entry.is_object() {
                 *entry = Value::Object(Map::new());
             }
             let servers = entry.as_object_mut().expect("object");
-            servers.insert(server_name.to_string(), transform_remote_config(agent_id, url));
+            servers.insert(server_name.to_string(), build_remote_json_config(spec, url));
             let serialized = serde_json::to_string_pretty(&root).map_err(|e| e.to_string())?;
             fs::write(&path, serialized).map_err(|e| e.to_string())?;
         }
         ConfigFormat::Toml => {
             let content = fs::read_to_string(&path).unwrap_or_default();
-            let updated = upsert_toml_mcp_section(spec.id, &content, server_name, url);
+            let updated = upsert_toml_mcp_section(&spec.id, &content, server_name, url);
             fs::write(&path, updated).map_err(|e| e.to_string())?;
         }
         ConfigFormat::Yaml => {
@@ -388,12 +260,9 @@ pub fn install_server_to_agent(
     Ok(())
 }
 
-pub fn uninstall_server_from_agent(agent_id: &str, server_name: &str) -> Result<(), String> {
-    let spec = AGENT_SPECS
-        .iter()
-        .find(|s| s.id == agent_id)
-        .ok_or_else(|| format!("Unknown agent: {agent_id}"))?;
-    let Some(path) = config_path_for(agent_id) else {
+pub fn uninstall_mcp_server(agent_id: &str, server_name: &str) -> Result<(), String> {
+    let spec = mcp_agent(agent_id).ok_or_else(|| format!("Unknown agent: {agent_id}"))?;
+    let Some(path) = resolve_os_config_path(&spec.config_paths, &home_dir()) else {
         return Ok(());
     };
     if !path.exists() {
@@ -403,7 +272,7 @@ pub fn uninstall_server_from_agent(agent_id: &str, server_name: &str) -> Result<
         ConfigFormat::Json => {
             let mut root = read_json_value(&path);
             if let Some(servers) = root
-                .get_mut(spec.config_key)
+                .get_mut(&spec.config_key)
                 .and_then(|v| v.as_object_mut())
             {
                 servers.remove(server_name);

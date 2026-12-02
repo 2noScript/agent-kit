@@ -5,6 +5,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
+import agent_kit
 from agent_kit import (
     AgentClient,
     AgentConsoleService,
@@ -12,14 +13,16 @@ from agent_kit import (
     AgentProviderConfig,
     HostLoopEvent,
     HostObservation,
-    MCP_AGENT_SPECS,
-    config_path_for,
     detect_quota_exhaustion_snapshot,
     get_provider,
+    install_mcp_server,
+    list_mcp_agents,
+    list_providers,
     plan_human_hold,
     plan_human_typing,
-    upsert_toml_mcp_section,
+    uninstall_mcp_server,
 )
+from agent_kit.mcp_agents import MCP_AGENT_SPECS, config_path_for, upsert_toml_mcp_section
 from agent_kit.providers.adapters.claude import ClaudeParseState, handle_claude_event
 from agent_kit.providers.adapters.grok_cli import (
     GrokParseState,
@@ -107,6 +110,12 @@ class AgentKitPythonTests(unittest.TestCase):
         self.assertIsNotNone(path)
         assert path is not None
         self.assertEqual(path.name, "config.toml")
+        self.assertTrue(callable(list_providers))
+        self.assertTrue(callable(list_mcp_agents))
+        self.assertTrue(callable(install_mcp_server))
+        self.assertTrue(callable(uninstall_mcp_server))
+        self.assertFalse(hasattr(agent_kit, "upsert_toml_mcp_section"))
+        self.assertFalse(hasattr(agent_kit, "config_path_for"))
 
     def test_console_human_input_host_loop_and_quota(self) -> None:
         AgentConsoleService.clear()

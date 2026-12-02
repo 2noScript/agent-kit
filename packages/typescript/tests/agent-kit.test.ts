@@ -2,18 +2,21 @@ import { describe, expect, test } from 'bun:test'
 import {
   AgentClient,
   AgentConsoleService,
-  MCP_AGENT_SPECS,
-  configPathFor,
   detectQuotaExhaustionSnapshot,
   getProvider,
+  installMcpServer,
+  listMcpAgents,
+  listProviders,
   planHumanHold,
   planHumanTyping,
-  upsertTomlMcpSection,
+  uninstallMcpServer,
   type AgentProviderConfig,
   type AgentToolHost,
   type HostLoopEvent,
   type McpAgentInfo,
 } from '../src/index'
+import * as rootExports from '../src/index'
+import { MCP_AGENT_SPECS, configPathFor, upsertTomlMcpSection } from '../src/mcp-agents'
 import { handleClaudeEvent } from '../src/providers/adapters/claude'
 import {
   handleGrokEvent,
@@ -112,6 +115,12 @@ describe('agent-kit TypeScript SDK', () => {
 
     expect(MCP_AGENT_SPECS.some((s) => s.id === 'grok-cli')).toBe(true)
     expect(configPathFor('grok-cli')?.endsWith('config.toml')).toBe(true)
+    expect(typeof listProviders).toBe('function')
+    expect(typeof listMcpAgents).toBe('function')
+    expect(typeof installMcpServer).toBe('function')
+    expect(typeof uninstallMcpServer).toBe('function')
+    expect('upsertTomlMcpSection' in rootExports).toBe(false)
+    expect('configPathFor' in rootExports).toBe(false)
   })
 
   test('console Q&A, humanized input, and host loop work end-to-end', async () => {

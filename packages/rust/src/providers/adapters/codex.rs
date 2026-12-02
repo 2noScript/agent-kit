@@ -11,9 +11,10 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::Command;
 use tokio::sync::{mpsc, watch};
 
+use crate::catalog::cli_provider;
 use crate::mcp_agents;
 use crate::providers::cli_common::{
-    augmented_path_env, compact_summary, resolve_binary, run_probe_command, run_streaming_cli,
+    augmented_path_env, compact_summary, resolve_cli_binary, run_probe_command, run_streaming_cli,
 };
 use crate::providers::provider::AgentProvider;
 use crate::providers::types::{
@@ -22,11 +23,6 @@ use crate::providers::types::{
     AgentQuotaSnapshot, AgentQuotaWindow, AgentStreamEvent, AgentTurnRequest, ProviderAuthState,
     ProviderKind,
 };
-
-const CODEX_EXTRA_DIRS: &[&str] = &[
-    "~/.local/bin",
-    "/Applications/Codex.app/Contents/Resources",
-];
 
 #[derive(Default)]
 pub struct CodexProvider;
@@ -357,7 +353,7 @@ async fn fetch_codex_rate_limits(
 
 async fn load_codex_models_from_cli_or_cache() -> Result<Vec<AgentModelOption>, String> {
     let configured = read_configured_codex_model();
-    if let Some(binary) = resolve_binary("codex", CODEX_EXTRA_DIRS) {
+    if let Some(binary) = resolve_cli_binary("codex") {
         if let Ok(out) = run_probe_command(&binary, &["debug", "models"], Duration::from_secs(8)).await {
             if out.status.success() {
                 let stdout = String::from_utf8_lossy(&out.stdout);
@@ -386,7 +382,7 @@ impl AgentProvider for CodexProvider {
     }
 
     fn display_name(&self) -> &'static str {
-        "OpenAI Codex"
+        &cli_provider("codex").display_name
     }
 
     fn kind(&self) -> ProviderKind {
@@ -413,9 +409,10 @@ impl AgentProvider for CodexProvider {
         let capabilities = self.capabilities();
         let mcp_attached = mcp_agents::is_agent_id_connected("codex", mcp_server_name);
         let default_model = read_configured_codex_model().unwrap_or_default();
+        let spec = cli_provider("codex");
 
         Box::pin(async move {
-            let Some(binary) = resolve_binary("codex", CODEX_EXTRA_DIRS) else {
+            let Some(binary) = resolve_cli_binary("codex") else {
                 return AgentProviderDescriptor {
                     id,
                     display_name,
@@ -425,8 +422,8 @@ impl AgentProvider for CodexProvider {
                     mcp_attached,
                     status_detail: "Codex CLI not found on this machine".to_string(),
                     default_model,
-                    install_command: Some("npm install -g @openai/codex".to_string()),
-                    login_command: Some("codex login".to_string()),
+                    install_command: Some(spec.install_command.clone()),
+                    login_command: Some(spec.login_command.clone()),
                     capabilities,
                 };
             };
@@ -500,8 +497,8 @@ impl AgentProvider for CodexProvider {
                 mcp_attached,
                 status_detail,
                 default_model: resolved_default,
-                install_command: Some("npm install -g @openai/codex".to_string()),
-                login_command: Some("codex login".to_string()),
+                install_command: Some(spec.install_command.clone()),
+                login_command: Some(spec.login_command.clone()),
                 capabilities,
             }
         })
@@ -527,7 +524,7 @@ impl AgentProvider for CodexProvider {
         let cached_owned = cached.cloned();
 
         Box::pin(async move {
-            if let Some(binary) = resolve_binary("codex", CODEX_EXTRA_DIRS) {
+            if let Some(binary) = resolve_cli_binary("codex") {
                 if let Some(mut live) =
                     fetch_codex_rate_limits(&binary, requested_model.as_deref()).await
                 {
@@ -545,7 +542,7 @@ impl AgentProvider for CodexProvider {
     }
 
     fn attach_mcp(&self, mcp_server_name: &str, mcp_url: &str) -> Result<(), String> {
-        mcp_agents::install_server_to_agent("codex", mcp_server_name, mcp_url)
+        mcp_agents::install_mcp_server("codex", mcp_server_name, mcp_url)
     }
 
     fn execute_turn<'a>(
@@ -555,8 +552,12 @@ impl AgentProvider for CodexProvider {
         cancel: watch::Receiver<bool>,
     ) -> BoxFuture<'a, Result<(), String>> {
         Box::pin(async move {
-            let binary = resolve_binary("codex", CODEX_EXTRA_DIRS).ok_or_else(|| {
-                "Codex CLI is not installed. Run `npm install -g @openai/codex` first.".to_string()
+            let spec = cli_provider("codex");
+            let binary = resolve_cli_binary("codex").ok_or_else(|| {
+                format!(
+                    "Codex CLI is not installed. Run `{}` first.",
+                    spec.install_command
+                )
             })?;
 
             let composed_prompt = if req.system_context.trim().is_empty() {

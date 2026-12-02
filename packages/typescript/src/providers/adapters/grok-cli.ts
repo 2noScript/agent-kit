@@ -1,13 +1,14 @@
 import { existsSync, readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
-import { installServerToAgent } from '../../mcp-agents'
+import { getCliProviderSpec } from '../../catalog'
+import { installMcpServer } from '../../mcp-agents'
 import {
   CLI_CAPABILITIES,
   compactSummary,
   failCliTurn,
   makeCliDescriptor,
-  resolveBinary,
+  resolveCliBinary,
   runProbeCommand,
   runStreamingCli,
 } from '../cli-common'
@@ -20,10 +21,6 @@ import type {
   AgentStreamEvent,
   AgentTurnRequest,
 } from '../types'
-
-const GROK_EXTRA_DIRS = ['~/.grok/bin', '~/.local/bin']
-const INSTALL_CMD = 'curl -fsSL https://x.ai/cli/install.sh | bash'
-const DEFAULT_MODEL = 'grok-4.6'
 
 function grokHomeDir(): string {
   return process.env.GROK_HOME?.trim() || join(homedir(), '.grok')
@@ -92,31 +89,32 @@ export function parseGrokModelsOutput(raw: string): AgentModelOption[] {
 
 export class GrokCliProvider implements AgentProvider {
   id = () => 'grok-cli'
-  displayName = () => 'Grok CLI'
+  displayName = () => getCliProviderSpec('grok-cli').displayName
   kind = () => 'external_cli' as const
   capabilities = () => CLI_CAPABILITIES
 
   async inspectStatus(_cfg: AgentProviderConfig, mcpServerName: string): Promise<AgentProviderDescriptor> {
-    const defaultModel = readConfiguredGrokDefaultModel() ?? DEFAULT_MODEL
-    const binary = resolveBinary('grok', GROK_EXTRA_DIRS)
+    const spec = getCliProviderSpec('grok-cli')
+    const defaultModel = readConfiguredGrokDefaultModel() ?? spec.defaultModel
+    const binary = resolveCliBinary('grok-cli')
     if (!binary) {
       return makeCliDescriptor({
         id: 'grok-cli',
-        displayName: 'Grok CLI',
+        displayName: spec.displayName,
         mcpServerName,
         authState: 'not_installed',
         binaryPath: null,
         statusDetail: 'Grok CLI not found on this machine',
         defaultModel,
-        installCommand: INSTALL_CMD,
-        loginCommand: 'grok login',
+        installCommand: spec.installCommand,
+        loginCommand: spec.loginCommand,
       })
     }
     const hasAuthFile = existsSync(join(grokHomeDir(), 'auth.json'))
     const hasKey = Boolean(process.env.XAI_API_KEY?.trim())
     return makeCliDescriptor({
       id: 'grok-cli',
-      displayName: 'Grok CLI',
+      displayName: spec.displayName,
       mcpServerName,
       authState: hasAuthFile || hasKey ? 'ready' : 'not_authenticated',
       binaryPath: binary,
@@ -126,13 +124,13 @@ export class GrokCliProvider implements AgentProvider {
           ? 'Using XAI_API_KEY environment variable'
           : 'Installed, sign in via `grok login` or set XAI_API_KEY',
       defaultModel,
-      installCommand: INSTALL_CMD,
-      loginCommand: 'grok login',
+      installCommand: spec.installCommand,
+      loginCommand: spec.loginCommand,
     })
   }
 
   async listModels(): Promise<AgentModelOption[]> {
-    const binary = resolveBinary('grok', GROK_EXTRA_DIRS)
+    const binary = resolveCliBinary('grok-cli')
     if (!binary) throw new Error('Grok CLI is not installed')
     const out = await runProbeCommand(binary, ['models'], 5_000)
     if (!out.ok) {
@@ -163,7 +161,7 @@ export class GrokCliProvider implements AgentProvider {
   }
 
   attachMcp(mcpServerName: string, mcpUrl: string): void {
-    installServerToAgent('grok-cli', mcpServerName, mcpUrl)
+    installMcpServer('grok-cli', mcpServerName, mcpUrl)
   }
 
   async executeTurn(
@@ -171,8 +169,9 @@ export class GrokCliProvider implements AgentProvider {
     onEvent: (event: AgentStreamEvent) => void,
     signal?: AbortSignal
   ): Promise<void> {
-    const binary = resolveBinary('grok', GROK_EXTRA_DIRS)
-    if (!binary) throw new Error(`Grok CLI is not installed. Run \`${INSTALL_CMD}\` first.`)
+    const spec = getCliProviderSpec('grok-cli')
+    const binary = resolveCliBinary('grok-cli')
+    if (!binary) throw new Error(`Grok CLI is not installed. Run \`${spec.installCommand}\` first.`)
     this.attachMcp(req.mcpServerName, req.mcpUrl)
 
     const args = ['--cwd', req.workingDir, '--output-format', 'streaming-json']

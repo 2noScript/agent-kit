@@ -16,14 +16,14 @@ from agent_kit import (
     AgentConsoleService,
     AgentProviderConfig,
     plan_human_typing,
-    upsert_toml_mcp_section,
 )
 
 client = AgentClient("my-app")
 providers = client.list_providers(AgentProviderConfig(provider="claude-code"))
 
 grok = client.provider("grok-cli")
-toml = upsert_toml_mcp_section("grok-cli", "", "my-app", "http://127.0.0.1:4100/mcp/token")
+mcp_agents = client.list_mcp_agents()
+# client.install_mcp_server("cursor", "http://127.0.0.1:4100/mcp/token")
 keystrokes = plan_human_typing("hello", 75.0)
 AgentConsoleService.report_progress("Ready", 1, 1)
 ```

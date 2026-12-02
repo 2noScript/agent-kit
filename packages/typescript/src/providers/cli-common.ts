@@ -2,6 +2,12 @@ import { accessSync, constants, existsSync, mkdirSync, statSync } from 'node:fs'
 import { spawn } from 'node:child_process'
 import { homedir } from 'node:os'
 import { delimiter, dirname, join } from 'node:path'
+import { getCliProviderSpec } from '../catalog'
+
+export function resolveCliBinary(providerId: string): string | null {
+  const spec = getCliProviderSpec(providerId)
+  return resolveBinary(spec.binary, spec.extraDirs)
+}
 
 function expandTilde(raw: string, home: string): string {
   return raw.startsWith('~/') ? join(home, raw.slice(2)) : raw

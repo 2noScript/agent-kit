@@ -1,3 +1,4 @@
+import { getHttpProviderSpec } from '../../../catalog'
 import type { AgentModelOption, AgentProviderConfig } from '../../types'
 
 export interface PreparedHttpRequest {
@@ -112,7 +113,7 @@ class OpenAiProtocol implements HttpProtocol {
 class AnthropicProtocol implements HttpProtocol {
   private baseUrl(raw: string): string {
     const stripped = raw.trim().replace(/\/+$/, '').replace(/\/v1$/, '')
-    return normalizedBaseUrl(stripped, 'https://api.anthropic.com')
+    return normalizedBaseUrl(stripped, catalogBaseUrl('anthropic'))
   }
 
   modelsRequest(cfg: AgentProviderConfig): PreparedHttpRequest {
@@ -158,7 +159,7 @@ class AnthropicProtocol implements HttpProtocol {
 
 class GeminiProtocol implements HttpProtocol {
   modelsRequest(cfg: AgentProviderConfig): PreparedHttpRequest {
-    const base = normalizedBaseUrl(cfg.baseUrl, 'https://generativelanguage.googleapis.com/v1beta')
+    const base = normalizedBaseUrl(cfg.baseUrl, catalogBaseUrl('gemini'))
     return {
       url: `${base}/models?key=${cfg.apiKey}`,
       method: 'GET',
@@ -196,7 +197,7 @@ class GeminiProtocol implements HttpProtocol {
   }
 
   completionRequest(cfg: AgentProviderConfig, systemPrompt: string, userPrompt: string): PreparedHttpRequest {
-    const base = normalizedBaseUrl(cfg.baseUrl, 'https://generativelanguage.googleapis.com/v1beta')
+    const base = normalizedBaseUrl(cfg.baseUrl, catalogBaseUrl('gemini'))
     return {
       url: `${base}/models/${cfg.model}:generateContent?key=${cfg.apiKey}`,
       method: 'POST',
@@ -220,8 +221,14 @@ class GeminiProtocol implements HttpProtocol {
   }
 }
 
-const OPENAI_PROTOCOL = new OpenAiProtocol('https://api.openai.com/v1')
-const GROK_PROTOCOL = new OpenAiProtocol('https://api.x.ai/v1')
+function catalogBaseUrl(providerId: string): string {
+  const baseUrl = getHttpProviderSpec(providerId).defaultBaseUrl
+  if (!baseUrl) throw new Error(`HTTP provider '${providerId}' missing defaultBaseUrl in catalog.json`)
+  return baseUrl
+}
+
+const OPENAI_PROTOCOL = new OpenAiProtocol(catalogBaseUrl('openai'))
+const GROK_PROTOCOL = new OpenAiProtocol(catalogBaseUrl('grok'))
 const ANTHROPIC_PROTOCOL = new AnthropicProtocol()
 const GEMINI_PROTOCOL = new GeminiProtocol()
 

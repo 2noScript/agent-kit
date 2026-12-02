@@ -1,5 +1,5 @@
 export * from './client'
 export * from './console'
 export * from './human-input'
-export * from './mcp-agents'
+export { installMcpServer, listMcpAgents, uninstallMcpServer, type McpAgentInfo } from './mcp-agents'
 export * from './providers'

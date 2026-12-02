@@ -170,7 +170,7 @@ pub fn detect_quota_exhaustion_snapshot(
     })
 }
 
-pub fn quota_snapshot_from_rate_limit_info(
+pub(crate) fn quota_snapshot_from_rate_limit_info(
     provider_id: &str,
     model_id: Option<&str>,
     source: &str,

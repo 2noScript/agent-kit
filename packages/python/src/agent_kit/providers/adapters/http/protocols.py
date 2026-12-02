@@ -4,6 +4,7 @@ import json
 from dataclasses import dataclass
 from typing import Any, Protocol
 
+from ....catalog import get_http_provider_spec
 from ...types import AgentModelOption, AgentProviderConfig
 
 
@@ -109,7 +110,7 @@ class AnthropicProtocol:
         stripped = raw.strip().rstrip("/")
         if stripped.endswith("/v1"):
             stripped = stripped[:-3]
-        return _normalized_base_url(stripped, "https://api.anthropic.com")
+        return _normalized_base_url(stripped, _catalog_base_url("anthropic"))
 
     def models_request(self, cfg: AgentProviderConfig) -> PreparedHttpRequest:
         return PreparedHttpRequest(
@@ -149,7 +150,7 @@ class AnthropicProtocol:
 
 class GeminiProtocol:
     def models_request(self, cfg: AgentProviderConfig) -> PreparedHttpRequest:
-        base = _normalized_base_url(cfg.base_url, "https://generativelanguage.googleapis.com/v1beta")
+        base = _normalized_base_url(cfg.base_url, _catalog_base_url("gemini"))
         return PreparedHttpRequest(url=f"{base}/models?key={cfg.api_key}", method="GET", headers={})
 
     def parse_models(self, val: dict[str, Any], default_model: str, provider_id: str) -> list[AgentModelOption]:
@@ -182,7 +183,7 @@ class GeminiProtocol:
         return out
 
     def completion_request(self, cfg: AgentProviderConfig, system_prompt: str, user_prompt: str) -> PreparedHttpRequest:
-        base = _normalized_base_url(cfg.base_url, "https://generativelanguage.googleapis.com/v1beta")
+        base = _normalized_base_url(cfg.base_url, _catalog_base_url("gemini"))
         payload = {
             "contents": [{"parts": [{"text": f"{system_prompt}\n\n{user_prompt}"}]}],
             "generationConfig": {"responseMimeType": "application/json"},
@@ -205,8 +206,15 @@ class GeminiProtocol:
         return str(parts[0].get("text") or "") if isinstance(parts[0], dict) else ""
 
 
-_OPENAI_PROTOCOL = OpenAiProtocol("https://api.openai.com/v1")
-_GROK_PROTOCOL = OpenAiProtocol("https://api.x.ai/v1")
+def _catalog_base_url(provider_id: str) -> str:
+    base_url = get_http_provider_spec(provider_id).get("defaultBaseUrl")
+    if not isinstance(base_url, str) or not base_url:
+        raise RuntimeError(f"HTTP provider '{provider_id}' missing defaultBaseUrl in catalog.json")
+    return base_url
+
+
+_OPENAI_PROTOCOL = OpenAiProtocol(_catalog_base_url("openai"))
+_GROK_PROTOCOL = OpenAiProtocol(_catalog_base_url("grok"))
 _ANTHROPIC_PROTOCOL = AnthropicProtocol()
 _GEMINI_PROTOCOL = GeminiProtocol()
 

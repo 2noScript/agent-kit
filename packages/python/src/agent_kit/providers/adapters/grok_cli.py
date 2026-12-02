@@ -7,13 +7,14 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from ...mcp_agents import install_server_to_agent
+from ...catalog import get_cli_provider_spec
+from ...mcp_agents import install_mcp_server
 from ..cli_common import (
     CLI_CAPABILITIES,
     compact_summary,
     fail_cli_turn,
     make_cli_descriptor,
-    resolve_binary,
+    resolve_cli_binary,
     run_probe_command,
     run_streaming_cli,
 )
@@ -32,10 +33,6 @@ from ..types import (
     SessionStartedEvent,
     StepEvent,
 )
-
-_GROK_EXTRA_DIRS = ("~/.grok/bin", "~/.local/bin")
-_INSTALL_CMD = "curl -fsSL https://x.ai/cli/install.sh | bash"
-_DEFAULT_MODEL = "grok-4.6"
 
 
 def _grok_home_dir() -> Path:
@@ -161,7 +158,7 @@ class GrokCliProvider:
         return "grok-cli"
 
     def display_name(self) -> str:
-        return "Grok CLI"
+        return get_cli_provider_spec("grok-cli")["displayName"]
 
     def kind(self) -> ProviderKind:
         return ProviderKind.EXTERNAL_CLI
@@ -174,19 +171,20 @@ class GrokCliProvider:
         cfg: AgentProviderConfig,
         mcp_server_name: str,
     ) -> AgentProviderDescriptor:
-        default_model = _read_configured_grok_default_model() or _DEFAULT_MODEL
-        binary = resolve_binary("grok", _GROK_EXTRA_DIRS)
+        spec = get_cli_provider_spec("grok-cli")
+        default_model = _read_configured_grok_default_model() or spec["defaultModel"]
+        binary = resolve_cli_binary("grok-cli")
         if not binary:
             return make_cli_descriptor(
                 id="grok-cli",
-                display_name="Grok CLI",
+                display_name=spec["displayName"],
                 mcp_server_name=mcp_server_name,
                 auth_state=ProviderAuthState.NOT_INSTALLED,
                 binary_path=None,
                 status_detail="Grok CLI not found on this machine",
                 default_model=default_model,
-                install_command=_INSTALL_CMD,
-                login_command="grok login",
+                install_command=spec["installCommand"],
+                login_command=spec["loginCommand"],
             )
         has_auth = (_grok_home_dir() / "auth.json").is_file()
         has_key = bool(os.environ.get("XAI_API_KEY", "").strip())
@@ -199,18 +197,18 @@ class GrokCliProvider:
         )
         return make_cli_descriptor(
             id="grok-cli",
-            display_name="Grok CLI",
+            display_name=spec["displayName"],
             mcp_server_name=mcp_server_name,
             auth_state=ProviderAuthState.READY if (has_auth or has_key) else ProviderAuthState.NOT_AUTHENTICATED,
             binary_path=binary,
             status_detail=detail,
             default_model=default_model,
-            install_command=_INSTALL_CMD,
-            login_command="grok login",
+            install_command=spec["installCommand"],
+            login_command=spec["loginCommand"],
         )
 
     def list_models(self, cfg: AgentProviderConfig) -> list[AgentModelOption]:
-        binary = resolve_binary("grok", _GROK_EXTRA_DIRS)
+        binary = resolve_cli_binary("grok-cli")
         if not binary:
             raise RuntimeError("Grok CLI is not installed")
         out = run_probe_command(binary, ["models"], 5.0)
@@ -237,7 +235,7 @@ class GrokCliProvider:
         return cached
 
     def attach_mcp(self, mcp_server_name: str, mcp_url: str) -> None:
-        install_server_to_agent("grok-cli", mcp_server_name, mcp_url)
+        install_mcp_server("grok-cli", mcp_server_name, mcp_url)
 
     def execute_turn(
         self,
@@ -245,9 +243,10 @@ class GrokCliProvider:
         on_event: Callable[[AgentStreamEvent], None],
         cancelled: Callable[[], bool] | None = None,
     ) -> None:
-        binary = resolve_binary("grok", _GROK_EXTRA_DIRS)
+        spec = get_cli_provider_spec("grok-cli")
+        binary = resolve_cli_binary("grok-cli")
         if not binary:
-            raise RuntimeError(f"Grok CLI is not installed. Run `{_INSTALL_CMD}` first.")
+            raise RuntimeError(f"Grok CLI is not installed. Run `{spec['installCommand']}` first.")
         self.attach_mcp(req.mcp_server_name, req.mcp_url)
         args = ["--cwd", req.working_dir, "--output-format", "streaming-json"]
         args.extend(["--always-approve"] if req.auto_approve_tools else ["--permission-mode", "acceptEdits"])

@@ -5,9 +5,7 @@ use serde_json::Value;
 use tokio::sync::{mpsc, watch};
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
-use crate::mcp_agents::{
-    install_server_to_agent, list_mcp_agents, uninstall_server_from_agent, McpAgentInfo,
-};
+use crate::mcp_agents::{install_mcp_server, list_mcp_agents, uninstall_mcp_server, McpAgentInfo};
 use crate::providers;
 use crate::providers::adapters::http::complete_json;
 use crate::providers::provider::AgentProvider;
@@ -136,7 +134,7 @@ impl AgentClient {
         &self,
         cfg: &AgentProviderConfig,
     ) -> Vec<AgentProviderDescriptor> {
-        providers::list_provider_statuses(cfg, &self.mcp_server_name).await
+        providers::list_providers(cfg, &self.mcp_server_name).await
     }
 
     /// Lists available models for the requested provider.
@@ -171,14 +169,14 @@ impl AgentClient {
 
     /// Installs this app's MCP server into the specified external MCP client config.
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
-    pub fn install_mcp_agent(&self, agent_id: &str, mcp_url: &str) -> Result<(), String> {
-        install_server_to_agent(agent_id, &self.mcp_server_name, mcp_url)
+    pub fn install_mcp_server(&self, agent_id: &str, mcp_url: &str) -> Result<(), String> {
+        install_mcp_server(agent_id, &self.mcp_server_name, mcp_url)
     }
 
     /// Removes this app's MCP server from the specified external MCP client config.
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
-    pub fn uninstall_mcp_agent(&self, agent_id: &str) -> Result<(), String> {
-        uninstall_server_from_agent(agent_id, &self.mcp_server_name)
+    pub fn uninstall_mcp_server(&self, agent_id: &str) -> Result<(), String> {
+        uninstall_mcp_server(agent_id, &self.mcp_server_name)
     }
 
     /// Executes a single JSON-mode HTTP completion using the configured HTTP provider.

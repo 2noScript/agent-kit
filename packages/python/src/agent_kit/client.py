@@ -4,13 +4,13 @@ from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from typing import Any, Literal, Protocol, Union
 
-from .mcp_agents import McpAgentInfo, install_server_to_agent, list_mcp_agents, uninstall_server_from_agent
+from .mcp_agents import McpAgentInfo, install_mcp_server, list_mcp_agents, uninstall_mcp_server
 from .providers import (
     attach_provider_mcp,
     get_provider,
     inspect_provider_quota,
     list_provider_models,
-    list_provider_statuses,
+    list_providers,
 )
 from .providers.adapters.http import complete_json
 from .providers.provider import AgentProvider
@@ -118,7 +118,7 @@ class AgentClient:
         return get_provider(provider_id)
 
     def list_providers(self, cfg: AgentProviderConfig) -> list[AgentProviderDescriptor]:
-        return list_provider_statuses(cfg, self._mcp_server_name)
+        return list_providers(cfg, self._mcp_server_name)
 
     def list_models(self, provider_id: str, cfg: AgentProviderConfig) -> list[AgentModelOption]:
         return list_provider_models(provider_id, cfg)
@@ -137,11 +137,11 @@ class AgentClient:
     def list_mcp_agents(self) -> list[McpAgentInfo]:
         return list_mcp_agents(self._mcp_server_name)
 
-    def install_mcp_agent(self, agent_id: str, mcp_url: str) -> None:
-        install_server_to_agent(agent_id, self._mcp_server_name, mcp_url)
+    def install_mcp_server(self, agent_id: str, mcp_url: str) -> None:
+        install_mcp_server(agent_id, self._mcp_server_name, mcp_url)
 
-    def uninstall_mcp_agent(self, agent_id: str) -> None:
-        uninstall_server_from_agent(agent_id, self._mcp_server_name)
+    def uninstall_mcp_server(self, agent_id: str) -> None:
+        uninstall_mcp_server(agent_id, self._mcp_server_name)
 
     def complete_json(
         self,

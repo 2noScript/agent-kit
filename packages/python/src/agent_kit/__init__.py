@@ -15,21 +15,17 @@ from .client import (
 from .console import AgentConsoleActivity, AgentConsoleService, AgentConsoleSnapshot, AgentThreadItem
 from .human_input import HoldPlan, TremorMove, TypingStep, plan_human_hold, plan_human_mouse_move, plan_human_typing
 from .mcp_agents import (
-    MCP_AGENT_SPECS,
     McpAgentInfo,
-    config_path_for,
-    install_server_to_agent,
-    is_agent_id_connected,
+    install_mcp_server,
     list_mcp_agents,
-    uninstall_server_from_agent,
-    upsert_toml_mcp_section,
+    uninstall_mcp_server,
 )
 from .providers import (
     attach_provider_mcp,
     get_provider,
     inspect_provider_quota,
     list_provider_models,
-    list_provider_statuses,
+    list_providers,
 )
 from .providers.types import (
     AgentModelOption,
@@ -81,7 +77,6 @@ __all__ = [
     "HostQuotaEvent",
     "HostStepEvent",
     "HostStepOutcome",
-    "MCP_AGENT_SPECS",
     "McpAgentInfo",
     "ProviderAuthState",
     "ProviderKind",
@@ -91,19 +86,16 @@ __all__ = [
     "TremorMove",
     "TypingStep",
     "attach_provider_mcp",
-    "config_path_for",
     "detect_quota_exhaustion_snapshot",
     "get_provider",
     "inspect_provider_quota",
-    "install_server_to_agent",
-    "is_agent_id_connected",
+    "install_mcp_server",
     "list_mcp_agents",
     "list_provider_models",
-    "list_provider_statuses",
+    "list_providers",
     "plan_human_hold",
     "plan_human_mouse_move",
     "plan_human_typing",
     "quota_status_for_percent",
-    "uninstall_server_from_agent",
-    "upsert_toml_mcp_section",
+    "uninstall_mcp_server",
 ]

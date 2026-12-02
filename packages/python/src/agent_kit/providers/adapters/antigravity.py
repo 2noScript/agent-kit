@@ -5,14 +5,15 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from ...mcp_agents import install_server_to_agent
+from ...catalog import get_cli_provider_spec
+from ...mcp_agents import install_mcp_server
 from ..cli_common import (
     CLI_CAPABILITIES,
     compact_summary,
     compose_turn_prompt,
     fail_cli_turn,
     make_cli_descriptor,
-    resolve_binary,
+    resolve_cli_binary,
     run_probe_command,
     run_streaming_cli,
 )
@@ -32,9 +33,6 @@ from ..types import (
     StepEvent,
 )
 
-_AGY_EXTRA_DIRS = ("~/.local/bin", "~/.antigravity/bin")
-_INSTALL_CMD = "curl -fsSL https://antigravity.google/cli/install.sh | bash"
-
 
 def _has_antigravity_profile() -> bool:
     root = Path.home() / ".gemini"
@@ -50,7 +48,7 @@ class AntigravityProvider:
         return "antigravity"
 
     def display_name(self) -> str:
-        return "Antigravity"
+        return get_cli_provider_spec("antigravity")["displayName"]
 
     def kind(self) -> ProviderKind:
         return ProviderKind.EXTERNAL_CLI
@@ -63,34 +61,35 @@ class AntigravityProvider:
         cfg: AgentProviderConfig,
         mcp_server_name: str,
     ) -> AgentProviderDescriptor:
-        binary = resolve_binary("agy", _AGY_EXTRA_DIRS)
+        spec = get_cli_provider_spec("antigravity")
+        binary = resolve_cli_binary("antigravity")
         if not binary:
             return make_cli_descriptor(
                 id="antigravity",
-                display_name="Antigravity",
+                display_name=spec["displayName"],
                 mcp_server_name=mcp_server_name,
                 auth_state=ProviderAuthState.NOT_INSTALLED,
                 binary_path=None,
                 status_detail="Antigravity CLI (`agy`) not found on this machine",
-                default_model="",
-                install_command=_INSTALL_CMD,
-                login_command="agy auth login",
+                default_model=spec["defaultModel"],
+                install_command=spec["installCommand"],
+                login_command=spec["loginCommand"],
             )
         ready = _has_antigravity_profile()
         return make_cli_descriptor(
             id="antigravity",
-            display_name="Antigravity",
+            display_name=spec["displayName"],
             mcp_server_name=mcp_server_name,
             auth_state=ProviderAuthState.READY if ready else ProviderAuthState.NOT_AUTHENTICATED,
             binary_path=binary,
-            status_detail="Antigravity profile detected" if ready else "Sign in via `agy auth login`",
-            default_model="",
-            install_command=_INSTALL_CMD,
-            login_command="agy auth login",
+            status_detail="Antigravity profile detected" if ready else "Sign in via `agy acp --login`",
+            default_model=spec["defaultModel"],
+            install_command=spec["installCommand"],
+            login_command=spec["loginCommand"],
         )
 
     def list_models(self, cfg: AgentProviderConfig) -> list[AgentModelOption]:
-        binary = resolve_binary("agy", _AGY_EXTRA_DIRS)
+        binary = resolve_cli_binary("antigravity")
         if not binary:
             raise RuntimeError("Antigravity CLI (`agy`) is not installed")
         out = run_probe_command(binary, ["models", "list"], 6.0)
@@ -111,7 +110,7 @@ class AntigravityProvider:
         return cached
 
     def attach_mcp(self, mcp_server_name: str, mcp_url: str) -> None:
-        install_server_to_agent("antigravity", mcp_server_name, mcp_url)
+        install_mcp_server("antigravity", mcp_server_name, mcp_url)
 
     def execute_turn(
         self,
@@ -119,9 +118,10 @@ class AntigravityProvider:
         on_event: Callable[[AgentStreamEvent], None],
         cancelled: Callable[[], bool] | None = None,
     ) -> None:
-        binary = resolve_binary("agy", _AGY_EXTRA_DIRS)
+        spec = get_cli_provider_spec("antigravity")
+        binary = resolve_cli_binary("antigravity")
         if not binary:
-            raise RuntimeError(f"Antigravity CLI (`agy`) is not installed. Run `{_INSTALL_CMD}` first.")
+            raise RuntimeError(f"Antigravity CLI (`agy`) is not installed. Run `{spec['installCommand']}` first.")
         self.attach_mcp(req.mcp_server_name, req.mcp_url)
         args = ["-p", "--output-format", "stream-json"]
         if req.auto_approve_tools:

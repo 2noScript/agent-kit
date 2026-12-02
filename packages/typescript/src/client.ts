@@ -1,7 +1,7 @@
 import {
-  installServerToAgent,
+  installMcpServer,
   listMcpAgents,
-  uninstallServerFromAgent,
+  uninstallMcpServer,
   type McpAgentInfo,
 } from './mcp-agents'
 import {
@@ -9,7 +9,7 @@ import {
   getProvider,
   inspectProviderQuota,
   listProviderModels,
-  listProviderStatuses,
+  listProviders,
 } from './providers'
 import { completeJson } from './providers/adapters/http'
 import type { AgentProvider } from './providers/provider'
@@ -80,7 +80,7 @@ export class AgentClient {
   }
 
   async listProviders(cfg: AgentProviderConfig): Promise<AgentProviderDescriptor[]> {
-    return await listProviderStatuses(cfg, this.serverName)
+    return await listProviders(cfg, this.serverName)
   }
 
   async listModels(providerId: string, cfg: AgentProviderConfig): Promise<AgentModelOption[]> {
@@ -103,12 +103,12 @@ export class AgentClient {
     return listMcpAgents(this.serverName)
   }
 
-  installMcpAgent(agentId: string, mcpUrl: string): void {
-    installServerToAgent(agentId, this.serverName, mcpUrl)
+  installMcpServer(agentId: string, mcpUrl: string): void {
+    installMcpServer(agentId, this.serverName, mcpUrl)
   }
 
-  uninstallMcpAgent(agentId: string): void {
-    uninstallServerFromAgent(agentId, this.serverName)
+  uninstallMcpServer(agentId: string): void {
+    uninstallMcpServer(agentId, this.serverName)
   }
 
   async completeJson(

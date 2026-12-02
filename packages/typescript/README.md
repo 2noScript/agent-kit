@@ -16,7 +16,6 @@ import {
   AgentClient,
   AgentConsoleService,
   planHumanTyping,
-  upsertTomlMcpSection,
 } from '@2noscript/agent-kit'
 
 const client = new AgentClient('my-app')
@@ -31,7 +30,8 @@ const providers = await client.listProviders({
 })
 
 const grok = client.provider('grok-cli')
-const toml = upsertTomlMcpSection('grok-cli', '', 'my-app', 'http://127.0.0.1:4100/mcp/token')
+const mcpAgents = client.listMcpAgents()
+// client.installMcpServer('cursor', 'http://127.0.0.1:4100/mcp/token')
 const keystrokes = planHumanTyping('hello', 75)
 AgentConsoleService.reportProgress('Ready', 1, 1)
 ```

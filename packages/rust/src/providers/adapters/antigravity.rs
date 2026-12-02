@@ -10,9 +10,10 @@ use serde_json::Value;
 use tokio::process::Command;
 use tokio::sync::{mpsc, watch, Mutex};
 
+use crate::catalog::cli_provider;
 use crate::mcp_agents;
 use crate::providers::cli_common::{
-    compact_summary, resolve_binary, run_probe_command, run_streaming_cli,
+    compact_summary, resolve_cli_binary, run_probe_command, run_streaming_cli,
 };
 use crate::providers::provider::AgentProvider;
 use crate::providers::types::{
@@ -22,7 +23,6 @@ use crate::providers::types::{
     AgentTurnRequest, ProviderAuthState, ProviderKind,
 };
 
-const AGY_EXTRA_DIRS: &[&str] = &["~/.local/bin", "~/.antigravity/bin"];
 const AGY_CACHE_TTL: Duration = Duration::from_secs(300);
 const AGY_QUOTA_CACHE_TTL: Duration = Duration::from_secs(15);
 const EFFORT_ORDER: &[&str] = &["low", "medium", "high", "xhigh", "max"];
@@ -663,7 +663,7 @@ impl AgentProvider for AntigravityProvider {
     }
 
     fn display_name(&self) -> &'static str {
-        "Antigravity (agy)"
+        &cli_provider("antigravity").display_name
     }
 
     fn kind(&self) -> ProviderKind {
@@ -689,9 +689,10 @@ impl AgentProvider for AntigravityProvider {
         let display_name = self.display_name().to_string();
         let capabilities = self.capabilities();
         let mcp_attached = mcp_agents::is_agent_id_connected("antigravity", mcp_server_name);
+        let spec = cli_provider("antigravity");
 
         Box::pin(async move {
-            let Some(binary) = resolve_binary("agy", AGY_EXTRA_DIRS) else {
+            let Some(binary) = resolve_cli_binary("antigravity") else {
                 return AgentProviderDescriptor {
                     id,
                     display_name,
@@ -700,11 +701,9 @@ impl AgentProvider for AntigravityProvider {
                     binary_path: None,
                     mcp_attached,
                     status_detail: "Antigravity CLI (`agy`) not found on this machine".to_string(),
-                    default_model: String::new(),
-                    install_command: Some(
-                        "curl -fsSL https://antigravity.google/cli/install.sh | bash".to_string(),
-                    ),
-                    login_command: Some("agy acp --login".to_string()),
+                    default_model: spec.default_model.clone(),
+                    install_command: Some(spec.install_command.clone()),
+                    login_command: Some(spec.login_command.clone()),
                     capabilities,
                 };
             };
@@ -727,11 +726,9 @@ impl AgentProvider for AntigravityProvider {
                 binary_path,
                 mcp_attached,
                 status_detail,
-                default_model: String::new(),
-                install_command: Some(
-                    "curl -fsSL https://antigravity.google/cli/install.sh | bash".to_string(),
-                ),
-                login_command: Some("agy acp --login".to_string()),
+                default_model: spec.default_model.clone(),
+                install_command: Some(spec.install_command.clone()),
+                login_command: Some(spec.login_command.clone()),
                 capabilities,
             }
         })
@@ -742,7 +739,7 @@ impl AgentProvider for AntigravityProvider {
         _cfg: &'a AgentProviderConfig,
     ) -> BoxFuture<'a, Result<Vec<AgentModelOption>, String>> {
         Box::pin(async move {
-            let binary = resolve_binary("agy", AGY_EXTRA_DIRS).ok_or_else(|| {
+            let binary = resolve_cli_binary("antigravity").ok_or_else(|| {
                 "Antigravity CLI (`agy`) is not installed".to_string()
             })?;
             let (catalog_res, quota_res) =
@@ -773,7 +770,7 @@ impl AgentProvider for AntigravityProvider {
         let cached_owned = cached.cloned();
 
         Box::pin(async move {
-            if let Some(binary) = resolve_binary("agy", AGY_EXTRA_DIRS) {
+            if let Some(binary) = resolve_cli_binary("antigravity") {
                 let (quota_res, catalog_res) =
                     tokio::join!(load_agy_quota(&binary, false), load_agy_catalog(&binary, false));
                 let catalog_ref = catalog_res.as_ref().ok();
@@ -826,7 +823,7 @@ impl AgentProvider for AntigravityProvider {
     }
 
     fn attach_mcp(&self, mcp_server_name: &str, mcp_url: &str) -> Result<(), String> {
-        mcp_agents::install_server_to_agent("antigravity", mcp_server_name, mcp_url)
+        mcp_agents::install_mcp_server("antigravity", mcp_server_name, mcp_url)
     }
 
     fn execute_turn<'a>(
@@ -836,8 +833,12 @@ impl AgentProvider for AntigravityProvider {
         cancel: watch::Receiver<bool>,
     ) -> BoxFuture<'a, Result<(), String>> {
         Box::pin(async move {
-            let binary = resolve_binary("agy", AGY_EXTRA_DIRS).ok_or_else(|| {
-                "Antigravity CLI (`agy`) is not installed. Run `curl -fsSL https://antigravity.google/cli/install.sh | bash` first.".to_string()
+            let spec = cli_provider("antigravity");
+            let binary = resolve_cli_binary("antigravity").ok_or_else(|| {
+                format!(
+                    "Antigravity CLI (`agy`) is not installed. Run `{}` first.",
+                    spec.install_command
+                )
             })?;
 
             let _ = self.attach_mcp(&req.mcp_server_name, &req.mcp_url);

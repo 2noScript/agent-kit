@@ -9,9 +9,10 @@ use serde_json::{json, Value};
 use tokio::process::Command;
 use tokio::sync::{mpsc, watch};
 
+use crate::catalog::cli_provider;
 use crate::mcp_agents;
 use crate::providers::cli_common::{
-    compact_summary, resolve_binary, run_probe_command, run_streaming_cli,
+    compact_summary, resolve_cli_binary, run_probe_command, run_streaming_cli,
 };
 use crate::providers::provider::AgentProvider;
 use crate::providers::types::{
@@ -19,8 +20,6 @@ use crate::providers::types::{
     AgentModelOption, AgentProviderCapabilities, AgentProviderConfig, AgentProviderDescriptor,
     AgentQuotaSnapshot, AgentStreamEvent, AgentTurnRequest, ProviderAuthState, ProviderKind,
 };
-
-const CLAUDE_EXTRA_DIRS: &[&str] = &["~/.claude/local", "~/.local/bin"];
 
 #[derive(Default)]
 pub struct ClaudeCodeProvider;
@@ -77,7 +76,7 @@ impl AgentProvider for ClaudeCodeProvider {
     }
 
     fn display_name(&self) -> &'static str {
-        "Claude Code"
+        &cli_provider("claude-code").display_name
     }
 
     fn kind(&self) -> ProviderKind {
@@ -103,9 +102,10 @@ impl AgentProvider for ClaudeCodeProvider {
         let display_name = self.display_name().to_string();
         let capabilities = self.capabilities();
         let mcp_attached = mcp_agents::is_agent_id_connected("claude-code", mcp_server_name);
+        let spec = cli_provider("claude-code");
 
         Box::pin(async move {
-            let Some(binary) = resolve_binary("claude", CLAUDE_EXTRA_DIRS) else {
+            let Some(binary) = resolve_cli_binary("claude-code") else {
                 return AgentProviderDescriptor {
                     id,
                     display_name,
@@ -114,11 +114,9 @@ impl AgentProvider for ClaudeCodeProvider {
                     binary_path: None,
                     mcp_attached,
                     status_detail: "Claude Code CLI not found on this machine".to_string(),
-                    default_model: "sonnet".to_string(),
-                    install_command: Some(
-                        "curl -fsSL https://claude.ai/install.sh | bash".to_string(),
-                    ),
-                    login_command: Some("claude auth login".to_string()),
+                    default_model: spec.default_model.clone(),
+                    install_command: Some(spec.install_command.clone()),
+                    login_command: Some(spec.login_command.clone()),
                     capabilities,
                 };
             };
@@ -178,9 +176,9 @@ impl AgentProvider for ClaudeCodeProvider {
                 binary_path,
                 mcp_attached,
                 status_detail,
-                default_model: "sonnet".to_string(),
-                install_command: Some("curl -fsSL https://claude.ai/install.sh | bash".to_string()),
-                login_command: Some("claude auth login".to_string()),
+                default_model: spec.default_model.clone(),
+                install_command: Some(spec.install_command.clone()),
+                login_command: Some(spec.login_command.clone()),
                 capabilities,
             }
         })
@@ -247,7 +245,7 @@ impl AgentProvider for ClaudeCodeProvider {
     }
 
     fn attach_mcp(&self, mcp_server_name: &str, mcp_url: &str) -> Result<(), String> {
-        mcp_agents::install_server_to_agent("claude-code", mcp_server_name, mcp_url)
+        mcp_agents::install_mcp_server("claude-code", mcp_server_name, mcp_url)
     }
 
     fn execute_turn<'a>(
@@ -257,8 +255,12 @@ impl AgentProvider for ClaudeCodeProvider {
         cancel: watch::Receiver<bool>,
     ) -> BoxFuture<'a, Result<(), String>> {
         Box::pin(async move {
-            let binary = resolve_binary("claude", CLAUDE_EXTRA_DIRS).ok_or_else(|| {
-                "Claude Code CLI is not installed. Run `curl -fsSL https://claude.ai/install.sh | bash` first.".to_string()
+            let spec = cli_provider("claude-code");
+            let binary = resolve_cli_binary("claude-code").ok_or_else(|| {
+                format!(
+                    "Claude Code CLI is not installed. Run `{}` first.",
+                    spec.install_command
+                )
             })?;
 
             let mcp_file = EphemeralMcpFile::create(&req)?;

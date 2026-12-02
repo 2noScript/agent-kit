@@ -1,14 +1,15 @@
 import { existsSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
-import { installServerToAgent } from '../../mcp-agents'
+import { getCliProviderSpec } from '../../catalog'
+import { installMcpServer } from '../../mcp-agents'
 import {
   CLI_CAPABILITIES,
   compactSummary,
   composeTurnPrompt,
   failCliTurn,
   makeCliDescriptor,
-  resolveBinary,
+  resolveCliBinary,
   runStreamingCli,
 } from '../cli-common'
 import type { AgentProvider } from '../provider'
@@ -21,34 +22,33 @@ import type {
   AgentTurnRequest,
 } from '../types'
 
-const INSTALL_CMD = 'npm install -g @google/gemini-cli'
-
 export class GeminiCliProvider implements AgentProvider {
   id = () => 'gemini-cli'
-  displayName = () => 'Gemini CLI'
+  displayName = () => getCliProviderSpec('gemini-cli').displayName
   kind = () => 'external_cli' as const
   capabilities = () => CLI_CAPABILITIES
 
   async inspectStatus(_cfg: AgentProviderConfig, mcpServerName: string): Promise<AgentProviderDescriptor> {
-    const binary = resolveBinary('gemini')
+    const spec = getCliProviderSpec('gemini-cli')
+    const binary = resolveCliBinary('gemini-cli')
     if (!binary) {
       return makeCliDescriptor({
         id: 'gemini-cli',
-        displayName: 'Gemini CLI',
+        displayName: spec.displayName,
         mcpServerName,
         authState: 'not_installed',
         binaryPath: null,
         statusDetail: 'Gemini CLI not found on this machine',
         defaultModel: 'gemini-2.5-pro',
-        installCommand: INSTALL_CMD,
-        loginCommand: 'gemini',
+        installCommand: spec.installCommand,
+        loginCommand: spec.loginCommand,
       })
     }
     const hasOauth = existsSync(join(homedir(), '.gemini/oauth_creds.json'))
     const hasKey = Boolean(process.env.GEMINI_API_KEY?.trim() || process.env.GOOGLE_API_KEY?.trim())
     return makeCliDescriptor({
       id: 'gemini-cli',
-      displayName: 'Gemini CLI',
+      displayName: spec.displayName,
       mcpServerName,
       authState: hasOauth || hasKey ? 'ready' : 'not_authenticated',
       binaryPath: binary,
@@ -58,8 +58,8 @@ export class GeminiCliProvider implements AgentProvider {
           ? 'Using GEMINI_API_KEY environment variable'
           : 'Installed, sign in once via `gemini` in terminal',
       defaultModel: 'gemini-2.5-pro',
-      installCommand: INSTALL_CMD,
-      loginCommand: 'gemini',
+      installCommand: spec.installCommand,
+      loginCommand: spec.loginCommand,
     })
   }
 
@@ -75,7 +75,7 @@ export class GeminiCliProvider implements AgentProvider {
   }
 
   attachMcp(mcpServerName: string, mcpUrl: string): void {
-    installServerToAgent('gemini-cli', mcpServerName, mcpUrl)
+    installMcpServer('gemini-cli', mcpServerName, mcpUrl)
   }
 
   async executeTurn(
@@ -83,8 +83,9 @@ export class GeminiCliProvider implements AgentProvider {
     onEvent: (event: AgentStreamEvent) => void,
     signal?: AbortSignal
   ): Promise<void> {
-    const binary = resolveBinary('gemini')
-    if (!binary) throw new Error(`Gemini CLI is not installed. Run \`${INSTALL_CMD}\` first.`)
+    const spec = getCliProviderSpec('gemini-cli')
+    const binary = resolveCliBinary('gemini-cli')
+    if (!binary) throw new Error(`Gemini CLI is not installed. Run \`${spec.installCommand}\` first.`)
     this.attachMcp(req.mcpServerName, req.mcpUrl)
     const args = ['-p', composeTurnPrompt(req.systemContext, req.prompt), '--output-format', 'stream-json']
     if (req.autoApproveTools) args.push('--yolo')

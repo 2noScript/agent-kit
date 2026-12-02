@@ -1,3 +1,4 @@
+import { CATALOG } from '../catalog'
 import { AntigravityProvider } from './adapters/antigravity'
 import { ClaudeCodeProvider } from './adapters/claude'
 import { CodexProvider } from './adapters/codex'
@@ -23,11 +24,9 @@ const REGISTRY: readonly AgentProvider[] = [
   new OpenCodeProvider(),
   new GeminiCliProvider(),
   new GrokCliProvider(),
-  new HttpProvider('openai', 'OpenAI API', 'gpt-4o-mini', true),
-  new HttpProvider('anthropic', 'Anthropic API', 'claude-3-5-sonnet-latest', true),
-  new HttpProvider('gemini', 'Google Gemini API', 'gemini-2.0-flash', true),
-  new HttpProvider('grok', 'xAI Grok API', 'grok-3', true),
-  new HttpProvider('custom', 'Custom OpenAI-Compatible', 'gpt-4o-mini', false),
+  ...CATALOG.httpProviders.map(
+    (spec) => new HttpProvider(spec.id, spec.displayName, spec.defaultModel, spec.requiresApiKey)
+  ),
 ]
 
 /** Resolve a registered provider strictly by canonical ID (zero fallback across providers). */
@@ -40,7 +39,7 @@ export function getProvider(id: string): AgentProvider {
   return found
 }
 
-export async function listProviderStatuses(
+export async function listProviders(
   cfg: AgentProviderConfig,
   mcpServerName: string
 ): Promise<AgentProviderDescriptor[]> {

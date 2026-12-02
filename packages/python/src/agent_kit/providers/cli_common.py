@@ -6,7 +6,13 @@ import sys
 from collections.abc import Callable, Iterable
 from pathlib import Path
 
+from ..catalog import get_cli_provider_spec
 from ..mcp_agents import is_agent_id_connected
+
+
+def resolve_cli_binary(provider_id: str) -> str | None:
+    spec = get_cli_provider_spec(provider_id)
+    return resolve_binary(spec["binary"], spec.get("extraDirs") or ())
 from .types import (
     AgentProviderCapabilities,
     AgentProviderDescriptor,

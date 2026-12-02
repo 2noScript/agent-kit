@@ -9,9 +9,10 @@ use serde_json::Value;
 use tokio::process::Command;
 use tokio::sync::{mpsc, watch};
 
+use crate::catalog::cli_provider;
 use crate::mcp_agents;
 use crate::providers::cli_common::{
-    compact_summary, resolve_binary, run_probe_command, run_streaming_cli,
+    compact_summary, resolve_cli_binary, run_probe_command, run_streaming_cli,
 };
 use crate::providers::provider::AgentProvider;
 use crate::providers::types::{
@@ -19,10 +20,6 @@ use crate::providers::types::{
     AgentProviderConfig, AgentProviderDescriptor, AgentQuotaSnapshot, AgentStreamEvent,
     AgentTurnRequest, ProviderAuthState, ProviderKind,
 };
-
-const GROK_EXTRA_DIRS: &[&str] = &["~/.grok/bin", "~/.local/bin"];
-const GROK_INSTALL_COMMAND: &str = "curl -fsSL https://x.ai/cli/install.sh | bash";
-const DEFAULT_GROK_CLI_MODEL: &str = "grok-4.6";
 
 #[derive(Default)]
 pub struct GrokCliProvider;
@@ -226,7 +223,7 @@ impl AgentProvider for GrokCliProvider {
     }
 
     fn display_name(&self) -> &'static str {
-        "Grok CLI"
+        &cli_provider("grok-cli").display_name
     }
 
     fn kind(&self) -> ProviderKind {
@@ -252,11 +249,12 @@ impl AgentProvider for GrokCliProvider {
         let display_name = self.display_name().to_string();
         let capabilities = self.capabilities();
         let mcp_attached = mcp_agents::is_agent_id_connected("grok-cli", mcp_server_name);
+        let spec = cli_provider("grok-cli");
         let default_model =
-            read_configured_grok_default_model().unwrap_or_else(|| DEFAULT_GROK_CLI_MODEL.to_string());
+            read_configured_grok_default_model().unwrap_or_else(|| spec.default_model.clone());
 
         Box::pin(async move {
-            let Some(binary) = resolve_binary("grok", GROK_EXTRA_DIRS) else {
+            let Some(binary) = resolve_cli_binary("grok-cli") else {
                 return AgentProviderDescriptor {
                     id,
                     display_name,
@@ -266,8 +264,8 @@ impl AgentProvider for GrokCliProvider {
                     mcp_attached,
                     status_detail: "Grok CLI not found on this machine".to_string(),
                     default_model,
-                    install_command: Some(GROK_INSTALL_COMMAND.to_string()),
-                    login_command: Some("grok login".to_string()),
+                    install_command: Some(spec.install_command.clone()),
+                    login_command: Some(spec.login_command.clone()),
                     capabilities,
                 };
             };
@@ -300,8 +298,8 @@ impl AgentProvider for GrokCliProvider {
                 mcp_attached,
                 status_detail,
                 default_model,
-                install_command: Some(GROK_INSTALL_COMMAND.to_string()),
-                login_command: Some("grok login".to_string()),
+                install_command: Some(spec.install_command.clone()),
+                login_command: Some(spec.login_command.clone()),
                 capabilities,
             }
         })
@@ -312,7 +310,7 @@ impl AgentProvider for GrokCliProvider {
         _cfg: &'a AgentProviderConfig,
     ) -> BoxFuture<'a, Result<Vec<AgentModelOption>, String>> {
         Box::pin(async move {
-            let binary = resolve_binary("grok", GROK_EXTRA_DIRS)
+            let binary = resolve_cli_binary("grok-cli")
                 .ok_or_else(|| "Grok CLI is not installed".to_string())?;
             let out = run_probe_command(&binary, &["models"], Duration::from_secs(5)).await?;
             if !out.status.success() {
@@ -341,7 +339,7 @@ impl AgentProvider for GrokCliProvider {
     }
 
     fn attach_mcp(&self, mcp_server_name: &str, mcp_url: &str) -> Result<(), String> {
-        mcp_agents::install_server_to_agent("grok-cli", mcp_server_name, mcp_url)
+        mcp_agents::install_mcp_server("grok-cli", mcp_server_name, mcp_url)
     }
 
     fn execute_turn<'a>(
@@ -351,8 +349,12 @@ impl AgentProvider for GrokCliProvider {
         cancel: watch::Receiver<bool>,
     ) -> BoxFuture<'a, Result<(), String>> {
         Box::pin(async move {
-            let binary = resolve_binary("grok", GROK_EXTRA_DIRS).ok_or_else(|| {
-                format!("Grok CLI is not installed. Run `{GROK_INSTALL_COMMAND}` first.")
+            let spec = cli_provider("grok-cli");
+            let binary = resolve_cli_binary("grok-cli").ok_or_else(|| {
+                format!(
+                    "Grok CLI is not installed. Run `{}` first.",
+                    spec.install_command
+                )
             })?;
 
             self.attach_mcp(&req.mcp_server_name, &req.mcp_url)?;

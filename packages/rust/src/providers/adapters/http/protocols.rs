@@ -94,17 +94,23 @@ fn normalized_base_url(raw: &str, default_base: &str) -> String {
     }
 }
 
+fn catalog_base_url(provider_id: &str) -> &'static str {
+    crate::catalog::http_provider(provider_id)
+        .and_then(|p| p.default_base_url.as_deref())
+        .expect("HTTP provider default base URL missing from catalog.json")
+}
+
 struct OpenAiProtocol {
-    default_base_url: &'static str,
+    provider_id: &'static str,
 }
 struct AnthropicProtocol;
 struct GeminiProtocol;
 
 static OPENAI_PROTOCOL: OpenAiProtocol = OpenAiProtocol {
-    default_base_url: "https://api.openai.com/v1",
+    provider_id: "openai",
 };
 static GROK_PROTOCOL: OpenAiProtocol = OpenAiProtocol {
-    default_base_url: "https://api.x.ai/v1",
+    provider_id: "grok",
 };
 static ANTHROPIC_PROTOCOL: AnthropicProtocol = AnthropicProtocol;
 static GEMINI_PROTOCOL: GeminiProtocol = GeminiProtocol;
@@ -115,7 +121,7 @@ impl HttpProtocol for OpenAiProtocol {
         client: &reqwest::Client,
         cfg: &AgentProviderConfig,
     ) -> reqwest::RequestBuilder {
-        let base = normalized_base_url(&cfg.base_url, self.default_base_url);
+        let base = normalized_base_url(&cfg.base_url, catalog_base_url(self.provider_id));
         let mut req = client.get(format!("{base}/models"));
         if !cfg.api_key.trim().is_empty() {
             req = req.bearer_auth(&cfg.api_key);
@@ -139,7 +145,7 @@ impl HttpProtocol for OpenAiProtocol {
         system_prompt: &str,
         user_prompt: &str,
     ) -> reqwest::RequestBuilder {
-        let base = normalized_base_url(&cfg.base_url, self.default_base_url);
+        let base = normalized_base_url(&cfg.base_url, catalog_base_url(self.provider_id));
         let mut payload = json!({
             "model": cfg.model,
             "response_format": { "type": "json_object" },
@@ -172,7 +178,7 @@ impl HttpProtocol for OpenAiProtocol {
 impl AnthropicProtocol {
     fn base_url(raw: &str) -> String {
         let stripped = raw.trim().trim_end_matches('/').trim_end_matches("/v1");
-        normalized_base_url(stripped, "https://api.anthropic.com")
+        normalized_base_url(stripped, catalog_base_url("anthropic"))
     }
 }
 
@@ -232,10 +238,7 @@ impl HttpProtocol for GeminiProtocol {
         client: &reqwest::Client,
         cfg: &AgentProviderConfig,
     ) -> reqwest::RequestBuilder {
-        let base = normalized_base_url(
-            &cfg.base_url,
-            "https://generativelanguage.googleapis.com/v1beta",
-        );
+        let base = normalized_base_url(&cfg.base_url, catalog_base_url("gemini"));
         client.get(format!("{base}/models?key={}", cfg.api_key))
     }
 
@@ -293,10 +296,7 @@ impl HttpProtocol for GeminiProtocol {
         system_prompt: &str,
         user_prompt: &str,
     ) -> reqwest::RequestBuilder {
-        let base = normalized_base_url(
-            &cfg.base_url,
-            "https://generativelanguage.googleapis.com/v1beta",
-        );
+        let base = normalized_base_url(&cfg.base_url, catalog_base_url("gemini"));
         client
             .post(format!("{base}/models/{}:generateContent?key={}", cfg.model, cfg.api_key))
             .json(&json!({

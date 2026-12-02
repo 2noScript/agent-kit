@@ -21,44 +21,23 @@ static PROVIDERS: OnceLock<Vec<Box<dyn AgentProvider>>> = OnceLock::new();
 /// Adding a new platform means adding one file under `adapters/` and one entry here.
 fn registry() -> &'static [Box<dyn AgentProvider>] {
     PROVIDERS.get_or_init(|| {
-        vec![
+        let mut items: Vec<Box<dyn AgentProvider>> = vec![
             Box::new(ClaudeCodeProvider::new()),
             Box::new(CodexProvider::new()),
             Box::new(AntigravityProvider::new()),
             Box::new(OpenCodeProvider::new()),
             Box::new(GeminiCliProvider::new()),
             Box::new(GrokCliProvider::new()),
-            Box::new(HttpProvider::new(
-                "openai",
-                "OpenAI API",
-                "gpt-4o-mini",
-                true,
-            )),
-            Box::new(HttpProvider::new(
-                "anthropic",
-                "Anthropic API",
-                "claude-3-5-sonnet-latest",
-                true,
-            )),
-            Box::new(HttpProvider::new(
-                "gemini",
-                "Google Gemini API",
-                "gemini-2.0-flash",
-                true,
-            )),
-            Box::new(HttpProvider::new(
-                "grok",
-                "xAI Grok API",
-                "grok-3",
-                true,
-            )),
-            Box::new(HttpProvider::new(
-                "custom",
-                "Custom OpenAI-Compatible",
-                "gpt-4o-mini",
-                false,
-            )),
-        ]
+        ];
+        for spec in &crate::catalog::catalog().http_providers {
+            items.push(Box::new(HttpProvider::new(
+                &spec.id,
+                &spec.display_name,
+                &spec.default_model,
+                spec.requires_api_key,
+            )));
+        }
+        items
     })
 }
 
@@ -73,7 +52,7 @@ pub fn get_provider(id: &str) -> Result<&'static dyn AgentProvider, String> {
 }
 
 /// Inspect live status for every registered platform through the unified trait.
-pub async fn list_provider_statuses(
+pub async fn list_providers(
     cfg: &AgentProviderConfig,
     mcp_server_name: &str,
 ) -> Vec<AgentProviderDescriptor> {

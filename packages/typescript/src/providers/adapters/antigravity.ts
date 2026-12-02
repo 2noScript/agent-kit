@@ -1,14 +1,15 @@
 import { existsSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
-import { installServerToAgent } from '../../mcp-agents'
+import { getCliProviderSpec } from '../../catalog'
+import { installMcpServer } from '../../mcp-agents'
 import {
   CLI_CAPABILITIES,
   compactSummary,
   composeTurnPrompt,
   failCliTurn,
   makeCliDescriptor,
-  resolveBinary,
+  resolveCliBinary,
   runProbeCommand,
   runStreamingCli,
 } from '../cli-common'
@@ -22,9 +23,6 @@ import type {
   AgentTurnRequest,
 } from '../types'
 
-const AGY_EXTRA_DIRS = ['~/.local/bin', '~/.antigravity/bin']
-const INSTALL_CMD = 'curl -fsSL https://antigravity.google/cli/install.sh | bash'
-
 function hasAntigravityProfile(): boolean {
   const root = join(homedir(), '.gemini')
   return (
@@ -36,41 +34,42 @@ function hasAntigravityProfile(): boolean {
 
 export class AntigravityProvider implements AgentProvider {
   id = () => 'antigravity'
-  displayName = () => 'Antigravity'
+  displayName = () => getCliProviderSpec('antigravity').displayName
   kind = () => 'external_cli' as const
   capabilities = () => CLI_CAPABILITIES
 
   async inspectStatus(_cfg: AgentProviderConfig, mcpServerName: string): Promise<AgentProviderDescriptor> {
-    const binary = resolveBinary('agy', AGY_EXTRA_DIRS)
+    const spec = getCliProviderSpec('antigravity')
+    const binary = resolveCliBinary('antigravity')
     if (!binary) {
       return makeCliDescriptor({
         id: 'antigravity',
-        displayName: 'Antigravity',
+        displayName: spec.displayName,
         mcpServerName,
         authState: 'not_installed',
         binaryPath: null,
         statusDetail: 'Antigravity CLI (`agy`) not found on this machine',
-        defaultModel: '',
-        installCommand: INSTALL_CMD,
-        loginCommand: 'agy auth login',
+        defaultModel: spec.defaultModel,
+        installCommand: spec.installCommand,
+        loginCommand: spec.loginCommand,
       })
     }
     const ready = hasAntigravityProfile()
     return makeCliDescriptor({
       id: 'antigravity',
-      displayName: 'Antigravity',
+      displayName: spec.displayName,
       mcpServerName,
       authState: ready ? 'ready' : 'not_authenticated',
       binaryPath: binary,
-      statusDetail: ready ? 'Antigravity profile detected' : 'Sign in via `agy auth login`',
-      defaultModel: '',
-      installCommand: INSTALL_CMD,
-      loginCommand: 'agy auth login',
+      statusDetail: ready ? 'Antigravity profile detected' : 'Sign in via `agy acp --login`',
+      defaultModel: spec.defaultModel,
+      installCommand: spec.installCommand,
+      loginCommand: spec.loginCommand,
     })
   }
 
   async listModels(): Promise<AgentModelOption[]> {
-    const binary = resolveBinary('agy', AGY_EXTRA_DIRS)
+    const binary = resolveCliBinary('antigravity')
     if (!binary) throw new Error('Antigravity CLI (`agy`) is not installed')
     const out = await runProbeCommand(binary, ['models', 'list'], 6_000)
     const models: AgentModelOption[] = []
@@ -97,7 +96,7 @@ export class AntigravityProvider implements AgentProvider {
   }
 
   attachMcp(mcpServerName: string, mcpUrl: string): void {
-    installServerToAgent('antigravity', mcpServerName, mcpUrl)
+    installMcpServer('antigravity', mcpServerName, mcpUrl)
   }
 
   async executeTurn(
@@ -105,9 +104,10 @@ export class AntigravityProvider implements AgentProvider {
     onEvent: (event: AgentStreamEvent) => void,
     signal?: AbortSignal
   ): Promise<void> {
-    const binary = resolveBinary('agy', AGY_EXTRA_DIRS)
+    const spec = getCliProviderSpec('antigravity')
+    const binary = resolveCliBinary('antigravity')
     if (!binary) {
-      throw new Error(`Antigravity CLI (\`agy\`) is not installed. Run \`${INSTALL_CMD}\` first.`)
+      throw new Error(`Antigravity CLI (\`agy\`) is not installed. Run \`${spec.installCommand}\` first.`)
     }
     this.attachMcp(req.mcpServerName, req.mcpUrl)
     const args = ['-p', '--output-format', 'stream-json']

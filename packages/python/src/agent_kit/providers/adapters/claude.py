@@ -8,13 +8,14 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from ...mcp_agents import install_server_to_agent
+from ...catalog import get_cli_provider_spec
+from ...mcp_agents import install_mcp_server
 from ..cli_common import (
     CLI_CAPABILITIES,
     compact_summary,
     fail_cli_turn,
     make_cli_descriptor,
-    resolve_binary,
+    resolve_cli_binary,
     run_probe_command,
     run_streaming_cli,
 )
@@ -35,9 +36,6 @@ from ..types import (
     StepEvent,
     compute_tokens_per_sec,
 )
-
-_CLAUDE_EXTRA_DIRS = ("~/.claude/local", "~/.local/bin")
-_INSTALL_CMD = "curl -fsSL https://claude.ai/install.sh | bash"
 
 
 @dataclass(slots=True)
@@ -136,7 +134,7 @@ class ClaudeCodeProvider:
         return "claude-code"
 
     def display_name(self) -> str:
-        return "Claude Code"
+        return get_cli_provider_spec("claude-code")["displayName"]
 
     def kind(self) -> ProviderKind:
         return ProviderKind.EXTERNAL_CLI
@@ -149,18 +147,19 @@ class ClaudeCodeProvider:
         cfg: AgentProviderConfig,
         mcp_server_name: str,
     ) -> AgentProviderDescriptor:
-        binary = resolve_binary("claude", _CLAUDE_EXTRA_DIRS)
+        spec = get_cli_provider_spec("claude-code")
+        binary = resolve_cli_binary("claude-code")
         if not binary:
             return make_cli_descriptor(
                 id="claude-code",
-                display_name="Claude Code",
+                display_name=spec["displayName"],
                 mcp_server_name=mcp_server_name,
                 auth_state=ProviderAuthState.NOT_INSTALLED,
                 binary_path=None,
                 status_detail="Claude Code CLI not found on this machine",
-                default_model="sonnet",
-                install_command=_INSTALL_CMD,
-                login_command="claude auth login",
+                default_model=spec["defaultModel"],
+                install_command=spec["installCommand"],
+                login_command=spec["loginCommand"],
             )
         auth_state = ProviderAuthState.NOT_AUTHENTICATED
         status_detail = "Run `claude auth login` in terminal"
@@ -178,14 +177,14 @@ class ClaudeCodeProvider:
             status_detail = str(exc)
         return make_cli_descriptor(
             id="claude-code",
-            display_name="Claude Code",
+            display_name=spec["displayName"],
             mcp_server_name=mcp_server_name,
             auth_state=auth_state,
             binary_path=binary,
             status_detail=status_detail,
-            default_model="sonnet",
-            install_command=_INSTALL_CMD,
-            login_command="claude auth login",
+            default_model=spec["defaultModel"],
+            install_command=spec["installCommand"],
+            login_command=spec["loginCommand"],
         )
 
     def list_models(self, cfg: AgentProviderConfig) -> list[AgentModelOption]:
@@ -204,7 +203,7 @@ class ClaudeCodeProvider:
         return cached
 
     def attach_mcp(self, mcp_server_name: str, mcp_url: str) -> None:
-        install_server_to_agent("claude-code", mcp_server_name, mcp_url)
+        install_mcp_server("claude-code", mcp_server_name, mcp_url)
 
     def execute_turn(
         self,
@@ -212,9 +211,10 @@ class ClaudeCodeProvider:
         on_event: Callable[[AgentStreamEvent], None],
         cancelled: Callable[[], bool] | None = None,
     ) -> None:
-        binary = resolve_binary("claude", _CLAUDE_EXTRA_DIRS)
+        spec = get_cli_provider_spec("claude-code")
+        binary = resolve_cli_binary("claude-code")
         if not binary:
-            raise RuntimeError(f"Claude Code CLI is not installed. Run `{_INSTALL_CMD}` first.")
+            raise RuntimeError(f"Claude Code CLI is not installed. Run `{spec['installCommand']}` first.")
         work_dir = Path(req.working_dir)
         work_dir.mkdir(parents=True, exist_ok=True)
         mcp_file = work_dir / f"claude-mcp-{req.turn_id}.json"

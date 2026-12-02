@@ -6,9 +6,10 @@ use serde_json::Value;
 use tokio::process::Command;
 use tokio::sync::{mpsc, watch};
 
+use crate::catalog::cli_provider;
 use crate::mcp_agents;
 use crate::providers::cli_common::{
-    compact_summary, resolve_binary, run_probe_command, run_streaming_cli,
+    compact_summary, resolve_cli_binary, run_probe_command, run_streaming_cli,
 };
 use crate::providers::provider::AgentProvider;
 use crate::providers::types::{
@@ -16,8 +17,6 @@ use crate::providers::types::{
     AgentProviderCapabilities, AgentProviderConfig, AgentProviderDescriptor, AgentQuotaSnapshot,
     AgentStreamEvent, AgentTurnRequest, ProviderAuthState, ProviderKind,
 };
-
-const OPENCODE_EXTRA_DIRS: &[&str] = &["~/.opencode/bin", "~/.local/bin"];
 
 #[derive(Default)]
 pub struct OpenCodeProvider;
@@ -43,7 +42,7 @@ impl AgentProvider for OpenCodeProvider {
     }
 
     fn display_name(&self) -> &'static str {
-        "OpenCode"
+        &cli_provider("opencode").display_name
     }
 
     fn kind(&self) -> ProviderKind {
@@ -69,9 +68,10 @@ impl AgentProvider for OpenCodeProvider {
         let display_name = self.display_name().to_string();
         let capabilities = self.capabilities();
         let mcp_attached = mcp_agents::is_agent_id_connected("opencode", mcp_server_name);
+        let spec = cli_provider("opencode");
 
         Box::pin(async move {
-            match resolve_binary("opencode", OPENCODE_EXTRA_DIRS) {
+            match resolve_cli_binary("opencode") {
                 Some(binary) => AgentProviderDescriptor {
                     id,
                     display_name,
@@ -80,9 +80,9 @@ impl AgentProvider for OpenCodeProvider {
                     binary_path: Some(binary.to_string_lossy().into_owned()),
                     mcp_attached,
                     status_detail: "OpenCode CLI ready (built-in or configured provider)".to_string(),
-                    default_model: String::new(),
-                    install_command: Some("curl -fsSL https://opencode.ai/install | bash".to_string()),
-                    login_command: Some("opencode auth login".to_string()),
+                    default_model: spec.default_model.clone(),
+                    install_command: Some(spec.install_command.clone()),
+                    login_command: Some(spec.login_command.clone()),
                     capabilities,
                 },
                 None => AgentProviderDescriptor {
@@ -93,9 +93,9 @@ impl AgentProvider for OpenCodeProvider {
                     binary_path: None,
                     mcp_attached,
                     status_detail: "OpenCode CLI not found on this machine".to_string(),
-                    default_model: String::new(),
-                    install_command: Some("curl -fsSL https://opencode.ai/install | bash".to_string()),
-                    login_command: Some("opencode auth login".to_string()),
+                    default_model: spec.default_model.clone(),
+                    install_command: Some(spec.install_command.clone()),
+                    login_command: Some(spec.login_command.clone()),
                     capabilities,
                 },
             }
@@ -107,7 +107,7 @@ impl AgentProvider for OpenCodeProvider {
         _cfg: &'a AgentProviderConfig,
     ) -> BoxFuture<'a, Result<Vec<AgentModelOption>, String>> {
         Box::pin(async move {
-            let binary = resolve_binary("opencode", OPENCODE_EXTRA_DIRS)
+            let binary = resolve_cli_binary("opencode")
                 .ok_or_else(|| "OpenCode CLI is not installed".to_string())?;
             let out = run_probe_command(&binary, &["models"], Duration::from_secs(5)).await?;
             let stdout = String::from_utf8_lossy(&out.stdout);
@@ -145,7 +145,7 @@ impl AgentProvider for OpenCodeProvider {
     }
 
     fn attach_mcp(&self, mcp_server_name: &str, mcp_url: &str) -> Result<(), String> {
-        mcp_agents::install_server_to_agent("opencode", mcp_server_name, mcp_url)
+        mcp_agents::install_mcp_server("opencode", mcp_server_name, mcp_url)
     }
 
     fn execute_turn<'a>(
@@ -155,8 +155,12 @@ impl AgentProvider for OpenCodeProvider {
         cancel: watch::Receiver<bool>,
     ) -> BoxFuture<'a, Result<(), String>> {
         Box::pin(async move {
-            let binary = resolve_binary("opencode", OPENCODE_EXTRA_DIRS).ok_or_else(|| {
-                "OpenCode CLI is not installed. Run `curl -fsSL https://opencode.ai/install | bash` first.".to_string()
+            let spec = cli_provider("opencode");
+            let binary = resolve_cli_binary("opencode").ok_or_else(|| {
+                format!(
+                    "OpenCode CLI is not installed. Run `{}` first.",
+                    spec.install_command
+                )
             })?;
 
             let _ = self.attach_mcp(&req.mcp_server_name, &req.mcp_url);

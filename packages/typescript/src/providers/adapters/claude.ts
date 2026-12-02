@@ -1,12 +1,13 @@
 import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { installServerToAgent } from '../../mcp-agents'
+import { getCliProviderSpec } from '../../catalog'
+import { installMcpServer } from '../../mcp-agents'
 import {
   CLI_CAPABILITIES,
   compactSummary,
   failCliTurn,
   makeCliDescriptor,
-  resolveBinary,
+  resolveCliBinary,
   runProbeCommand,
   runStreamingCli,
 } from '../cli-common'
@@ -21,28 +22,26 @@ import {
   type AgentTurnRequest,
 } from '../types'
 
-const CLAUDE_EXTRA_DIRS = ['~/.claude/local', '~/.local/bin']
-const INSTALL_CMD = 'curl -fsSL https://claude.ai/install.sh | bash'
-
 export class ClaudeCodeProvider implements AgentProvider {
   id = () => 'claude-code'
-  displayName = () => 'Claude Code'
+  displayName = () => getCliProviderSpec('claude-code').displayName
   kind = () => 'external_cli' as const
   capabilities = () => CLI_CAPABILITIES
 
   async inspectStatus(_cfg: AgentProviderConfig, mcpServerName: string): Promise<AgentProviderDescriptor> {
-    const binary = resolveBinary('claude', CLAUDE_EXTRA_DIRS)
+    const spec = getCliProviderSpec('claude-code')
+    const binary = resolveCliBinary('claude-code')
     if (!binary) {
       return makeCliDescriptor({
         id: 'claude-code',
-        displayName: 'Claude Code',
+        displayName: spec.displayName,
         mcpServerName,
         authState: 'not_installed',
         binaryPath: null,
         statusDetail: 'Claude Code CLI not found on this machine',
-        defaultModel: 'sonnet',
-        installCommand: INSTALL_CMD,
-        loginCommand: 'claude auth login',
+        defaultModel: spec.defaultModel,
+        installCommand: spec.installCommand,
+        loginCommand: spec.loginCommand,
       })
     }
     let authState: AgentProviderDescriptor['authState'] = 'not_authenticated'
@@ -63,14 +62,14 @@ export class ClaudeCodeProvider implements AgentProvider {
     }
     return makeCliDescriptor({
       id: 'claude-code',
-      displayName: 'Claude Code',
+      displayName: spec.displayName,
       mcpServerName,
       authState,
       binaryPath: binary,
       statusDetail,
-      defaultModel: 'sonnet',
-      installCommand: INSTALL_CMD,
-      loginCommand: 'claude auth login',
+      defaultModel: spec.defaultModel,
+      installCommand: spec.installCommand,
+      loginCommand: spec.loginCommand,
     })
   }
 
@@ -88,7 +87,7 @@ export class ClaudeCodeProvider implements AgentProvider {
   }
 
   attachMcp(mcpServerName: string, mcpUrl: string): void {
-    installServerToAgent('claude-code', mcpServerName, mcpUrl)
+    installMcpServer('claude-code', mcpServerName, mcpUrl)
   }
 
   async executeTurn(
@@ -96,9 +95,10 @@ export class ClaudeCodeProvider implements AgentProvider {
     onEvent: (event: AgentStreamEvent) => void,
     signal?: AbortSignal
   ): Promise<void> {
-    const binary = resolveBinary('claude', CLAUDE_EXTRA_DIRS)
+    const spec = getCliProviderSpec('claude-code')
+    const binary = resolveCliBinary('claude-code')
     if (!binary) {
-      throw new Error(`Claude Code CLI is not installed. Run \`${INSTALL_CMD}\` first.`)
+      throw new Error(`Claude Code CLI is not installed. Run \`${spec.installCommand}\` first.`)
     }
     mkdirSync(req.workingDir, { recursive: true })
     const mcpFile = join(req.workingDir, `claude-mcp-${req.turnId}.json`)

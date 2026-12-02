@@ -1,3 +1,4 @@
+mod catalog;
 mod client;
 pub mod console;
 pub mod human_input;

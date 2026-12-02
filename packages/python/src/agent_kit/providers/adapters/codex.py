@@ -6,14 +6,15 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from ...mcp_agents import install_server_to_agent
+from ...catalog import get_cli_provider_spec
+from ...mcp_agents import install_mcp_server
 from ..cli_common import (
     CLI_CAPABILITIES,
     compact_summary,
     compose_turn_prompt,
     fail_cli_turn,
     make_cli_descriptor,
-    resolve_binary,
+    resolve_cli_binary,
     run_probe_command,
     run_streaming_cli,
 )
@@ -33,9 +34,6 @@ from ..types import (
     StepEvent,
 )
 
-_CODEX_EXTRA_DIRS = ("~/.local/bin", "/Applications/Codex.app/Contents/Resources")
-_INSTALL_CMD = "npm install -g @openai/codex"
-
 
 def _codex_home_dir() -> Path:
     custom = os.environ.get("CODEX_HOME", "").strip()
@@ -47,7 +45,7 @@ class CodexProvider:
         return "codex"
 
     def display_name(self) -> str:
-        return "Codex"
+        return get_cli_provider_spec("codex")["displayName"]
 
     def kind(self) -> ProviderKind:
         return ProviderKind.EXTERNAL_CLI
@@ -60,18 +58,19 @@ class CodexProvider:
         cfg: AgentProviderConfig,
         mcp_server_name: str,
     ) -> AgentProviderDescriptor:
-        binary = resolve_binary("codex", _CODEX_EXTRA_DIRS)
+        spec = get_cli_provider_spec("codex")
+        binary = resolve_cli_binary("codex")
         if not binary:
             return make_cli_descriptor(
                 id="codex",
-                display_name="Codex",
+                display_name=spec["displayName"],
                 mcp_server_name=mcp_server_name,
                 auth_state=ProviderAuthState.NOT_INSTALLED,
                 binary_path=None,
                 status_detail="Codex CLI not found on this machine",
                 default_model="gpt-5.4",
-                install_command=_INSTALL_CMD,
-                login_command="codex login",
+                install_command=spec["installCommand"],
+                login_command=spec["loginCommand"],
             )
         auth_state = ProviderAuthState.NOT_AUTHENTICATED
         status_detail = "Run `codex login` in terminal"
@@ -89,14 +88,14 @@ class CodexProvider:
             status_detail = str(exc)
         return make_cli_descriptor(
             id="codex",
-            display_name="Codex",
+            display_name=spec["displayName"],
             mcp_server_name=mcp_server_name,
             auth_state=auth_state,
             binary_path=binary,
             status_detail=status_detail,
             default_model="gpt-5.4",
-            install_command=_INSTALL_CMD,
-            login_command="codex login",
+            install_command=spec["installCommand"],
+            login_command=spec["loginCommand"],
         )
 
     def list_models(self, cfg: AgentProviderConfig) -> list[AgentModelOption]:
@@ -135,7 +134,7 @@ class CodexProvider:
         return cached
 
     def attach_mcp(self, mcp_server_name: str, mcp_url: str) -> None:
-        install_server_to_agent("codex", mcp_server_name, mcp_url)
+        install_mcp_server("codex", mcp_server_name, mcp_url)
 
     def execute_turn(
         self,
@@ -143,9 +142,10 @@ class CodexProvider:
         on_event: Callable[[AgentStreamEvent], None],
         cancelled: Callable[[], bool] | None = None,
     ) -> None:
-        binary = resolve_binary("codex", _CODEX_EXTRA_DIRS)
+        spec = get_cli_provider_spec("codex")
+        binary = resolve_cli_binary("codex")
         if not binary:
-            raise RuntimeError(f"Codex CLI is not installed. Run `{_INSTALL_CMD}` first.")
+            raise RuntimeError(f"Codex CLI is not installed. Run `{spec['installCommand']}` first.")
         prompt = compose_turn_prompt(req.system_context, req.prompt)
         args = [
             "exec",

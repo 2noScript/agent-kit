@@ -7,6 +7,12 @@ use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::Command;
 use tokio::sync::watch;
 
+pub fn resolve_cli_binary(provider_id: &str) -> Option<PathBuf> {
+    let spec = crate::catalog::cli_provider(provider_id);
+    let extra: Vec<&str> = spec.extra_dirs.iter().map(String::as_str).collect();
+    resolve_binary(&spec.binary, &extra)
+}
+
 /// Resolve a CLI binary from PATH and standard user install locations.
 ///
 /// Desktop GUI apps on macOS/Linux often inherit a minimal PATH, so we also check

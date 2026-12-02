@@ -7,6 +7,10 @@ This document defines the unified directory structure and conventions for every 
 ```text
 agent-kit/
 ├── README.md                  # Repository overview, package index, supported providers
+├── specs/
+│   └── catalog.json           # Single source of truth for MCP agents, OS paths, & provider metadata
+├── scripts/
+│   └── sync-catalog.sh        # Syncs specs/catalog.json into each package (`--check` for CI)
 ├── docs/
 │   └── package-structure.md   # This standard
 └── packages/
@@ -38,6 +42,8 @@ All languages mirror the same domain boundaries and keep provider logic inside `
 ```text
 src/                           # (`src/agent_kit/` for Python)
 ├── <entry>                    # lib.rs | index.ts | __init__.py (public re-exports only)
+├── catalog.json               # Embedded copy synced from `specs/catalog.json`
+├── catalog.*                  # Catalog loader and OS path template resolver
 ├── client.*                   # AgentClient facade and AgentToolHost multi-step loop
 ├── console.*                  # Operator Q&A, pause/resume, and activity feed
 ├── human_input.*              # Typing and hold tremor planners

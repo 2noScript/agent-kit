@@ -1,14 +1,15 @@
 import { existsSync, readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
-import { installServerToAgent } from '../../mcp-agents'
+import { getCliProviderSpec } from '../../catalog'
+import { installMcpServer } from '../../mcp-agents'
 import {
   CLI_CAPABILITIES,
   compactSummary,
   composeTurnPrompt,
   failCliTurn,
   makeCliDescriptor,
-  resolveBinary,
+  resolveCliBinary,
   runProbeCommand,
   runStreamingCli,
 } from '../cli-common'
@@ -22,32 +23,30 @@ import type {
   AgentTurnRequest,
 } from '../types'
 
-const CODEX_EXTRA_DIRS = ['~/.local/bin', '/Applications/Codex.app/Contents/Resources']
-const INSTALL_CMD = 'npm install -g @openai/codex'
-
 function codexHomeDir(): string {
   return process.env.CODEX_HOME?.trim() || join(homedir(), '.codex')
 }
 
 export class CodexProvider implements AgentProvider {
   id = () => 'codex'
-  displayName = () => 'Codex'
+  displayName = () => getCliProviderSpec('codex').displayName
   kind = () => 'external_cli' as const
   capabilities = () => CLI_CAPABILITIES
 
   async inspectStatus(_cfg: AgentProviderConfig, mcpServerName: string): Promise<AgentProviderDescriptor> {
-    const binary = resolveBinary('codex', CODEX_EXTRA_DIRS)
+    const spec = getCliProviderSpec('codex')
+    const binary = resolveCliBinary('codex')
     if (!binary) {
       return makeCliDescriptor({
         id: 'codex',
-        displayName: 'Codex',
+        displayName: spec.displayName,
         mcpServerName,
         authState: 'not_installed',
         binaryPath: null,
         statusDetail: 'Codex CLI not found on this machine',
         defaultModel: 'gpt-5.4',
-        installCommand: INSTALL_CMD,
-        loginCommand: 'codex login',
+        installCommand: spec.installCommand,
+        loginCommand: spec.loginCommand,
       })
     }
     let authState: AgentProviderDescriptor['authState'] = 'not_authenticated'
@@ -68,14 +67,14 @@ export class CodexProvider implements AgentProvider {
     }
     return makeCliDescriptor({
       id: 'codex',
-      displayName: 'Codex',
+      displayName: spec.displayName,
       mcpServerName,
       authState,
       binaryPath: binary,
       statusDetail,
       defaultModel: 'gpt-5.4',
-      installCommand: INSTALL_CMD,
-      loginCommand: 'codex login',
+      installCommand: spec.installCommand,
+      loginCommand: spec.loginCommand,
     })
   }
 
@@ -116,7 +115,7 @@ export class CodexProvider implements AgentProvider {
   }
 
   attachMcp(mcpServerName: string, mcpUrl: string): void {
-    installServerToAgent('codex', mcpServerName, mcpUrl)
+    installMcpServer('codex', mcpServerName, mcpUrl)
   }
 
   async executeTurn(
@@ -124,9 +123,10 @@ export class CodexProvider implements AgentProvider {
     onEvent: (event: AgentStreamEvent) => void,
     signal?: AbortSignal
   ): Promise<void> {
-    const binary = resolveBinary('codex', CODEX_EXTRA_DIRS)
+    const spec = getCliProviderSpec('codex')
+    const binary = resolveCliBinary('codex')
     if (!binary) {
-      throw new Error(`Codex CLI is not installed. Run \`${INSTALL_CMD}\` first.`)
+      throw new Error(`Codex CLI is not installed. Run \`${spec.installCommand}\` first.`)
     }
     const prompt = composeTurnPrompt(req.systemContext, req.prompt)
     const args = [

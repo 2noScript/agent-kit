@@ -4,14 +4,15 @@ import json
 from collections.abc import Callable
 from typing import Any
 
-from ...mcp_agents import install_server_to_agent
+from ...catalog import get_cli_provider_spec
+from ...mcp_agents import install_mcp_server
 from ..cli_common import (
     CLI_CAPABILITIES,
     compact_summary,
     compose_turn_prompt,
     fail_cli_turn,
     make_cli_descriptor,
-    resolve_binary,
+    resolve_cli_binary,
     run_probe_command,
     run_streaming_cli,
 )
@@ -31,16 +32,13 @@ from ..types import (
     StepEvent,
 )
 
-_OPENCODE_EXTRA_DIRS = ("~/.opencode/bin", "~/.local/bin")
-_INSTALL_CMD = "curl -fsSL https://opencode.ai/install | bash"
-
 
 class OpenCodeProvider:
     def id(self) -> str:
         return "opencode"
 
     def display_name(self) -> str:
-        return "OpenCode"
+        return get_cli_provider_spec("opencode")["displayName"]
 
     def kind(self) -> ProviderKind:
         return ProviderKind.EXTERNAL_CLI
@@ -53,21 +51,22 @@ class OpenCodeProvider:
         cfg: AgentProviderConfig,
         mcp_server_name: str,
     ) -> AgentProviderDescriptor:
-        binary = resolve_binary("opencode", _OPENCODE_EXTRA_DIRS)
+        spec = get_cli_provider_spec("opencode")
+        binary = resolve_cli_binary("opencode")
         return make_cli_descriptor(
             id="opencode",
-            display_name="OpenCode",
+            display_name=spec["displayName"],
             mcp_server_name=mcp_server_name,
             auth_state=ProviderAuthState.READY if binary else ProviderAuthState.NOT_INSTALLED,
             binary_path=binary,
             status_detail="OpenCode CLI ready" if binary else "OpenCode CLI not found on this machine",
-            default_model="",
-            install_command=_INSTALL_CMD,
-            login_command="opencode auth login",
+            default_model=spec["defaultModel"],
+            install_command=spec["installCommand"],
+            login_command=spec["loginCommand"],
         )
 
     def list_models(self, cfg: AgentProviderConfig) -> list[AgentModelOption]:
-        binary = resolve_binary("opencode", _OPENCODE_EXTRA_DIRS)
+        binary = resolve_cli_binary("opencode")
         if not binary:
             raise RuntimeError("OpenCode CLI is not installed")
         out = run_probe_command(binary, ["models"], 5.0)
@@ -84,7 +83,7 @@ class OpenCodeProvider:
         return cached
 
     def attach_mcp(self, mcp_server_name: str, mcp_url: str) -> None:
-        install_server_to_agent("opencode", mcp_server_name, mcp_url)
+        install_mcp_server("opencode", mcp_server_name, mcp_url)
 
     def execute_turn(
         self,
@@ -92,9 +91,10 @@ class OpenCodeProvider:
         on_event: Callable[[AgentStreamEvent], None],
         cancelled: Callable[[], bool] | None = None,
     ) -> None:
-        binary = resolve_binary("opencode", _OPENCODE_EXTRA_DIRS)
+        spec = get_cli_provider_spec("opencode")
+        binary = resolve_cli_binary("opencode")
         if not binary:
-            raise RuntimeError(f"OpenCode CLI is not installed. Run `{_INSTALL_CMD}` first.")
+            raise RuntimeError(f"OpenCode CLI is not installed. Run `{spec['installCommand']}` first.")
         self.attach_mcp(req.mcp_server_name, req.mcp_url)
         args = ["run", "--format", "json"]
         if req.model and req.model.strip():
