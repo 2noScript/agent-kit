@@ -8,6 +8,7 @@ import {
   composeTurnPrompt,
   failCliTurn,
   makeCliDescriptor,
+  requireCliBinaryForTurn,
   resolveCliBinary,
   runStreamingCli,
 } from '../cli-common'
@@ -86,9 +87,7 @@ export class GeminiCliProvider implements AgentProvider {
     onEvent: (event: AgentStreamEvent) => void,
     signal?: AbortSignal
   ): Promise<void> {
-    const spec = getCliProviderSpec('gemini-cli')
-    const binary = resolveCliBinary('gemini-cli')
-    if (!binary) throw new Error(`Gemini CLI is not installed. Run \`${spec.installCommand}\` first.`)
+    const binary = requireCliBinaryForTurn('gemini-cli', 'Gemini CLI', onEvent)
     const args = ['-p', composeTurnPrompt(req.systemContext, req.prompt), '--output-format', 'stream-json']
     if (req.autoApproveTools) args.push('--yolo')
     if (req.model?.trim()) args.push('-m', req.model.trim())

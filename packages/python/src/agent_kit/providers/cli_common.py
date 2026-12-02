@@ -7,21 +7,24 @@ from collections.abc import Callable, Iterable
 from pathlib import Path
 
 from ..catalog import get_cli_provider_spec
+from ..errors import AgentError
 from ..mcp_agents import is_agent_id_connected
 
 
 def resolve_cli_binary(provider_id: str) -> str | None:
     spec = get_cli_provider_spec(provider_id)
     return resolve_binary(spec["binary"], spec.get("extraDirs") or ())
+
+
 from .types import (
     AgentProviderCapabilities,
     AgentProviderDescriptor,
     AgentStreamEvent,
-    FailedEvent,
     ProviderAuthState,
     ProviderKind,
     QuotaUpdatedEvent,
     detect_quota_exhaustion_snapshot,
+    failed_stream_event,
 )
 
 CLI_CAPABILITIES = AgentProviderCapabilities(
@@ -176,17 +179,35 @@ def compose_turn_prompt(system_context: str, prompt: str) -> str:
     return f"{system_context}\n\nUser request:\n{prompt}" if system_context.strip() else prompt
 
 
+def require_cli_binary_for_turn(
+    provider_id: str,
+    label: str,
+    on_event: Callable[[AgentStreamEvent], None],
+) -> str:
+    binary = resolve_cli_binary(provider_id)
+    if binary:
+        return binary
+    spec = get_cli_provider_spec(provider_id)
+    err = AgentError.not_installed(
+        provider_id,
+        f"{label} is not installed. Run `{spec['installCommand']}` first.",
+    )
+    on_event(failed_stream_event(err))
+    raise err
+
+
 def fail_cli_turn(
     provider_id: str,
     model_id: str | None,
     error: str,
     on_event: Callable[[AgentStreamEvent], None],
 ) -> None:
-    snap = detect_quota_exhaustion_snapshot(provider_id, model_id, "cli_stream", error)
+    err = AgentError.from_cli_message(provider_id, error)
+    snap = detect_quota_exhaustion_snapshot(provider_id, model_id, "cli_stream", err.message)
     if snap is not None:
         on_event(QuotaUpdatedEvent(quota=snap))
-    on_event(FailedEvent(error=error))
-    raise RuntimeError(error)
+    on_event(failed_stream_event(err))
+    raise err
 
 
 def compact_summary(raw: str, max_len: int = 140) -> str:

@@ -13,12 +13,13 @@ use tokio::sync::{mpsc, watch, Mutex};
 use crate::catalog::cli_provider;
 use crate::mcp_agents;
 use crate::providers::cli_common::{
-    compact_summary, resolve_cli_binary, run_probe_command, run_streaming_cli,
+    compact_summary, fail_cli_turn, require_cli_binary_for_turn, resolve_cli_binary,
+    run_probe_command, run_streaming_cli,
 };
 use crate::providers::provider::AgentProvider;
 use crate::providers::types::{
-    compute_tokens_per_sec, detect_quota_exhaustion_snapshot, quota_snapshot_from_rate_limit_info,
-    quota_status_for_percent, AgentModelOption, AgentProviderCapabilities, AgentProviderConfig,
+    compute_tokens_per_sec, quota_snapshot_from_rate_limit_info, quota_status_for_percent,
+    AgentError, AgentModelOption, AgentProviderCapabilities, AgentProviderConfig,
     AgentProviderDescriptor, AgentQuotaSnapshot, AgentQuotaUsage, AgentQuotaWindow,
     AgentStreamEvent, AgentTurnRequest, ProviderAuthState, ProviderKind,
 };
@@ -723,14 +724,19 @@ impl AgentProvider for AntigravityProvider {
     fn list_models<'a>(
         &'a self,
         _cfg: &'a AgentProviderConfig,
-    ) -> BoxFuture<'a, Result<Vec<AgentModelOption>, String>> {
+    ) -> BoxFuture<'a, Result<Vec<AgentModelOption>, AgentError>> {
         Box::pin(async move {
             let binary = resolve_cli_binary("antigravity").ok_or_else(|| {
-                "Antigravity CLI (`agy`) is not installed".to_string()
+                AgentError::not_installed(
+                    "antigravity",
+                    "Antigravity CLI (`agy`) is not installed",
+                )
             })?;
             let (catalog_res, quota_res) =
                 tokio::join!(load_agy_catalog(&binary, false), load_agy_quota(&binary, false));
-            let mut options = catalog_res?.options;
+            let mut options = catalog_res
+                .map_err(|e| AgentError::from_cli_message("antigravity", &e))?
+                .options;
             if let Ok(ref quota_catalog) = quota_res {
                 for opt in &mut options {
                     if opt.quota.is_none() {
@@ -812,15 +818,9 @@ impl AgentProvider for AntigravityProvider {
         req: AgentTurnRequest,
         events: mpsc::UnboundedSender<AgentStreamEvent>,
         cancel: watch::Receiver<bool>,
-    ) -> BoxFuture<'a, Result<(), String>> {
+    ) -> BoxFuture<'a, Result<(), AgentError>> {
         Box::pin(async move {
-            let spec = cli_provider("antigravity");
-            let binary = resolve_cli_binary("antigravity").ok_or_else(|| {
-                format!(
-                    "Antigravity CLI (`agy`) is not installed. Run `{}` first.",
-                    spec.install_command
-                )
-            })?;
+            let binary = require_cli_binary_for_turn("antigravity", "Antigravity CLI (`agy`)", &events)?;
 
             let composed_prompt = if req.system_context.trim().is_empty() {
                 req.prompt.clone()
@@ -883,28 +883,20 @@ impl AgentProvider for AntigravityProvider {
             invalidate_agy_quota_cache().await;
 
             if let Some(err) = parse_state.result_error {
-                if let Some(snap) = detect_quota_exhaustion_snapshot(
+                return fail_cli_turn(
                     "antigravity",
                     parse_state.model_id.as_deref(),
-                    "cli_stream",
                     &err,
-                ) {
-                    let _ = events.send(AgentStreamEvent::QuotaUpdated { quota: snap });
-                }
-                let _ = events.send(AgentStreamEvent::Failed { error: err.clone() });
-                return Err(err);
+                    &events,
+                );
             }
             if let Err(err) = cli_res {
-                if let Some(snap) = detect_quota_exhaustion_snapshot(
+                return fail_cli_turn(
                     "antigravity",
                     parse_state.model_id.as_deref(),
-                    "cli_stream",
                     &err,
-                ) {
-                    let _ = events.send(AgentStreamEvent::QuotaUpdated { quota: snap });
-                }
-                let _ = events.send(AgentStreamEvent::Failed { error: err.clone() });
-                return Err(err);
+                    &events,
+                );
             }
 
             let final_answer = parse_state

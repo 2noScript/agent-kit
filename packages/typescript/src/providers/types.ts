@@ -1,3 +1,11 @@
+import {
+  looksLikeQuotaExhaustion,
+  type AgentError,
+  type AgentErrorCode,
+} from '../errors'
+
+export { type AgentErrorCode } from '../errors'
+
 export type ProviderKind = 'builtin_http' | 'external_cli'
 
 export type ProviderAuthState =
@@ -149,7 +157,29 @@ export type AgentStreamEvent =
   | { type: 'answer_delta'; text: string }
   | { type: 'quota_updated'; quota: AgentQuotaSnapshot }
   | { type: 'completed'; answer: string; sessionId: string | null }
-  | { type: 'failed'; error: string }
+  | {
+      type: 'failed'
+      error: string
+      code?: AgentErrorCode
+      message?: string
+      statusCode?: number | null
+      provider?: string | null
+      detail?: string | null
+      retryable?: boolean
+    }
+
+export function failedStreamEvent(err: AgentError): Extract<AgentStreamEvent, { type: 'failed' }> {
+  return {
+    type: 'failed',
+    error: err.message,
+    code: err.code,
+    message: err.message,
+    statusCode: err.statusCode,
+    provider: err.provider,
+    detail: err.detail,
+    retryable: err.retryable,
+  }
+}
 
 export function quotaStatusForPercent(
   remainingPercent: number | null,
@@ -245,18 +275,7 @@ export function detectQuotaExhaustionSnapshot(
   source: AgentQuotaSnapshot['source'],
   errText: string
 ): AgentQuotaSnapshot | null {
-  const lower = errText.toLowerCase()
-  const markers = [
-    'quota',
-    'rate limit',
-    'rate_limit',
-    'usage_limit',
-    'resource_exhausted',
-    '429',
-    'credit balance',
-    'limit reached',
-  ]
-  if (!markers.some((m) => lower.includes(m))) {
+  if (!looksLikeQuotaExhaustion(errText)) {
     return null
   }
   const now = Math.floor(Date.now() / 1000)

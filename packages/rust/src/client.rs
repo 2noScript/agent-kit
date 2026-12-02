@@ -10,6 +10,7 @@ use crate::mcp_agents::{
     McpInstallResult,
 };
 use crate::console::AgentConsole;
+use crate::error::{AgentError, AgentErrorCode};
 use crate::providers;
 use crate::providers::adapters::http::{complete_json, stream_llm_with_tools};
 use crate::providers::provider::AgentProvider;
@@ -18,6 +19,24 @@ use crate::providers::types::{
     AgentProviderDescriptor, AgentQuotaSnapshot, AgentStreamEvent, AgentToolCall, AgentTurnRequest,
     AgentTurnResult,
 };
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn map_mcp_error(agent_id: &str, msg: String) -> AgentError {
+    let lower = msg.to_lowercase();
+    let code = if lower.contains("unknown") {
+        AgentErrorCode::NotFound
+    } else if lower.contains("empty")
+        || lower.contains("invalid")
+        || lower.contains("missing")
+        || lower.contains("must ")
+        || lower.contains("required")
+    {
+        AgentErrorCode::InvalidRequest
+    } else {
+        AgentErrorCode::Upstream
+    };
+    AgentError::new(code, msg).with_provider(agent_id)
+}
 
 /// Host-supplied tool executor invoked automatically by `AgentClient::stream_llm` / `run_llm`
 /// when an HTTP LLM provider emits native function/tool calls.
@@ -77,7 +96,7 @@ impl AgentClient {
     }
 
     /// Resolves a registered provider strictly by canonical ID (no cross-provider fallback).
-    pub fn provider(&self, provider_id: &str) -> Result<&'static dyn AgentProvider, String> {
+    pub fn provider(&self, provider_id: &str) -> Result<&'static dyn AgentProvider, AgentError> {
         providers::get_provider(provider_id)
     }
 
@@ -86,7 +105,7 @@ impl AgentClient {
         &self,
         provider_id: &str,
         cfg: &AgentProviderConfig,
-    ) -> Result<AgentProviderDescriptor, String> {
+    ) -> Result<AgentProviderDescriptor, AgentError> {
         providers::inspect_provider(provider_id, cfg, &self.mcp_server_name).await
     }
 
@@ -103,7 +122,7 @@ impl AgentClient {
         &self,
         provider_id: &str,
         cfg: &AgentProviderConfig,
-    ) -> Result<Vec<AgentModelOption>, String> {
+    ) -> Result<Vec<AgentModelOption>, AgentError> {
         providers::list_provider_models(provider_id, cfg).await
     }
 
@@ -113,7 +132,7 @@ impl AgentClient {
         provider_id: &str,
         cfg: &AgentProviderConfig,
         cached: Option<&AgentQuotaSnapshot>,
-    ) -> Result<AgentQuotaSnapshot, String> {
+    ) -> Result<AgentQuotaSnapshot, AgentError> {
         providers::inspect_provider_quota(provider_id, cfg, cached).await
     }
 
@@ -129,12 +148,12 @@ impl AgentClient {
         &self,
         agent_id: &str,
         server_name: Option<&str>,
-    ) -> Result<bool, String> {
+    ) -> Result<bool, AgentError> {
         let name = server_name
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .unwrap_or(&self.mcp_server_name);
-        has_mcp_server(agent_id, name)
+        has_mcp_server(agent_id, name).map_err(|msg| map_mcp_error(agent_id, msg))
     }
 
     /// Installs or overwrites MCP server(s) in `agent_id` from a standard `.mcp.json` `{ "mcpServers": { ... } }` payload.
@@ -144,8 +163,8 @@ impl AgentClient {
         &self,
         agent_id: &str,
         mcp_config: &Value,
-    ) -> Result<McpInstallResult, String> {
-        install_mcp_server(agent_id, mcp_config)
+    ) -> Result<McpInstallResult, AgentError> {
+        install_mcp_server(agent_id, mcp_config).map_err(|msg| map_mcp_error(agent_id, msg))
     }
 
     /// Removes `server_name` (or this client's `mcp_server_name` when `None`) from `agent_id` config.
@@ -154,12 +173,12 @@ impl AgentClient {
         &self,
         agent_id: &str,
         server_name: Option<&str>,
-    ) -> Result<(), String> {
+    ) -> Result<(), AgentError> {
         let name = server_name
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .unwrap_or(&self.mcp_server_name);
-        uninstall_mcp_server(agent_id, name)
+        uninstall_mcp_server(agent_id, name).map_err(|msg| map_mcp_error(agent_id, msg))
     }
 
     /// Executes a single JSON-mode HTTP completion using the configured HTTP provider.
@@ -169,7 +188,7 @@ impl AgentClient {
         system_prompt: &str,
         user_prompt: &str,
         session_id: Option<&str>,
-    ) -> Result<(Value, AgentQuotaSnapshot), String> {
+    ) -> Result<(Value, AgentQuotaSnapshot), AgentError> {
         complete_json(&self.http, cfg, system_prompt, user_prompt, session_id).await
     }
 
@@ -181,7 +200,7 @@ impl AgentClient {
         executor: Option<&dyn AgentToolExecutor>,
         events: mpsc::UnboundedSender<AgentStreamEvent>,
         cancel: watch::Receiver<bool>,
-    ) -> Result<AgentTurnResult, String> {
+    ) -> Result<AgentTurnResult, AgentError> {
         stream_llm_with_tools(&self.http, cfg, req, executor, events, cancel).await
     }
 
@@ -191,7 +210,7 @@ impl AgentClient {
         cfg: &AgentProviderConfig,
         req: AgentLlmRequest,
         executor: Option<&dyn AgentToolExecutor>,
-    ) -> Result<AgentTurnResult, String> {
+    ) -> Result<AgentTurnResult, AgentError> {
         let (tx, _rx) = mpsc::unbounded_channel();
         let (_cancel_tx, cancel_rx) = watch::channel(false);
         self.stream_llm(cfg, req, executor, tx, cancel_rx).await
@@ -204,11 +223,17 @@ impl AgentClient {
         mut req: AgentTurnRequest,
         events: mpsc::UnboundedSender<AgentStreamEvent>,
         cancel: watch::Receiver<bool>,
-    ) -> Result<(), String> {
+    ) -> Result<(), AgentError> {
         if req.working_dir.as_os_str().is_empty() {
             req.working_dir = PathBuf::from(".");
         }
-        let provider = self.provider(provider_id)?;
+        let provider = match self.provider(provider_id) {
+            Ok(p) => p,
+            Err(err) => {
+                let _ = events.send(AgentStreamEvent::failed(&err));
+                return Err(err);
+            }
+        };
         provider.execute_turn(req, events, cancel).await
     }
 
@@ -217,7 +242,7 @@ impl AgentClient {
         &self,
         provider_id: &str,
         req: AgentTurnRequest,
-    ) -> Result<AgentTurnResult, String> {
+    ) -> Result<AgentTurnResult, AgentError> {
         let fallback_sid = req
             .session_id
             .as_deref()
@@ -253,12 +278,17 @@ impl AgentClient {
                 } => {
                     completed = Some((answer, sid.or(session_id.take())));
                 }
-                AgentStreamEvent::Failed { error } => return Err(error),
+                AgentStreamEvent::Failed { .. } => {
+                    return Err(ev.into_agent_error().unwrap_or_else(|| {
+                        AgentError::upstream(provider_id, "Provider turn failed")
+                    }));
+                }
                 AgentStreamEvent::Step { .. } | AgentStreamEvent::AnswerDelta { .. } => {}
             }
         }
-        let (answer, sid) =
-            completed.ok_or_else(|| "Provider turn finished without completion event".to_string())?;
+        let (answer, sid) = completed.ok_or_else(|| {
+            AgentError::upstream(provider_id, "Provider turn finished without completion event")
+        })?;
         let final_sid = sid
             .or(session_id)
             .or(fallback_sid)

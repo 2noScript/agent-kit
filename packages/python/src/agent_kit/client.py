@@ -3,7 +3,10 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import Any
 
+from dataclasses import replace
+
 from .console import AgentConsole
+from .errors import AgentError
 from .mcp_agents import (
     McpAgentInfo,
     McpInstallResult,
@@ -104,7 +107,14 @@ class AgentClient:
     ) -> None:
         working_dir = req.working_dir.strip() or "."
         normalized = replace(req, working_dir=working_dir)
-        self.provider(provider_id).execute_turn(normalized, on_event, cancelled)
+        try:
+            provider = self.provider(provider_id)
+        except KeyError as exc:
+            err = AgentError.not_found(provider_id, str(exc).strip("'\""))
+            from .providers.types import failed_stream_event
+            on_event(failed_stream_event(err))
+            raise err from exc
+        provider.execute_turn(normalized, on_event, cancelled)
 
     def run_turn(
         self,
@@ -120,7 +130,7 @@ class AgentClient:
         session_id: list[str | None] = [None]
         quota: list[AgentQuotaSnapshot | None] = [None]
         completed: list[tuple[str, str | None] | None] = [None]
-        failure: list[str | None] = [None]
+        failure: list[AgentError | None] = [None]
 
         def _collect(ev: AgentStreamEvent) -> None:
             if isinstance(ev, SessionStartedEvent):
@@ -130,13 +140,13 @@ class AgentClient:
             elif isinstance(ev, CompletedEvent):
                 completed[0] = (ev.answer, ev.session_id or session_id[0])
             elif isinstance(ev, FailedEvent):
-                failure[0] = ev.error
+                failure[0] = ev.to_agent_error()
 
         self.execute_turn(provider_id, req, _collect, cancelled)
         if failure[0] is not None:
-            raise RuntimeError(failure[0])
+            raise failure[0]
         if completed[0] is None:
-            raise RuntimeError("Provider turn finished without completion event")
+            raise AgentError.upstream(provider_id, "Provider turn finished without completion event")
         answer, raw_sid = completed[0]
         final_sid = (
             (raw_sid.strip() if raw_sid else "")

@@ -13,6 +13,7 @@ from ..cli_common import (
     compose_turn_prompt,
     fail_cli_turn,
     make_cli_descriptor,
+    require_cli_binary_for_turn,
     resolve_cli_binary,
     run_probe_command,
     run_streaming_cli,
@@ -145,10 +146,7 @@ class CodexProvider:
         on_event: Callable[[AgentStreamEvent], None],
         cancelled: Callable[[], bool] | None = None,
     ) -> None:
-        spec = get_cli_provider_spec("codex")
-        binary = resolve_cli_binary("codex")
-        if not binary:
-            raise RuntimeError(f"Codex CLI is not installed. Run `{spec['installCommand']}` first.")
+        binary = require_cli_binary_for_turn("codex", "Codex CLI", on_event)
         prompt = compose_turn_prompt(req.system_context, req.prompt)
         args = [
             "exec",

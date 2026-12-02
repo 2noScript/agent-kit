@@ -5,6 +5,7 @@ from dataclasses import dataclass, field
 from typing import Any, Protocol
 
 from ....catalog import get_http_provider_spec
+from ....errors import AgentError, looks_like_quota_exhaustion
 from ...types import (
     AgentLlmRequest,
     AgentModelOption,
@@ -48,7 +49,10 @@ def finalize_sse_llm_turn(state: SseLlmState) -> tuple[str, list[AgentToolCall]]
         else:
             parsed = json.loads(raw_args)
             if not isinstance(parsed, dict):
-                raise RuntimeError(f"Tool '{entry.name}' arguments must decode to a JSON object")
+                raise AgentError.upstream(
+                    "custom",
+                    f"Tool '{entry.name}' arguments must decode to a JSON object",
+                )
             args = parsed
         calls.append(
             AgentToolCall(
@@ -261,7 +265,13 @@ class OpenAiCompatProtocol:
             return None
         err = val.get("error")
         if isinstance(err, dict) and err.get("message"):
-            raise RuntimeError(str(err["message"]))
+            msg = str(err["message"])
+            raise AgentError.from_http_response(
+                "custom",
+                "custom",
+                429 if looks_like_quota_exhaustion(msg) else 502,
+                raw,
+            )
         choices = val.get("choices")
         if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
             return None

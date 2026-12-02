@@ -5,6 +5,7 @@ import {
   composeTurnPrompt,
   failCliTurn,
   makeCliDescriptor,
+  requireCliBinaryForTurn,
   resolveCliBinary,
   runProbeCommand,
   runStreamingCli,
@@ -148,9 +149,7 @@ export class OpenCodeProvider implements AgentProvider {
     onEvent: (event: AgentStreamEvent) => void,
     signal?: AbortSignal
   ): Promise<void> {
-    const spec = getCliProviderSpec('opencode')
-    const binary = resolveCliBinary('opencode')
-    if (!binary) throw new Error(`OpenCode CLI is not installed. Run \`${spec.installCommand}\` first.`)
+    const binary = requireCliBinaryForTurn('opencode', 'OpenCode CLI', onEvent)
     const args = ['run', '--format', 'json']
     if (req.model?.trim()) args.push('-m', req.model.trim())
     if (req.sessionId?.trim()) args.push('--session', req.sessionId.trim())

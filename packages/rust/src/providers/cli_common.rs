@@ -283,6 +283,48 @@ where
     Ok(())
 }
 
+/// Resolves a CLI binary for `execute_turn`, emitting a structured `Failed` stream event
+/// when missing instead of silently failing without informing stream subscribers.
+pub fn require_cli_binary_for_turn(
+    provider_id: &str,
+    label: &str,
+    events: &tokio::sync::mpsc::UnboundedSender<crate::providers::types::AgentStreamEvent>,
+) -> Result<PathBuf, crate::error::AgentError> {
+    let spec = crate::catalog::cli_provider(provider_id);
+    match resolve_cli_binary(provider_id) {
+        Some(path) => Ok(path),
+        None => {
+            let err = crate::error::AgentError::not_installed(
+                provider_id,
+                format!("{label} is not installed. Run `{}` first.", spec.install_command),
+            );
+            let _ = events.send(crate::providers::types::AgentStreamEvent::failed(&err));
+            Err(err)
+        }
+    }
+}
+
+/// Normalizes a CLI turn failure into an `AgentError`, emits `QuotaUpdated` when applicable,
+/// emits `AgentStreamEvent::Failed`, and returns `Err(err)`.
+pub fn fail_cli_turn(
+    provider_id: &str,
+    model_id: Option<&str>,
+    raw_err: &str,
+    events: &tokio::sync::mpsc::UnboundedSender<crate::providers::types::AgentStreamEvent>,
+) -> Result<(), crate::error::AgentError> {
+    let err = crate::error::AgentError::from_cli_message(provider_id, raw_err);
+    if let Some(snap) = crate::providers::types::detect_quota_exhaustion_snapshot(
+        provider_id,
+        model_id,
+        "cli_stream",
+        &err.message,
+    ) {
+        let _ = events.send(crate::providers::types::AgentStreamEvent::QuotaUpdated { quota: snap });
+    }
+    let _ = events.send(crate::providers::types::AgentStreamEvent::failed(&err));
+    Err(err)
+}
+
 /// Truncate noisy tool output for clean UI step summaries.
 pub fn compact_summary(raw: &str, max_chars: usize) -> String {
     let single_line = raw.split_whitespace().collect::<Vec<_>>().join(" ");

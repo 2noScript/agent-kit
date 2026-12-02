@@ -13,6 +13,7 @@ from ..cli_common import (
     compose_turn_prompt,
     fail_cli_turn,
     make_cli_descriptor,
+    require_cli_binary_for_turn,
     resolve_cli_binary,
     run_streaming_cli,
 )
@@ -108,10 +109,7 @@ class GeminiCliProvider:
         on_event: Callable[[AgentStreamEvent], None],
         cancelled: Callable[[], bool] | None = None,
     ) -> None:
-        spec = get_cli_provider_spec("gemini-cli")
-        binary = resolve_cli_binary("gemini-cli")
-        if not binary:
-            raise RuntimeError(f"Gemini CLI is not installed. Run `{spec['installCommand']}` first.")
+        binary = require_cli_binary_for_turn("gemini-cli", "Gemini CLI", on_event)
         args = ["-p", compose_turn_prompt(req.system_context, req.prompt), "--output-format", "stream-json"]
         if req.auto_approve_tools:
             args.append("--yolo")

@@ -175,9 +175,11 @@ export async function runStreamingCli(
   })
 }
 
+import { AgentError } from '../errors'
 import { isAgentIdConnected } from '../mcp-agents'
 import {
   detectQuotaExhaustionSnapshot,
+  failedStreamEvent,
   type AgentProviderCapabilities,
   type AgentProviderDescriptor,
   type AgentStreamEvent,
@@ -221,16 +223,33 @@ export function makeCliDescriptor(params: {
   }
 }
 
+export function requireCliBinaryForTurn(
+  providerId: string,
+  label: string,
+  onEvent: (event: AgentStreamEvent) => void
+): string {
+  const binary = resolveCliBinary(providerId)
+  if (binary) return binary
+  const spec = getCliProviderSpec(providerId)
+  const err = AgentError.notInstalled(
+    providerId,
+    `${label} is not installed. Run \`${spec.installCommand}\` first.`
+  )
+  onEvent(failedStreamEvent(err))
+  throw err
+}
+
 export function failCliTurn(
   providerId: string,
   modelId: string | null,
   error: string,
   onEvent: (event: AgentStreamEvent) => void
 ): never {
-  const quota = detectQuotaExhaustionSnapshot(providerId, modelId, 'cli_stream', error)
+  const agentErr = AgentError.fromCliMessage(providerId, error)
+  const quota = detectQuotaExhaustionSnapshot(providerId, modelId, 'cli_stream', agentErr.message)
   if (quota) onEvent({ type: 'quota_updated', quota })
-  onEvent({ type: 'failed', error })
-  throw new Error(error)
+  onEvent(failedStreamEvent(agentErr))
+  throw agentErr
 }
 
 export function compactSummary(raw: string, maxLen = 140): string {

@@ -8,6 +8,7 @@ import {
   composeTurnPrompt,
   failCliTurn,
   makeCliDescriptor,
+  requireCliBinaryForTurn,
   resolveCliBinary,
   runProbeCommand,
   runStreamingCli,
@@ -126,11 +127,7 @@ export class CodexProvider implements AgentProvider {
     onEvent: (event: AgentStreamEvent) => void,
     signal?: AbortSignal
   ): Promise<void> {
-    const spec = getCliProviderSpec('codex')
-    const binary = resolveCliBinary('codex')
-    if (!binary) {
-      throw new Error(`Codex CLI is not installed. Run \`${spec.installCommand}\` first.`)
-    }
+    const binary = requireCliBinaryForTurn('codex', 'Codex CLI', onEvent)
     const prompt = composeTurnPrompt(req.systemContext, req.prompt)
     const args = [
       'exec',

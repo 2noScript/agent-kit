@@ -5,7 +5,7 @@ use agent_kit::providers::types::{
     AgentLlmMessage, AgentLlmRequest, AgentLlmRole, AgentProviderConfig, AgentStreamEvent,
     AgentToolCall, AgentToolDefinition, AgentTurnResult,
 };
-use agent_kit::{AgentClient, AgentToolExecutor};
+use agent_kit::{AgentClient, AgentErrorCode, AgentToolExecutor};
 use futures_util::future::BoxFuture;
 use serde_json::{json, Value};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -261,10 +261,11 @@ async fn run_llm_generates_non_empty_session_id_and_fails_fast_without_executor(
         .run_llm(&cfg, AgentLlmRequest::new("Ping"), None)
         .await
         .unwrap_err();
-    if err.contains("AgentToolExecutor") {
+    assert_eq!(err.code, AgentErrorCode::ToolExecution);
+    if err.message.contains("AgentToolExecutor") {
         server.await.unwrap();
     } else {
         server.abort();
     }
-    assert!(err.contains("AgentToolExecutor"), "unexpected error: {err}");
+    assert!(err.message.contains("AgentToolExecutor"), "unexpected error: {err}");
 }

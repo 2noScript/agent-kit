@@ -14,14 +14,15 @@ use tokio::sync::{mpsc, watch};
 use crate::catalog::cli_provider;
 use crate::mcp_agents;
 use crate::providers::cli_common::{
-    augmented_path_env, compact_summary, resolve_cli_binary, run_probe_command, run_streaming_cli,
+    augmented_path_env, compact_summary, fail_cli_turn, require_cli_binary_for_turn,
+    resolve_cli_binary, run_probe_command, run_streaming_cli,
 };
 use crate::providers::provider::AgentProvider;
 use crate::providers::types::{
-    compute_tokens_per_sec, detect_quota_exhaustion_snapshot, quota_status_for_percent,
-    AgentModelOption, AgentProviderCapabilities, AgentProviderConfig, AgentProviderDescriptor,
-    AgentQuotaSnapshot, AgentQuotaUsage, AgentQuotaWindow, AgentStreamEvent, AgentTurnRequest,
-    ProviderAuthState, ProviderKind,
+    compute_tokens_per_sec, quota_status_for_percent, AgentError, AgentModelOption,
+    AgentProviderCapabilities, AgentProviderConfig, AgentProviderDescriptor, AgentQuotaSnapshot,
+    AgentQuotaUsage, AgentQuotaWindow, AgentStreamEvent, AgentTurnRequest, ProviderAuthState,
+    ProviderKind,
 };
 
 #[derive(Default)]
@@ -500,8 +501,12 @@ impl AgentProvider for CodexProvider {
     fn list_models<'a>(
         &'a self,
         _cfg: &'a AgentProviderConfig,
-    ) -> BoxFuture<'a, Result<Vec<AgentModelOption>, String>> {
-        Box::pin(async move { load_codex_models_from_cli_or_cache().await })
+    ) -> BoxFuture<'a, Result<Vec<AgentModelOption>, AgentError>> {
+        Box::pin(async move {
+            load_codex_models_from_cli_or_cache()
+                .await
+                .map_err(|e| AgentError::from_cli_message("codex", &e))
+        })
     }
 
     fn inspect_quota<'a>(
@@ -541,15 +546,9 @@ impl AgentProvider for CodexProvider {
         req: AgentTurnRequest,
         events: mpsc::UnboundedSender<AgentStreamEvent>,
         cancel: watch::Receiver<bool>,
-    ) -> BoxFuture<'a, Result<(), String>> {
+    ) -> BoxFuture<'a, Result<(), AgentError>> {
         Box::pin(async move {
-            let spec = cli_provider("codex");
-            let binary = resolve_cli_binary("codex").ok_or_else(|| {
-                format!(
-                    "Codex CLI is not installed. Run `{}` first.",
-                    spec.install_command
-                )
-            })?;
+            let binary = require_cli_binary_for_turn("codex", "Codex CLI", &events)?;
 
             let composed_prompt = if req.system_context.trim().is_empty() {
                 req.prompt.clone()
@@ -606,28 +605,10 @@ impl AgentProvider for CodexProvider {
             .await;
 
             if let Some(err) = parse_state.turn_error {
-                if let Some(snap) = detect_quota_exhaustion_snapshot(
-                    "codex",
-                    parse_state.model_id.as_deref(),
-                    "cli_stream",
-                    &err,
-                ) {
-                    let _ = events.send(AgentStreamEvent::QuotaUpdated { quota: snap });
-                }
-                let _ = events.send(AgentStreamEvent::Failed { error: err.clone() });
-                return Err(err);
+                return fail_cli_turn("codex", parse_state.model_id.as_deref(), &err, &events);
             }
             if let Err(err) = cli_res {
-                if let Some(snap) = detect_quota_exhaustion_snapshot(
-                    "codex",
-                    parse_state.model_id.as_deref(),
-                    "cli_stream",
-                    &err,
-                ) {
-                    let _ = events.send(AgentStreamEvent::QuotaUpdated { quota: snap });
-                }
-                let _ = events.send(AgentStreamEvent::Failed { error: err.clone() });
-                return Err(err);
+                return fail_cli_turn("codex", parse_state.model_id.as_deref(), &err, &events);
             }
 
             let _ = events.send(AgentStreamEvent::Completed {

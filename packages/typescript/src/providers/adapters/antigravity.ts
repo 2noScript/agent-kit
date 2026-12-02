@@ -8,6 +8,7 @@ import {
   composeTurnPrompt,
   failCliTurn,
   makeCliDescriptor,
+  requireCliBinaryForTurn,
   resolveCliBinary,
   runProbeCommand,
   runStreamingCli,
@@ -107,11 +108,7 @@ export class AntigravityProvider implements AgentProvider {
     onEvent: (event: AgentStreamEvent) => void,
     signal?: AbortSignal
   ): Promise<void> {
-    const spec = getCliProviderSpec('antigravity')
-    const binary = resolveCliBinary('antigravity')
-    if (!binary) {
-      throw new Error(`Antigravity CLI (\`agy\`) is not installed. Run \`${spec.installCommand}\` first.`)
-    }
+    const binary = requireCliBinaryForTurn('antigravity', 'Antigravity CLI (`agy`)', onEvent)
     const args = ['-p', '--output-format', 'stream-json']
     if (req.autoApproveTools) args.push('--yolo')
     if (req.model?.trim()) args.push('-m', req.model.trim())

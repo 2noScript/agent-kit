@@ -10,10 +10,10 @@ use tokio::sync::{mpsc, watch};
 use crate::client::AgentToolExecutor;
 use crate::providers::provider::AgentProvider;
 use crate::providers::types::{
-    detect_quota_exhaustion_snapshot, next_generated_session_id, AgentLlmMessage, AgentLlmRequest,
-    AgentLlmRole, AgentModelOption, AgentProviderCapabilities, AgentProviderConfig,
-    AgentProviderDescriptor, AgentQuotaSnapshot, AgentStreamEvent, AgentTurnRequest,
-    AgentTurnResult, ProviderAuthState, ProviderKind,
+    detect_quota_exhaustion_snapshot, next_generated_session_id, AgentError, AgentErrorCode,
+    AgentLlmMessage, AgentLlmRequest, AgentLlmRole, AgentModelOption, AgentProviderCapabilities,
+    AgentProviderConfig, AgentProviderDescriptor, AgentQuotaSnapshot, AgentStreamEvent,
+    AgentTurnRequest, AgentTurnResult, ProviderAuthState, ProviderKind,
 };
 
 use protocols::{
@@ -48,14 +48,25 @@ impl HttpProvider {
 
 async fn send_json_request(
     req: reqwest::RequestBuilder,
+    provider: &str,
     label: &str,
-) -> Result<(Value, reqwest::header::HeaderMap), String> {
-    let resp = req.send().await.map_err(|e| e.to_string())?;
+) -> Result<(Value, reqwest::header::HeaderMap), AgentError> {
+    let resp = req
+        .send()
+        .await
+        .map_err(|e| AgentError::from_reqwest(provider, label, &e))?;
     if !resp.status().is_success() {
-        return Err(format!("{label} returned HTTP {}", resp.status()));
+        let status = resp.status().as_u16();
+        let body_text = resp.text().await.unwrap_or_default();
+        return Err(AgentError::from_http_response(
+            provider, label, status, &body_text,
+        ));
     }
     let headers = resp.headers().clone();
-    let val: Value = resp.json().await.map_err(|e| e.to_string())?;
+    let val: Value = resp
+        .json()
+        .await
+        .map_err(|e| AgentError::from_reqwest(provider, label, &e))?;
     Ok((val, headers))
 }
 
@@ -123,8 +134,9 @@ impl AgentProvider for HttpProvider {
     fn list_models<'a>(
         &'a self,
         cfg: &'a AgentProviderConfig,
-    ) -> BoxFuture<'a, Result<Vec<AgentModelOption>, String>> {
+    ) -> BoxFuture<'a, Result<Vec<AgentModelOption>, AgentError>> {
         let id = self.id;
+        let display_name = self.display_name;
         let default_model = self.default_model;
         let protocol = match resolve_protocol(id) {
             Ok(p) => p,
@@ -135,7 +147,8 @@ impl AgentProvider for HttpProvider {
         let req = protocol.models_request(&client, cfg);
 
         Box::pin(async move {
-            let (val, _headers) = send_json_request(req, id).await?;
+            let label = format!("{display_name} /models");
+            let (val, _headers) = send_json_request(req, id, &label).await?;
             let mut models = protocol.parse_models(&val, default_model, id);
             if !models.iter().any(|m| m.id == default_model) {
                 models.push(AgentModelOption {
@@ -177,7 +190,7 @@ impl AgentProvider for HttpProvider {
         req: AgentTurnRequest,
         events: mpsc::UnboundedSender<AgentStreamEvent>,
         cancel: watch::Receiver<bool>,
-    ) -> BoxFuture<'a, Result<(), String>> {
+    ) -> BoxFuture<'a, Result<(), AgentError>> {
         let id = self.id;
         let requires_key = self.requires_api_key;
         Box::pin(async move {
@@ -189,7 +202,9 @@ impl AgentProvider for HttpProvider {
                 auto_approve_tools: req.auto_approve_tools,
                 ..Default::default()
             };
-            validate_http_api_key(&cfg, requires_key)?;
+            if let Err(err) = validate_http_api_key(&cfg, requires_key) {
+                return fail_stream_turn(&events, err);
+            }
             let session_id = req
                 .session_id
                 .filter(|s| !s.trim().is_empty())
@@ -215,11 +230,19 @@ impl AgentProvider for HttpProvider {
     }
 }
 
-fn validate_http_api_key(cfg: &AgentProviderConfig, requires_key: bool) -> Result<(), String> {
+fn fail_stream_turn<T>(
+    events: &mpsc::UnboundedSender<AgentStreamEvent>,
+    err: AgentError,
+) -> Result<T, AgentError> {
+    let _ = events.send(AgentStreamEvent::failed(&err));
+    Err(err)
+}
+
+fn validate_http_api_key(cfg: &AgentProviderConfig, requires_key: bool) -> Result<(), AgentError> {
     if requires_key && cfg.api_key.trim().is_empty() {
-        return Err(format!(
-            "API key is required for HTTP provider '{}'",
-            cfg.provider
+        return Err(AgentError::authentication(
+            &cfg.provider,
+            format!("API key is required for HTTP provider '{}'", cfg.provider),
         ));
     }
     Ok(())
@@ -246,31 +269,33 @@ async fn stream_llm_once(
     messages: &[AgentLlmMessage],
     tools: &[crate::providers::types::AgentToolDefinition],
     mut cancel: watch::Receiver<bool>,
-) -> Result<(String, Vec<crate::providers::types::AgentToolCall>, AgentQuotaSnapshot), String> {
+) -> Result<(String, Vec<crate::providers::types::AgentToolCall>, AgentQuotaSnapshot), AgentError>
+{
     let started = std::time::Instant::now();
     let resp = ctx
         .protocol
         .llm_request(ctx.client, ctx.cfg, messages, tools, true, Some(ctx.session_id))
         .send()
         .await
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| AgentError::from_reqwest(&ctx.cfg.provider, &ctx.cfg.provider, &e))?;
     if !resp.status().is_success() {
-        let status = resp.status();
+        let status = resp.status().as_u16();
         let body_text = resp.text().await.unwrap_or_default();
-        let msg = if body_text.trim().is_empty() {
-            format!("{} returned HTTP {status}", ctx.cfg.provider)
-        } else {
-            format!("{} returned HTTP {status}: {}", ctx.cfg.provider, body_text.trim())
-        };
+        let err = AgentError::from_http_response(
+            &ctx.cfg.provider,
+            &ctx.cfg.provider,
+            status,
+            &body_text,
+        );
         if let Some(snap) = detect_quota_exhaustion_snapshot(
             &ctx.cfg.provider,
             Some(&resolved_model(ctx.cfg)),
             "provider_api",
-            &msg,
+            &err.message,
         ) {
             let _ = ctx.events.send(AgentStreamEvent::QuotaUpdated { quota: snap });
         }
-        return Err(msg);
+        return Err(err);
     }
 
     let headers = resp.headers().clone();
@@ -280,16 +305,19 @@ async fn stream_llm_once(
 
     loop {
         if *cancel.borrow() {
-            return Err("Cancelled".to_string());
+            return Err(AgentError::cancelled("Cancelled").with_provider(&ctx.cfg.provider));
         }
         let next_chunk = tokio::select! {
-            _ = cancel.changed() => return Err("Cancelled".to_string()),
+            _ = cancel.changed() => {
+                return Err(AgentError::cancelled("Cancelled").with_provider(&ctx.cfg.provider))
+            }
             item = byte_stream.next() => item,
         };
         let Some(chunk_res) = next_chunk else {
             break;
         };
-        let bytes = chunk_res.map_err(|e| e.to_string())?;
+        let bytes = chunk_res
+            .map_err(|e| AgentError::from_reqwest(&ctx.cfg.provider, &ctx.cfg.provider, &e))?;
         for ev in decoder.push(&bytes) {
             if let Some(delta) =
                 ctx.protocol
@@ -328,12 +356,17 @@ pub async fn stream_llm_with_tools(
     executor: Option<&dyn AgentToolExecutor>,
     events: mpsc::UnboundedSender<AgentStreamEvent>,
     cancel: watch::Receiver<bool>,
-) -> Result<AgentTurnResult, String> {
-    let protocol = resolve_protocol(&cfg.provider)?;
+) -> Result<AgentTurnResult, AgentError> {
+    let protocol = match resolve_protocol(&cfg.provider) {
+        Ok(p) => p,
+        Err(err) => return fail_stream_turn(&events, err),
+    };
     let requires_key = crate::catalog::http_provider(&cfg.provider)
         .map(|s| s.requires_api_key)
         .unwrap_or(false);
-    validate_http_api_key(cfg, requires_key)?;
+    if let Err(err) = validate_http_api_key(cfg, requires_key) {
+        return fail_stream_turn(&events, err);
+    }
 
     let session_id = resolve_llm_session_id(req.session_id.as_deref());
     let _ = events.send(AgentStreamEvent::SessionStarted {
@@ -356,14 +389,16 @@ pub async fn stream_llm_with_tools(
     let max_rounds = req.max_tool_rounds.unwrap_or(8).clamp(1, 32);
     for _round in 0..max_rounds {
         if *cancel.borrow() {
-            return Err("Cancelled".to_string());
+            return fail_stream_turn(
+                &events,
+                AgentError::cancelled("Cancelled").with_provider(&cfg.provider),
+            );
         }
         let (text, tool_calls, quota) =
-            stream_llm_once(&ctx, &history, &req.tools, cancel.clone())
-                .await
-                .inspect_err(|err| {
-                    let _ = events.send(AgentStreamEvent::Failed { error: err.clone() });
-                })?;
+            match stream_llm_once(&ctx, &history, &req.tools, cancel.clone()).await {
+                Ok(res) => res,
+                Err(err) => return fail_stream_turn(&events, err),
+            };
         let _ = events.send(AgentStreamEvent::QuotaUpdated {
             quota: quota.clone(),
         });
@@ -383,12 +418,14 @@ pub async fn stream_llm_with_tools(
         }
 
         let Some(exec) = executor else {
-            let err = format!(
-                "Model requested tool call '{}' but no AgentToolExecutor was provided",
-                tool_calls[0].name
+            let err = AgentError::tool_execution(
+                &cfg.provider,
+                format!(
+                    "Model requested tool call '{}' but no AgentToolExecutor was provided",
+                    tool_calls[0].name
+                ),
             );
-            let _ = events.send(AgentStreamEvent::Failed { error: err.clone() });
-            return Err(err);
+            return fail_stream_turn(&events, err);
         };
 
         history.push(AgentLlmMessage {
@@ -400,23 +437,35 @@ pub async fn stream_llm_with_tools(
 
         for call in &tool_calls {
             if *cancel.borrow() {
-                return Err("Cancelled".to_string());
+                return fail_stream_turn(
+                    &events,
+                    AgentError::cancelled("Cancelled").with_provider(&cfg.provider),
+                );
             }
             let _ = events.send(AgentStreamEvent::Step {
                 action: "tool_call".to_string(),
                 text: format!("{}({})", call.name, call.arguments),
                 url: None,
             });
-            let output = exec.execute_tool(call).await.inspect_err(|err| {
-                let _ = events.send(AgentStreamEvent::Failed { error: err.clone() });
-            })?;
+            let output = match exec.execute_tool(call).await {
+                Ok(out) => out,
+                Err(msg) => {
+                    return fail_stream_turn(
+                        &events,
+                        AgentError::tool_execution(&cfg.provider, msg),
+                    );
+                }
+            };
             history.push(AgentLlmMessage::tool_result(&call.id, output));
         }
     }
 
-    let err = format!("Exceeded max tool rounds ({max_rounds}) without final answer");
-    let _ = events.send(AgentStreamEvent::Failed { error: err.clone() });
-    Err(err)
+    let err = AgentError::new(
+        AgentErrorCode::ToolExecution,
+        format!("Exceeded max tool rounds ({max_rounds}) without final answer"),
+    )
+    .with_provider(&cfg.provider);
+    fail_stream_turn(&events, err)
 }
 
 /// Executes a single JSON-mode OpenAI-compatible HTTP completion and returns `(parsed_json, quota_snapshot)`.
@@ -426,11 +475,11 @@ pub async fn complete_json(
     system_prompt: &str,
     user_prompt: &str,
     session_id: Option<&str>,
-) -> Result<(Value, AgentQuotaSnapshot), String> {
+) -> Result<(Value, AgentQuotaSnapshot), AgentError> {
     let protocol = resolve_protocol(&cfg.provider)?;
     let started = std::time::Instant::now();
     let req = protocol.completion_request(client, cfg, system_prompt, user_prompt, session_id);
-    let (val, headers) = send_json_request(req, &cfg.provider).await?;
+    let (val, headers) = send_json_request(req, &cfg.provider, &cfg.provider).await?;
     let quota_snap =
         build_http_quota_snapshot(&cfg.provider, &cfg.model, &headers, &val, started);
     let raw_text = protocol.extract_completion_text(&val);
@@ -441,7 +490,9 @@ pub async fn complete_json(
         .trim_start_matches("```")
         .trim_end_matches("```")
         .trim();
-    let parsed = serde_json::from_str::<Value>(cleaned)
-        .map_err(|e| format!("Invalid JSON response from model: {e}"))?;
+    let parsed = serde_json::from_str::<Value>(cleaned).map_err(|e| {
+        AgentError::upstream(&cfg.provider, format!("Invalid JSON response from model: {e}"))
+            .with_detail(raw_text.trim())
+    })?;
     Ok((parsed, quota_snap))
 }

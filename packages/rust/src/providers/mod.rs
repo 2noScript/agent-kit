@@ -13,7 +13,9 @@ use adapters::gemini_cli::GeminiCliProvider;
 use adapters::grok_cli::GrokCliProvider;
 use adapters::opencode::OpenCodeProvider;
 use provider::AgentProvider;
-use types::{AgentModelOption, AgentProviderConfig, AgentProviderDescriptor, AgentQuotaSnapshot};
+use types::{
+    AgentError, AgentModelOption, AgentProviderConfig, AgentProviderDescriptor, AgentQuotaSnapshot,
+};
 
 static PROVIDERS: OnceLock<Vec<Box<dyn AgentProvider>>> = OnceLock::new();
 
@@ -42,13 +44,15 @@ fn registry() -> &'static [Box<dyn AgentProvider>] {
 }
 
 /// Resolve an adapter strictly by its canonical ID (zero fallback across providers).
-pub fn get_provider(id: &str) -> Result<&'static dyn AgentProvider, String> {
+pub fn get_provider(id: &str) -> Result<&'static dyn AgentProvider, AgentError> {
     let target = id.trim();
     registry()
         .iter()
         .find(|p| p.id() == target)
         .map(|p| p.as_ref())
-        .ok_or_else(|| format!("Unknown agent provider: {id}"))
+        .ok_or_else(|| {
+            AgentError::not_found(Some(target.to_string()).unwrap_or_default(), format!("Unknown agent provider: {id}"))
+        })
 }
 
 /// Inspect live status for one registered platform through the unified trait.
@@ -56,7 +60,7 @@ pub async fn inspect_provider(
     id: &str,
     cfg: &AgentProviderConfig,
     mcp_server_name: &str,
-) -> Result<AgentProviderDescriptor, String> {
+) -> Result<AgentProviderDescriptor, AgentError> {
     let provider = get_provider(id)?;
     Ok(provider.inspect_status(cfg, mcp_server_name).await)
 }
@@ -77,7 +81,7 @@ pub async fn list_providers(
 pub async fn list_provider_models(
     id: &str,
     cfg: &AgentProviderConfig,
-) -> Result<Vec<AgentModelOption>, String> {
+) -> Result<Vec<AgentModelOption>, AgentError> {
     let provider = get_provider(id)?;
     provider.list_models(cfg).await
 }
@@ -87,7 +91,7 @@ pub async fn inspect_provider_quota(
     id: &str,
     cfg: &AgentProviderConfig,
     cached: Option<&AgentQuotaSnapshot>,
-) -> Result<AgentQuotaSnapshot, String> {
+) -> Result<AgentQuotaSnapshot, AgentError> {
     let provider = get_provider(id)?;
     Ok(provider.inspect_quota(cfg, cached).await)
 }

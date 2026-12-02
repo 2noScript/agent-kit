@@ -1,7 +1,7 @@
 use serde_json::{json, Value};
 
 use crate::providers::types::{
-    AgentLlmMessage, AgentLlmRole, AgentModelOption, AgentProviderConfig, AgentToolCall,
+    AgentError, AgentLlmMessage, AgentLlmRole, AgentModelOption, AgentProviderConfig, AgentToolCall,
     AgentToolDefinition,
 };
 
@@ -19,7 +19,7 @@ pub(super) struct SseLlmState {
 }
 
 impl SseLlmState {
-    pub(super) fn into_turn(self) -> Result<(String, Vec<AgentToolCall>, Value), String> {
+    pub(super) fn into_turn(self) -> Result<(String, Vec<AgentToolCall>, Value), AgentError> {
         let mut calls = Vec::with_capacity(self.tool_calls.len());
         for (idx, tc) in self.tool_calls.into_iter().enumerate() {
             if tc.name.trim().is_empty() {
@@ -30,7 +30,10 @@ impl SseLlmState {
                 json!({})
             } else {
                 serde_json::from_str::<Value>(raw).map_err(|e| {
-                    format!("Invalid JSON arguments for tool '{}': {e}", tc.name)
+                    AgentError::upstream(
+                        "custom",
+                        format!("Invalid JSON arguments for tool '{}': {e}", tc.name),
+                    )
                 })?
             };
             calls.push(AgentToolCall {
@@ -99,7 +102,7 @@ pub(super) trait HttpProtocol: Send + Sync {
         event_name: Option<&str>,
         data: &str,
         state: &mut SseLlmState,
-    ) -> Result<Option<String>, String>;
+    ) -> Result<Option<String>, AgentError>;
 }
 
 pub(super) fn resolved_model(cfg: &AgentProviderConfig) -> String {
@@ -112,11 +115,14 @@ pub(super) fn resolved_model(cfg: &AgentProviderConfig) -> String {
         .unwrap_or_default()
 }
 
-pub(super) fn resolve_protocol(provider_id: &str) -> Result<&'static dyn HttpProtocol, String> {
+pub(super) fn resolve_protocol(provider_id: &str) -> Result<&'static dyn HttpProtocol, AgentError> {
     if provider_id.trim() == "custom" {
         Ok(&OPENAI_COMPAT_PROTOCOL)
     } else {
-        Err(format!("Unsupported HTTP LLM provider: {provider_id}"))
+        Err(AgentError::invalid_request(format!(
+            "Unsupported HTTP LLM provider: {provider_id}"
+        ))
+        .with_provider(provider_id))
     }
 }
 
@@ -340,15 +346,26 @@ impl HttpProtocol for OpenAiCompatProtocol {
         _event_name: Option<&str>,
         data: &str,
         state: &mut SseLlmState,
-    ) -> Result<Option<String>, String> {
+    ) -> Result<Option<String>, AgentError> {
         let trimmed = data.trim();
         if trimmed.is_empty() || trimmed == "[DONE]" {
             return Ok(None);
         }
-        let val: Value = serde_json::from_str(trimmed)
-            .map_err(|e| format!("Invalid OpenAI SSE JSON chunk: {e}"))?;
+        let val: Value = serde_json::from_str(trimmed).map_err(|e| {
+            AgentError::upstream("custom", format!("Invalid OpenAI SSE JSON chunk: {e}"))
+        })?;
         if let Some(err) = val.pointer("/error/message").and_then(|v| v.as_str()) {
-            return Err(err.to_string());
+            let clean = err.trim();
+            return Err(AgentError::from_http_response(
+                "custom",
+                "custom",
+                if crate::providers::types::looks_like_quota_exhaustion(clean) {
+                    429
+                } else {
+                    502
+                },
+                trimmed,
+            ));
         }
         if val.get("usage").is_some_and(|u| u.is_object()) {
             state.usage_payload = json!({ "usage": val["usage"] });

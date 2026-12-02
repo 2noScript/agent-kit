@@ -9,6 +9,7 @@ from dataclasses import replace
 from typing import Any
 
 from ....catalog import get_http_provider_spec
+from ....errors import AgentError
 from ...types import (
     AgentLlmMessage,
     AgentLlmRequest,
@@ -23,12 +24,12 @@ from ...types import (
     AgentTurnResult,
     AnswerDeltaEvent,
     CompletedEvent,
-    FailedEvent,
     ProviderKind,
     QuotaUpdatedEvent,
     SessionStartedEvent,
     StepEvent,
     detect_quota_exhaustion_snapshot,
+    failed_stream_event,
     next_generated_session_id,
 )
 from .protocols import (
@@ -43,7 +44,11 @@ from .quota import build_http_quota_snapshot
 from .sse import SseDecoder
 
 
-def _send_json_request(prepared: PreparedHttpRequest, label: str) -> tuple[dict[str, Any], dict[str, str]]:
+def _send_json_request(
+    prepared: PreparedHttpRequest,
+    provider: str,
+    label: str,
+) -> tuple[dict[str, Any], dict[str, str]]:
     req = urllib.request.Request(
         prepared.url,
         data=prepared.body,
@@ -53,15 +58,23 @@ def _send_json_request(prepared: PreparedHttpRequest, label: str) -> tuple[dict[
     try:
         with urllib.request.urlopen(req, timeout=120) as resp:
             status = getattr(resp, "status", 200)
+            raw_text = resp.read().decode("utf-8", errors="replace")
             if status < 200 or status >= 300:
-                raise RuntimeError(f"{label} returned HTTP {status}")
+                raise AgentError.from_http_response(provider, label, status, raw_text)
             headers = {str(k).lower(): str(v) for k, v in resp.headers.items()} if resp.headers else {}
-            body = json.loads(resp.read().decode("utf-8"))
+            body = json.loads(raw_text)
             if not isinstance(body, dict):
-                raise RuntimeError(f"{label} returned unexpected JSON shape")
+                raise AgentError.upstream(provider, f"{label} returned unexpected JSON shape")
             return body, headers
     except urllib.error.HTTPError as err:
-        raise RuntimeError(f"{label} returned HTTP {err.code}") from err
+        raw_body = err.read().decode("utf-8", errors="replace")
+        raise AgentError.from_http_response(provider, label, err.code, raw_body) from err
+    except TimeoutError as err:
+        raise AgentError.timeout(provider, f"{label} timed out: {err}") from err
+    except urllib.error.URLError as err:
+        raise AgentError.network(provider, f"{label} connection failed: {err.reason}") from err
+    except json.JSONDecodeError as err:
+        raise AgentError.upstream(provider, f"{label} returned invalid JSON: {err}") from err
 
 
 def _resolve_llm_session_id(explicit: str | None) -> str:
@@ -124,7 +137,11 @@ class HttpProvider:
 
     def list_models(self, cfg: AgentProviderConfig) -> list[AgentModelOption]:
         protocol = resolve_protocol(self._id)
-        body, _headers = _send_json_request(protocol.models_request(cfg), f"{self._display_name} /models")
+        body, _headers = _send_json_request(
+            protocol.models_request(cfg),
+            self._id,
+            f"{self._display_name} /models",
+        )
         models = protocol.parse_models(body, self._default_model, self._id)
         if not models:
             models.append(
@@ -176,11 +193,21 @@ class HttpProvider:
             messages=[AgentLlmMessage.user(req.prompt)],
             system_context=req.system_context,
         )
-        try:
-            stream_llm_with_tools(cfg, llm_req, on_event, None, cancelled)
-        except Exception as exc:
-            on_event(FailedEvent(error=str(exc)))
-            raise
+        stream_llm_with_tools(cfg, llm_req, on_event, None, cancelled)
+
+
+def _fail_stream_turn(
+    exc: BaseException,
+    provider_id: str,
+    on_event: Callable[[AgentStreamEvent], None],
+) -> AgentError:
+    err = (
+        AgentError.invalid_request(str(exc), provider=provider_id)
+        if isinstance(exc, ValueError) and not isinstance(exc, AgentError)
+        else AgentError.from_exception(exc, provider=provider_id)
+    )
+    on_event(failed_stream_event(err))
+    return err
 
 
 def _resolve_http_config(cfg: AgentProviderConfig) -> AgentProviderConfig:
@@ -188,7 +215,10 @@ def _resolve_http_config(cfg: AgentProviderConfig) -> AgentProviderConfig:
     requires_key = bool(spec.get("requiresApiKey", False))
     api_key = cfg.api_key.strip()
     if requires_key and not api_key:
-        raise RuntimeError(f"API key is required for HTTP provider '{cfg.provider}'")
+        raise AgentError.authentication(
+            cfg.provider,
+            f"API key is required for HTTP provider '{cfg.provider}'",
+        )
     model = resolved_model(cfg)
     return replace(cfg, api_key=api_key, model=model)
 
@@ -225,24 +255,28 @@ def _stream_llm_once(
             quota = build_http_quota_snapshot(cfg.provider, cfg.model, raw_headers, {}, started)
             while True:
                 if cancelled is not None and cancelled():
-                    raise RuntimeError("Cancelled")
+                    raise AgentError.cancelled("Cancelled", provider=cfg.provider)
                 chunk = resp.readline()
                 if not chunk:
                     break
                 _emit_events(decoder.push(chunk))
             _emit_events(decoder.finish())
     except urllib.error.HTTPError as err:
-        body = err.read().decode("utf-8", errors="replace").strip()
-        detail = f"{err.code}: {body[:240]}" if body else f"HTTP {err.code}"
+        body = err.read().decode("utf-8", errors="replace")
+        agent_err = AgentError.from_http_response(cfg.provider, cfg.provider, err.code, body)
         exhausted = detect_quota_exhaustion_snapshot(
             cfg.provider,
             cfg.model or None,
             "provider_api",
-            detail,
+            agent_err.message,
         )
         if exhausted is not None:
             on_event(QuotaUpdatedEvent(quota=exhausted))
-        raise RuntimeError(f"HTTP provider '{cfg.provider}' error: {detail}") from err
+        raise agent_err from err
+    except TimeoutError as err:
+        raise AgentError.timeout(cfg.provider, f"{cfg.provider} timed out: {err}") from err
+    except urllib.error.URLError as err:
+        raise AgentError.network(cfg.provider, f"{cfg.provider} connection failed: {err.reason}") from err
 
     if quota is not None:
         on_event(QuotaUpdatedEvent(quota=quota))
@@ -257,7 +291,12 @@ def stream_llm_with_tools(
     tool_executor: AgentToolExecutor | None = None,
     cancelled: Callable[[], bool] | None = None,
 ) -> AgentTurnResult:
-    resolved_cfg = _resolve_http_config(cfg)
+    try:
+        resolved_cfg = _resolve_http_config(cfg)
+        resolve_protocol(resolved_cfg.provider)
+    except Exception as exc:
+        raise _fail_stream_turn(exc, cfg.provider, on_event) from exc
+
     session_id = _resolve_llm_session_id(req.session_id)
     on_event(SessionStartedEvent(session_id=session_id))
 
@@ -268,37 +307,47 @@ def stream_llm_with_tools(
     max_rounds = max(1, min(32, req.max_tool_rounds))
     last_quota: AgentQuotaSnapshot | None = None
 
-    for _round in range(max_rounds):
-        if cancelled is not None and cancelled():
-            raise RuntimeError("Cancelled")
-        turn_req = replace(req, session_id=session_id, messages=history, system_context="")
-        text, tool_calls, quota = _stream_llm_once(resolved_cfg, turn_req, on_event, cancelled)
-        if quota is not None:
-            last_quota = quota
-        if not tool_calls:
-            history.append(AgentLlmMessage.assistant(text))
-            on_event(CompletedEvent(answer=text, session_id=session_id))
-            return AgentTurnResult(
-                session_id=session_id,
-                answer=text,
-                messages=history,
-                quota=last_quota,
-            )
-
-        if tool_executor is None:
-            raise RuntimeError(
-                f"Model requested tool call '{tool_calls[0].name}' but no AgentToolExecutor was provided"
-            )
-
-        history.append(AgentLlmMessage(role="assistant", content=text, tool_calls=tool_calls))
-        for tc in tool_calls:
+    try:
+        for _round in range(max_rounds):
             if cancelled is not None and cancelled():
-                raise RuntimeError("Cancelled")
-            on_event(StepEvent(action="tool_call", text=f"{tc.name}({json.dumps(tc.arguments)})"))
-            output = tool_executor.execute_tool(tc)
-            history.append(AgentLlmMessage.tool_result(tc.id, output))
+                raise AgentError.cancelled("Cancelled", provider=resolved_cfg.provider)
+            turn_req = replace(req, session_id=session_id, messages=history, system_context="")
+            text, tool_calls, quota = _stream_llm_once(resolved_cfg, turn_req, on_event, cancelled)
+            if quota is not None:
+                last_quota = quota
+            if not tool_calls:
+                history.append(AgentLlmMessage.assistant(text))
+                on_event(CompletedEvent(answer=text, session_id=session_id))
+                return AgentTurnResult(
+                    session_id=session_id,
+                    answer=text,
+                    messages=history,
+                    quota=last_quota,
+                )
 
-    raise RuntimeError(f"Exceeded max_tool_rounds ({max_rounds}) for provider '{resolved_cfg.provider}'")
+            if tool_executor is None:
+                raise AgentError.tool_execution(
+                    resolved_cfg.provider,
+                    f"Model requested tool call '{tool_calls[0].name}' but no AgentToolExecutor was provided",
+                )
+
+            history.append(AgentLlmMessage(role="assistant", content=text, tool_calls=tool_calls))
+            for tc in tool_calls:
+                if cancelled is not None and cancelled():
+                    raise AgentError.cancelled("Cancelled", provider=resolved_cfg.provider)
+                on_event(StepEvent(action="tool_call", text=f"{tc.name}({json.dumps(tc.arguments)})"))
+                try:
+                    output = tool_executor.execute_tool(tc)
+                except Exception as exc:
+                    raise AgentError.tool_execution(resolved_cfg.provider, str(exc)) from exc
+                history.append(AgentLlmMessage.tool_result(tc.id, output))
+
+        raise AgentError.tool_execution(
+            resolved_cfg.provider,
+            f"Exceeded max_tool_rounds ({max_rounds}) for provider '{resolved_cfg.provider}'",
+        )
+    except Exception as exc:
+        raise _fail_stream_turn(exc, resolved_cfg.provider, on_event) from exc
 
 
 def complete_json(
@@ -307,10 +356,14 @@ def complete_json(
     user_prompt: str,
     session_id: str | None = None,
 ) -> tuple[dict[str, Any], AgentQuotaSnapshot]:
-    protocol = resolve_protocol(cfg.provider)
+    try:
+        protocol = resolve_protocol(cfg.provider)
+    except ValueError as err:
+        raise AgentError.invalid_request(str(err), provider=cfg.provider) from err
     started = time.monotonic()
     val, headers = _send_json_request(
         protocol.completion_request(cfg, system_prompt, user_prompt, session_id),
+        cfg.provider,
         cfg.provider,
     )
     quota = build_http_quota_snapshot(cfg.provider, cfg.model, headers, val, started)
@@ -321,7 +374,14 @@ def complete_json(
         raw = raw[len("```") :]
     if raw.endswith("```"):
         raw = raw[: -len("```")]
-    parsed = json.loads(raw.strip())
+    try:
+        parsed = json.loads(raw.strip())
+    except json.JSONDecodeError as err:
+        raise AgentError.upstream(
+            cfg.provider,
+            f"Invalid JSON response from model: {err}",
+            detail=raw,
+        ) from err
     if not isinstance(parsed, dict):
-        raise RuntimeError("Model JSON response must be a JSON object")
+        raise AgentError.upstream(cfg.provider, "Model JSON response must be a JSON object")
     return parsed, quota

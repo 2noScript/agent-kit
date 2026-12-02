@@ -3,6 +3,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde::{Deserialize, Serialize};
 
+pub use crate::error::{AgentError, AgentErrorCode};
+
 static SESSION_COUNTER: AtomicU64 = AtomicU64::new(1);
 
 /// Generates a unique monotonic session identifier guaranteed non-empty across callers.
@@ -213,22 +215,26 @@ pub fn compute_tokens_per_sec(
     Some((out as f64 / secs * 10.0).round() / 10.0)
 }
 
-pub fn detect_quota_exhaustion_snapshot(
-    provider_id: &str,
-    model_id: Option<&str>,
-    source: &str,
-    err_text: &str,
-) -> Option<AgentQuotaSnapshot> {
+/// Returns true when an error message clearly indicates provider quota or rate-limit exhaustion.
+pub fn looks_like_quota_exhaustion(err_text: &str) -> bool {
     let lower = err_text.to_lowercase();
-    let looks_exhausted = lower.contains("quota")
+    lower.contains("quota")
         || lower.contains("rate limit")
         || lower.contains("rate_limit")
         || lower.contains("usage_limit")
         || lower.contains("resource_exhausted")
         || lower.contains("429")
         || lower.contains("credit balance")
-        || lower.contains("limit reached");
-    if !looks_exhausted {
+        || lower.contains("limit reached")
+}
+
+pub fn detect_quota_exhaustion_snapshot(
+    provider_id: &str,
+    model_id: Option<&str>,
+    source: &str,
+    err_text: &str,
+) -> Option<AgentQuotaSnapshot> {
+    if !looks_like_quota_exhaustion(err_text) {
         return None;
     }
     let now = chrono::Utc::now().timestamp();
@@ -500,7 +506,68 @@ pub enum AgentStreamEvent {
     },
     Failed {
         error: String,
+        #[serde(default)]
+        code: AgentErrorCode,
+        #[serde(default)]
+        message: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        status_code: Option<u16>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        provider: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        detail: Option<String>,
+        #[serde(default)]
+        retryable: bool,
     },
+}
+
+impl AgentStreamEvent {
+    /// Builds a normalized `Failed` stream event carrying both structured error fields
+    /// and the legacy `error` field set to `err.message`.
+    pub fn failed(err: &AgentError) -> Self {
+        Self::Failed {
+            error: err.message.clone(),
+            code: err.code,
+            message: err.message.clone(),
+            status_code: err.status_code,
+            provider: err.provider.clone(),
+            detail: err.detail.clone(),
+            retryable: err.retryable,
+        }
+    }
+
+    /// Reconstructs an `AgentError` from a `Failed` event variant.
+    pub fn into_agent_error(&self) -> Option<AgentError> {
+        match self {
+            Self::Failed {
+                error,
+                code,
+                message,
+                status_code,
+                provider,
+                detail,
+                retryable,
+            } => {
+                let msg = if message.trim().is_empty() {
+                    error.clone()
+                } else {
+                    message.clone()
+                };
+                let mut out = AgentError::new(*code, msg).with_retryable(*retryable);
+                if let Some(p) = provider {
+                    out = out.with_provider(p);
+                }
+                if let Some(sc) = status_code {
+                    out = out.with_status_code(*sc);
+                }
+                if let Some(d) = detail {
+                    out = out.with_detail(d);
+                }
+                Some(out)
+            }
+            _ => None,
+        }
+    }
 }
 
 /// Shared configuration for an agent provider (`openai`, `anthropic`, `gemini`, `custom`, or external CLI).

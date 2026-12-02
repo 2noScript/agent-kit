@@ -7,6 +7,7 @@ import {
   compactSummary,
   failCliTurn,
   makeCliDescriptor,
+  requireCliBinaryForTurn,
   resolveCliBinary,
   runProbeCommand,
   runStreamingCli,
@@ -172,9 +173,7 @@ export class GrokCliProvider implements AgentProvider {
     onEvent: (event: AgentStreamEvent) => void,
     signal?: AbortSignal
   ): Promise<void> {
-    const spec = getCliProviderSpec('grok-cli')
-    const binary = resolveCliBinary('grok-cli')
-    if (!binary) throw new Error(`Grok CLI is not installed. Run \`${spec.installCommand}\` first.`)
+    const binary = requireCliBinaryForTurn('grok-cli', 'Grok CLI', onEvent)
 
     const args = ['--cwd', req.workingDir, '--output-format', 'streaming-json']
     if (req.autoApproveTools) args.push('--always-approve')

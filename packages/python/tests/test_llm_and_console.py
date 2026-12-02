@@ -185,10 +185,34 @@ class LlmAndConsoleTest(unittest.TestCase):
         self.assertTrue(bool(auto_res.session_id.strip()))
         self.assertEqual(auto_res.answer, "Product is 42")
 
+        fail_events: list[object] = []
         with patch("urllib.request.urlopen", side_effect=lambda *_a, **_kw: _FakeSseResponse(turn1)):
             with self.assertRaises(RuntimeError) as ctx:
-                client.run_llm(cfg, AgentLlmRequest.from_prompt("Multiply"), tool_executor=None)
+                client.stream_llm(cfg, AgentLlmRequest.from_prompt("Multiply"), fail_events.append, tool_executor=None)
         self.assertIn("AgentToolExecutor", str(ctx.exception))
+        self.assertEqual(getattr(ctx.exception, "code", None), "tool_execution")
+        self.assertTrue(
+            any(getattr(ev, "type", None) == "failed" and getattr(ev, "code", None) == "tool_execution" for ev in fail_events)
+        )
+
+        import io
+        import urllib.error
+
+        def _raise_401(*_a: object, **_kw: object) -> object:
+            raise urllib.error.HTTPError(
+                "http://127.0.0.1/v1/chat/completions",
+                401,
+                "Unauthorized",
+                {},  # type: ignore[arg-type]
+                io.BytesIO(b'{"error":{"message":"Invalid key provided"}}'),
+            )
+
+        with patch("urllib.request.urlopen", side_effect=_raise_401):
+            with self.assertRaises(RuntimeError) as auth_ctx:
+                client.complete_json(cfg, "sys", "usr")
+        self.assertEqual(getattr(auth_ctx.exception, "code", None), "authentication")
+        self.assertEqual(getattr(auth_ctx.exception, "status_code", None), 401)
+        self.assertEqual(getattr(auth_ctx.exception, "message", None), "custom HTTP 401: Invalid key provided")
 
     def test_mcp_has_install_and_uninstall_multi_server_configs(self) -> None:
         with tempfile.TemporaryDirectory() as tmp_dir:

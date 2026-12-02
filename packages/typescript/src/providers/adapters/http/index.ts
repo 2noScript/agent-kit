@@ -1,7 +1,9 @@
 import { getHttpProviderSpec } from '../../../catalog'
+import { AgentError } from '../../../errors'
 import type { AgentProvider } from '../../provider'
 import {
   detectQuotaExhaustionSnapshot,
+  failedStreamEvent,
   hasQuotaTelemetry,
   nextGeneratedSessionId,
   unavailableQuotaSnapshot,
@@ -34,18 +36,35 @@ import { SseDecoder } from './sse'
 
 async function sendJsonRequest(
   prepared: PreparedHttpRequest,
+  provider: string,
   label: string
 ): Promise<{ body: Record<string, unknown>; headers: Headers }> {
-  const resp = await fetch(prepared.url, {
-    method: prepared.method,
-    headers: prepared.headers,
-    body: prepared.body,
-  })
-  if (!resp.ok) {
-    throw new Error(`${label} returned HTTP ${resp.status}`)
+  let resp: Response
+  try {
+    resp = await fetch(prepared.url, {
+      method: prepared.method,
+      headers: prepared.headers,
+      body: prepared.body,
+    })
+  } catch (err) {
+    const wrapped = AgentError.fromUnknown(err, provider)
+    throw wrapped.code === 'upstream'
+      ? AgentError.network(provider, `${label} request failed: ${wrapped.message}`)
+      : wrapped
   }
-  const body = (await resp.json()) as Record<string, unknown>
-  return { body, headers: resp.headers }
+  if (!resp.ok) {
+    const bodyText = await resp.text().catch(() => '')
+    throw AgentError.fromHttpResponse(provider, label, resp.status, bodyText)
+  }
+  try {
+    const body = (await resp.json()) as Record<string, unknown>
+    return { body, headers: resp.headers }
+  } catch (err) {
+    throw AgentError.upstream(
+      provider,
+      `${label} returned invalid JSON: ${err instanceof Error ? err.message : String(err)}`
+    )
+  }
 }
 
 export class HttpProvider implements AgentProvider {
@@ -103,6 +122,7 @@ export class HttpProvider implements AgentProvider {
     const protocol = resolveProtocol(this.providerId)
     const { body } = await sendJsonRequest(
       protocol.modelsRequest(cfg),
+      this.providerId,
       `${this.providerDisplayName} /models`
     )
     const models = protocol.parseModels(body, this.defaultModel, this.providerId)
@@ -162,9 +182,22 @@ export class HttpProvider implements AgentProvider {
   }
 }
 
+function failStreamTurn(
+  err: unknown,
+  providerId: string,
+  onEvent: (event: AgentStreamEvent) => void
+): never {
+  const agentErr = AgentError.fromUnknown(err, providerId)
+  onEvent(failedStreamEvent(agentErr))
+  throw agentErr
+}
+
 function validateHttpApiKey(cfg: AgentProviderConfig, requiresKey: boolean): void {
   if (requiresKey && !cfg.apiKey.trim()) {
-    throw new Error(`API key is required for HTTP provider '${cfg.provider}'`)
+    throw AgentError.authentication(
+      cfg.provider,
+      `API key is required for HTTP provider '${cfg.provider}'`
+    )
   }
 }
 
@@ -184,20 +217,31 @@ async function streamLlmOnce(
 ): Promise<{ text: string; toolCalls: AgentToolCall[]; quota: AgentQuotaSnapshot }> {
   const startedMs = Date.now()
   const prepared = protocol.llmRequest(cfg, messages, tools, true, sessionId)
-  const resp = await fetch(prepared.url, {
-    method: prepared.method,
-    headers: prepared.headers,
-    body: prepared.body,
-    signal,
-  })
+  let resp: Response
+  try {
+    resp = await fetch(prepared.url, {
+      method: prepared.method,
+      headers: prepared.headers,
+      body: prepared.body,
+      signal,
+    })
+  } catch (err) {
+    const wrapped = AgentError.fromUnknown(err, cfg.provider)
+    throw wrapped.code === 'upstream'
+      ? AgentError.network(cfg.provider, `${cfg.provider} request failed: ${wrapped.message}`)
+      : wrapped
+  }
   if (!resp.ok) {
     const bodyText = await resp.text().catch(() => '')
-    const msg = bodyText.trim()
-      ? `${cfg.provider} returned HTTP ${resp.status}: ${bodyText.trim()}`
-      : `${cfg.provider} returned HTTP ${resp.status}`
-    const snap = detectQuotaExhaustionSnapshot(cfg.provider, resolvedModel(cfg), 'provider_api', msg)
+    const agentErr = AgentError.fromHttpResponse(cfg.provider, cfg.provider, resp.status, bodyText)
+    const snap = detectQuotaExhaustionSnapshot(
+      cfg.provider,
+      resolvedModel(cfg),
+      'provider_api',
+      agentErr.message
+    )
     if (snap) onEvent({ type: 'quota_updated', quota: snap })
-    throw new Error(msg)
+    throw agentErr
   }
 
   const decoder = new SseDecoder()
@@ -206,7 +250,7 @@ async function streamLlmOnce(
     const reader = resp.body.getReader()
     try {
       while (true) {
-        if (signal?.aborted) throw new Error('Cancelled')
+        if (signal?.aborted) throw AgentError.cancelled('Cancelled', cfg.provider)
         const { done, value } = await reader.read()
         if (done) break
         if (!value) continue
@@ -242,9 +286,14 @@ export async function streamLlmWithTools(
   onEvent: (event: AgentStreamEvent) => void,
   signal?: AbortSignal
 ): Promise<AgentTurnResult> {
-  const protocol = resolveProtocol(cfg.provider)
-  const requiresKey = Boolean(getHttpProviderSpec(cfg.provider).requiresApiKey)
-  validateHttpApiKey(cfg, requiresKey)
+  let protocol: HttpProtocol
+  try {
+    protocol = resolveProtocol(cfg.provider)
+    const requiresKey = Boolean(getHttpProviderSpec(cfg.provider).requiresApiKey)
+    validateHttpApiKey(cfg, requiresKey)
+  } catch (err) {
+    failStreamTurn(err, cfg.provider, onEvent)
+  }
 
   const sessionId = resolveLlmSessionId(req.sessionId)
   onEvent({ type: 'session_started', sessionId })
@@ -258,14 +307,14 @@ export async function streamLlmWithTools(
   const tools = req.tools ?? []
   const maxRounds = Math.min(32, Math.max(1, req.maxToolRounds ?? 8))
   for (let round = 0; round < maxRounds; round += 1) {
-    if (signal?.aborted) throw new Error('Cancelled')
+    if (signal?.aborted) {
+      failStreamTurn(AgentError.cancelled('Cancelled', cfg.provider), cfg.provider, onEvent)
+    }
     let turn: { text: string; toolCalls: AgentToolCall[]; quota: AgentQuotaSnapshot }
     try {
       turn = await streamLlmOnce(protocol, cfg, history, tools, sessionId, onEvent, signal)
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err)
-      onEvent({ type: 'failed', error: msg })
-      throw err
+      failStreamTurn(err, cfg.provider, onEvent)
     }
     onEvent({ type: 'quota_updated', quota: turn.quota })
 
@@ -276,14 +325,21 @@ export async function streamLlmWithTools(
     }
 
     if (!executor) {
-      const err = `Model requested tool call '${turn.toolCalls[0].name}' but no AgentToolExecutor was provided`
-      onEvent({ type: 'failed', error: err })
-      throw new Error(err)
+      failStreamTurn(
+        AgentError.toolExecution(
+          cfg.provider,
+          `Model requested tool call '${turn.toolCalls[0].name}' but no AgentToolExecutor was provided`
+        ),
+        cfg.provider,
+        onEvent
+      )
     }
 
     history.push({ role: 'assistant', content: turn.text, toolCalls: turn.toolCalls })
     for (const call of turn.toolCalls) {
-      if (signal?.aborted) throw new Error('Cancelled')
+      if (signal?.aborted) {
+        failStreamTurn(AgentError.cancelled('Cancelled', cfg.provider), cfg.provider, onEvent)
+      }
       onEvent({
         type: 'step',
         action: 'tool_call',
@@ -295,16 +351,20 @@ export async function streamLlmWithTools(
         output = await executor.executeTool(call)
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err)
-        onEvent({ type: 'failed', error: msg })
-        throw err
+        failStreamTurn(AgentError.toolExecution(cfg.provider, msg), cfg.provider, onEvent)
       }
       history.push({ role: 'tool', content: output, toolCallId: call.id })
     }
   }
 
-  const err = `Exceeded max tool rounds (${maxRounds}) without final answer`
-  onEvent({ type: 'failed', error: err })
-  throw new Error(err)
+  failStreamTurn(
+    AgentError.toolExecution(
+      cfg.provider,
+      `Exceeded max tool rounds (${maxRounds}) without final answer`
+    ),
+    cfg.provider,
+    onEvent
+  )
 }
 
 export async function completeJson(
@@ -317,6 +377,7 @@ export async function completeJson(
   const startedMs = Date.now()
   const { body, headers } = await sendJsonRequest(
     protocol.completionRequest(cfg, systemPrompt, userPrompt, sessionId),
+    cfg.provider,
     cfg.provider
   )
   const quota = buildHttpQuotaSnapshot(cfg.provider, cfg.model, headers, body, startedMs)
@@ -327,6 +388,13 @@ export async function completeJson(
     .replace(/^```\s*/, '')
     .replace(/\s*```$/, '')
     .trim()
-  const parsed = JSON.parse(cleaned) as Record<string, unknown>
-  return { json: parsed, quota }
+  try {
+    const parsed = JSON.parse(cleaned) as Record<string, unknown>
+    return { json: parsed, quota }
+  } catch (err) {
+    throw AgentError.upstream(
+      cfg.provider,
+      `Invalid JSON response from model: ${err instanceof Error ? err.message : String(err)}`
+    )
+  }
 }

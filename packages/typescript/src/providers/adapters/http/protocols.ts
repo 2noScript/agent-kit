@@ -1,4 +1,5 @@
 import { getHttpProviderSpec } from '../../../catalog'
+import { AgentError, looksLikeQuotaExhaustion } from '../../../errors'
 import type {
   AgentLlmMessage,
   AgentModelOption,
@@ -44,7 +45,10 @@ export function finalizeSseLlmTurn(state: SseLlmState): {
     if (raw) {
       const parsed = JSON.parse(raw)
       if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
-        throw new Error(`Tool '${tc.name}' arguments must decode to a JSON object`)
+        throw AgentError.upstream(
+          'custom',
+          `Tool '${tc.name}' arguments must decode to a JSON object`
+        )
       }
       args = parsed as Record<string, unknown>
     }
@@ -257,7 +261,14 @@ class OpenAiCompatProtocol implements HttpProtocol {
     if (!trimmed || trimmed === '[DONE]') return null
     const val = JSON.parse(trimmed) as Record<string, unknown>
     const err = (val.error as Record<string, unknown> | undefined)?.message
-    if (typeof err === 'string' && err) throw new Error(err)
+    if (typeof err === 'string' && err.trim()) {
+      throw AgentError.fromHttpResponse(
+        'custom',
+        'custom',
+        looksLikeQuotaExhaustion(err) ? 429 : 502,
+        trimmed
+      )
+    }
     if (typeof val.usage === 'object' && val.usage !== null && !Array.isArray(val.usage)) {
       state.usagePayload = { usage: val.usage }
     }
@@ -290,5 +301,5 @@ const OPENAI_COMPAT_PROTOCOL = new OpenAiCompatProtocol()
 
 export function resolveProtocol(providerId: string): HttpProtocol {
   if (providerId.trim() === 'custom') return OPENAI_COMPAT_PROTOCOL
-  throw new Error(`Unsupported HTTP LLM provider: ${providerId}`)
+  throw AgentError.invalidRequest(`Unsupported HTTP LLM provider: ${providerId}`, providerId)
 }

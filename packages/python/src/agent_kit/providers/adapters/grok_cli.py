@@ -13,6 +13,7 @@ from ..cli_common import (
     compact_summary,
     fail_cli_turn,
     make_cli_descriptor,
+    require_cli_binary_for_turn,
     resolve_cli_binary,
     run_probe_command,
     run_streaming_cli,
@@ -246,10 +247,7 @@ class GrokCliProvider:
         on_event: Callable[[AgentStreamEvent], None],
         cancelled: Callable[[], bool] | None = None,
     ) -> None:
-        spec = get_cli_provider_spec("grok-cli")
-        binary = resolve_cli_binary("grok-cli")
-        if not binary:
-            raise RuntimeError(f"Grok CLI is not installed. Run `{spec['installCommand']}` first.")
+        binary = require_cli_binary_for_turn("grok-cli", "Grok CLI", on_event)
         args = ["--cwd", req.working_dir, "--output-format", "streaming-json"]
         args.extend(["--always-approve"] if req.auto_approve_tools else ["--permission-mode", "acceptEdits"])
         if req.system_context.strip():

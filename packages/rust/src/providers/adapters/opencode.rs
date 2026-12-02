@@ -8,13 +8,14 @@ use tokio::sync::{mpsc, watch};
 use crate::catalog::cli_provider;
 use crate::mcp_agents;
 use crate::providers::cli_common::{
-    compact_summary, resolve_cli_binary, run_probe_command, run_streaming_cli,
+    compact_summary, fail_cli_turn, require_cli_binary_for_turn, resolve_cli_binary,
+    run_probe_command, run_streaming_cli,
 };
 use crate::providers::provider::AgentProvider;
 use crate::providers::types::{
-    compute_tokens_per_sec, detect_quota_exhaustion_snapshot, AgentModelOption,
-    AgentProviderCapabilities, AgentProviderConfig, AgentProviderDescriptor, AgentQuotaSnapshot,
-    AgentQuotaUsage, AgentStreamEvent, AgentTurnRequest, ProviderAuthState, ProviderKind,
+    compute_tokens_per_sec, AgentError, AgentModelOption, AgentProviderCapabilities,
+    AgentProviderConfig, AgentProviderDescriptor, AgentQuotaSnapshot, AgentQuotaUsage,
+    AgentStreamEvent, AgentTurnRequest, ProviderAuthState, ProviderKind,
 };
 
 #[derive(Default)]
@@ -104,11 +105,23 @@ impl AgentProvider for OpenCodeProvider {
     fn list_models<'a>(
         &'a self,
         _cfg: &'a AgentProviderConfig,
-    ) -> BoxFuture<'a, Result<Vec<AgentModelOption>, String>> {
+    ) -> BoxFuture<'a, Result<Vec<AgentModelOption>, AgentError>> {
         Box::pin(async move {
-            let binary = resolve_cli_binary("opencode")
-                .ok_or_else(|| "OpenCode CLI is not installed".to_string())?;
-            let out = run_probe_command(&binary, &["models"], Duration::from_secs(5)).await?;
+            let binary = resolve_cli_binary("opencode").ok_or_else(|| {
+                AgentError::not_installed("opencode", "OpenCode CLI is not installed")
+            })?;
+            let out = run_probe_command(&binary, &["models"], Duration::from_secs(5))
+                .await
+                .map_err(|e| AgentError::from_cli_message("opencode", &e))?;
+            if !out.status.success() {
+                let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+                let msg = if stderr.is_empty() {
+                    format!("`opencode models` exited with status {}", out.status)
+                } else {
+                    format!("`opencode models` failed: {stderr}")
+                };
+                return Err(AgentError::from_cli_message("opencode", &msg).with_detail(stderr));
+            }
             let stdout = String::from_utf8_lossy(&out.stdout);
             let models: Vec<AgentModelOption> = stdout
                 .lines()
@@ -128,7 +141,10 @@ impl AgentProvider for OpenCodeProvider {
                 })
                 .collect();
             if models.is_empty() {
-                return Err("`opencode models` returned no model entries".to_string());
+                return Err(AgentError::upstream(
+                    "opencode",
+                    "`opencode models` returned no model entries",
+                ));
             }
             Ok(models)
         })
@@ -183,15 +199,9 @@ impl AgentProvider for OpenCodeProvider {
         req: AgentTurnRequest,
         events: mpsc::UnboundedSender<AgentStreamEvent>,
         cancel: watch::Receiver<bool>,
-    ) -> BoxFuture<'a, Result<(), String>> {
+    ) -> BoxFuture<'a, Result<(), AgentError>> {
         Box::pin(async move {
-            let spec = cli_provider("opencode");
-            let binary = resolve_cli_binary("opencode").ok_or_else(|| {
-                format!(
-                    "OpenCode CLI is not installed. Run `{}` first.",
-                    spec.install_command
-                )
-            })?;
+            let binary = require_cli_binary_for_turn("opencode", "OpenCode CLI", &events)?;
 
             let composed_prompt = if req.system_context.trim().is_empty() {
                 req.prompt.clone()
@@ -231,20 +241,20 @@ impl AgentProvider for OpenCodeProvider {
             .await;
 
             if let Some(err) = parse_state.error_message {
-                if let Some(snap) = detect_quota_exhaustion_snapshot(
+                return fail_cli_turn(
                     "opencode",
                     parse_state.model_id.as_deref(),
-                    "cli_stream",
                     &err,
-                ) {
-                    let _ = events.send(AgentStreamEvent::QuotaUpdated { quota: snap });
-                }
-                let _ = events.send(AgentStreamEvent::Failed { error: err.clone() });
-                return Err(err);
+                    &events,
+                );
             }
             if let Err(err) = cli_res {
-                let _ = events.send(AgentStreamEvent::Failed { error: err.clone() });
-                return Err(err);
+                return fail_cli_turn(
+                    "opencode",
+                    parse_state.model_id.as_deref(),
+                    &err,
+                    &events,
+                );
             }
 
             let answer = parse_state.text_chunks.join("");

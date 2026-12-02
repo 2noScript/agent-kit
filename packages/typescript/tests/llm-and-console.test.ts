@@ -177,9 +177,50 @@ describe('AgentConsole isolation & OpenAI-compatible HTTP LLM / TurnResult', () 
       expect(claudeQuota.status).toBe('unavailable')
 
       callCount = 0
+      const failureEvents: AgentStreamEvent[] = []
       await expect(
-        client.runLlm(cfg, { messages: [{ role: 'user', content: 'Add 2 and 3' }] }, null)
-      ).rejects.toThrow('AgentToolExecutor')
+        client.streamLlm(
+          cfg,
+          { messages: [{ role: 'user', content: 'Add 2 and 3' }] },
+          null,
+          (ev) => failureEvents.push(ev)
+        )
+      ).rejects.toMatchObject({
+        name: 'AgentError',
+        code: 'tool_execution',
+      })
+      const failedEv = failureEvents.find((e) => e.type === 'failed')
+      expect(failedEv?.type).toBe('failed')
+      if (failedEv?.type === 'failed') {
+        expect(failedEv.code).toBe('tool_execution')
+        expect(failedEv.message).toContain('AgentToolExecutor')
+        expect(failedEv.error).toBe(failedEv.message)
+      }
+
+      globalThis.fetch = (async () =>
+        new Response(JSON.stringify({ error: { message: 'Incorrect API key provided' } }), {
+          status: 401,
+          headers: { 'Content-Type': 'application/json' },
+        })) as typeof fetch
+      await expect(client.completeJson(cfg, 'sys', 'usr')).rejects.toMatchObject({
+        name: 'AgentError',
+        code: 'authentication',
+        statusCode: 401,
+        message: 'custom HTTP 401: Incorrect API key provided',
+        retryable: false,
+      })
+
+      globalThis.fetch = (async () =>
+        new Response(JSON.stringify({ message: 'Rate limit exceeded' }), {
+          status: 429,
+          headers: { 'Content-Type': 'application/json' },
+        })) as typeof fetch
+      await expect(client.listModels('custom', cfg)).rejects.toMatchObject({
+        name: 'AgentError',
+        code: 'quota_exhausted',
+        statusCode: 429,
+        retryable: true,
+      })
     } finally {
       globalThis.fetch = originalFetch
     }

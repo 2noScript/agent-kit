@@ -5,7 +5,7 @@ use agent_kit::providers::types::{
     detect_quota_exhaustion_snapshot, quota_status_for_percent, AgentProviderConfig,
     AgentStreamEvent, AgentTurnRequest,
 };
-use agent_kit::AgentClient;
+use agent_kit::{AgentClient, AgentError, AgentErrorCode};
 
 #[test]
 fn canonical_providers_and_strict_rejection_work_from_public_api() {
@@ -130,5 +130,45 @@ async fn inspect_provider_complete_json_fail_fast_and_events_serialize() {
         .complete_json(&legacy_cfg, "system", "Check", None)
         .await
         .expect_err("unsupported HTTP provider must fail fast");
-    assert!(err.contains("Unsupported HTTP LLM provider"));
+    assert_eq!(err.code, AgentErrorCode::InvalidRequest);
+    assert!(err.message.contains("Unsupported HTTP LLM provider"));
+
+    let sample_err = AgentError::from_http_response(
+        "custom",
+        "custom",
+        429,
+        r#"{"error":{"message":"Quota exceeded"}}"#,
+    );
+    let failed_ev = AgentStreamEvent::failed(&sample_err);
+    let failed_json = serde_json::to_value(&failed_ev).expect("serialize Failed");
+    assert_eq!(failed_json["type"], "failed");
+    assert_eq!(failed_json["code"], "quota_exhausted");
+    assert_eq!(failed_json["message"], "custom HTTP 429: Quota exceeded");
+    assert_eq!(failed_json["error"], "custom HTTP 429: Quota exceeded");
+    assert_eq!(failed_json["statusCode"], 429);
+    assert_eq!(failed_json["retryable"], true);
+    let restored = failed_ev.into_agent_error().expect("restore AgentError");
+    assert_eq!(restored.code, AgentErrorCode::QuotaExhausted);
+    assert_eq!(restored.message, "custom HTTP 429: Quota exceeded");
+
+    let (ev_tx, mut ev_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (_cancel_tx, cancel_rx) = tokio::sync::watch::channel(false);
+    let turn_err = client
+        .execute_turn(
+            "nonexistent-provider",
+            AgentTurnRequest::new("Hello"),
+            ev_tx,
+            cancel_rx,
+        )
+        .await
+        .expect_err("unknown provider must return AgentError");
+    assert_eq!(turn_err.code, AgentErrorCode::NotFound);
+    let streamed_fail = ev_rx.recv().await.expect("must emit Failed stream event");
+    assert!(matches!(
+        streamed_fail,
+        AgentStreamEvent::Failed {
+            code: AgentErrorCode::NotFound,
+            ..
+        }
+    ));
 }

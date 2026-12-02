@@ -12,13 +12,14 @@ use tokio::sync::{mpsc, watch};
 use crate::catalog::cli_provider;
 use crate::mcp_agents;
 use crate::providers::cli_common::{
-    compact_summary, resolve_cli_binary, run_probe_command, run_streaming_cli,
+    compact_summary, fail_cli_turn, require_cli_binary_for_turn, resolve_cli_binary,
+    run_probe_command, run_streaming_cli,
 };
 use crate::providers::provider::AgentProvider;
 use crate::providers::types::{
-    detect_quota_exhaustion_snapshot, AgentModelOption, AgentProviderCapabilities,
-    AgentProviderConfig, AgentProviderDescriptor, AgentQuotaSnapshot, AgentStreamEvent,
-    AgentTurnRequest, ProviderAuthState, ProviderKind,
+    AgentError, AgentModelOption, AgentProviderCapabilities, AgentProviderConfig,
+    AgentProviderDescriptor, AgentQuotaSnapshot, AgentStreamEvent, AgentTurnRequest,
+    ProviderAuthState, ProviderKind,
 };
 
 #[derive(Default)]
@@ -308,11 +309,13 @@ impl AgentProvider for GrokCliProvider {
     fn list_models<'a>(
         &'a self,
         _cfg: &'a AgentProviderConfig,
-    ) -> BoxFuture<'a, Result<Vec<AgentModelOption>, String>> {
+    ) -> BoxFuture<'a, Result<Vec<AgentModelOption>, AgentError>> {
         Box::pin(async move {
             let binary = resolve_cli_binary("grok-cli")
-                .ok_or_else(|| "Grok CLI is not installed".to_string())?;
-            let out = run_probe_command(&binary, &["models"], Duration::from_secs(5)).await?;
+                .ok_or_else(|| AgentError::not_installed("grok-cli", "Grok CLI is not installed"))?;
+            let out = run_probe_command(&binary, &["models"], Duration::from_secs(5))
+                .await
+                .map_err(|e| AgentError::from_cli_message("grok-cli", &e))?;
             if !out.status.success() {
                 let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
                 let msg = if stderr.is_empty() {
@@ -320,12 +323,13 @@ impl AgentProvider for GrokCliProvider {
                 } else {
                     format!("`grok models` failed: {stderr}")
                 };
-                return Err(msg);
+                return Err(AgentError::from_cli_message("grok-cli", &msg).with_detail(stderr));
             }
             let stdout = String::from_utf8_lossy(&out.stdout);
             let configured_default = read_configured_grok_default_model();
             let cache_meta = read_models_cache_meta();
             parse_grok_models_output(&stdout, configured_default.as_deref(), &cache_meta)
+                .map_err(|e| AgentError::upstream("grok-cli", e))
         })
     }
 
@@ -353,15 +357,9 @@ impl AgentProvider for GrokCliProvider {
         req: AgentTurnRequest,
         events: mpsc::UnboundedSender<AgentStreamEvent>,
         cancel: watch::Receiver<bool>,
-    ) -> BoxFuture<'a, Result<(), String>> {
+    ) -> BoxFuture<'a, Result<(), AgentError>> {
         Box::pin(async move {
-            let spec = cli_provider("grok-cli");
-            let binary = resolve_cli_binary("grok-cli").ok_or_else(|| {
-                format!(
-                    "Grok CLI is not installed. Run `{}` first.",
-                    spec.install_command
-                )
-            })?;
+            let binary = require_cli_binary_for_turn("grok-cli", "Grok CLI", &events)?;
 
             let mut cmd = Command::new(&binary);
             cmd.current_dir(&req.working_dir)
@@ -411,28 +409,20 @@ impl AgentProvider for GrokCliProvider {
             .await;
 
             if let Some(err) = parse_state.error_message {
-                if let Some(snap) = detect_quota_exhaustion_snapshot(
+                return fail_cli_turn(
                     "grok-cli",
                     parse_state.model_id.as_deref(),
-                    "cli_stream",
                     &err,
-                ) {
-                    let _ = events.send(AgentStreamEvent::QuotaUpdated { quota: snap });
-                }
-                let _ = events.send(AgentStreamEvent::Failed { error: err.clone() });
-                return Err(err);
+                    &events,
+                );
             }
             if let Err(err) = cli_res {
-                if let Some(snap) = detect_quota_exhaustion_snapshot(
+                return fail_cli_turn(
                     "grok-cli",
                     parse_state.model_id.as_deref(),
-                    "cli_stream",
                     &err,
-                ) {
-                    let _ = events.send(AgentStreamEvent::QuotaUpdated { quota: snap });
-                }
-                let _ = events.send(AgentStreamEvent::Failed { error: err.clone() });
-                return Err(err);
+                    &events,
+                );
             }
 
             let _ = events.send(AgentStreamEvent::Completed {

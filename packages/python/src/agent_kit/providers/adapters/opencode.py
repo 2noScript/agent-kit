@@ -11,6 +11,7 @@ from ..cli_common import (
     compose_turn_prompt,
     fail_cli_turn,
     make_cli_descriptor,
+    require_cli_binary_for_turn,
     resolve_cli_binary,
     run_probe_command,
     run_streaming_cli,
@@ -160,10 +161,7 @@ class OpenCodeProvider:
         on_event: Callable[[AgentStreamEvent], None],
         cancelled: Callable[[], bool] | None = None,
     ) -> None:
-        spec = get_cli_provider_spec("opencode")
-        binary = resolve_cli_binary("opencode")
-        if not binary:
-            raise RuntimeError(f"OpenCode CLI is not installed. Run `{spec['installCommand']}` first.")
+        binary = require_cli_binary_for_turn("opencode", "OpenCode CLI", on_event)
         args = ["run", "--format", "json"]
         if req.model and req.model.strip():
             args.extend(["-m", req.model.strip()])

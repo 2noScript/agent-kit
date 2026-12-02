@@ -6,6 +6,7 @@ from .console import (
     AgentConsoleSnapshot,
     AgentThreadItem,
 )
+from .errors import AgentError, AgentErrorCode
 from .human_input import HoldPlan, TremorMove, TypingStep, plan_human_hold, plan_human_mouse_move, plan_human_typing
 from .mcp_agents import (
     McpAgentInfo,
@@ -57,6 +58,8 @@ __all__ = [
     "AgentConsoleActivity",
     "AgentConsoleService",
     "AgentConsoleSnapshot",
+    "AgentError",
+    "AgentErrorCode",
     "AgentLlmMessage",
     "AgentLlmRequest",
     "AgentLlmRole",

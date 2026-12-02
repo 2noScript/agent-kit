@@ -63,8 +63,10 @@ class AgentKitPythonTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 resolve_protocol(legacy)
         client = AgentClient("test-app")
-        with self.assertRaisesRegex(ValueError, "Unsupported HTTP LLM provider"):
+        with self.assertRaises(agent_kit.AgentError) as err_ctx:
             client.complete_json(AgentProviderConfig(provider="openai", model="gpt-4o-mini"), "sys", "usr")
+        self.assertEqual(err_ctx.exception.code, "invalid_request")
+        self.assertIn("Unsupported HTTP LLM provider", err_ctx.exception.message)
 
     def test_parses_claude_and_grok_streaming_events(self) -> None:
         events: list[str] = []

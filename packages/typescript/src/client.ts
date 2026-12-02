@@ -1,4 +1,5 @@
 import { AgentConsole } from './console'
+import { AgentError } from './errors'
 import {
   hasMcpServer,
   installMcpServer,
@@ -17,6 +18,7 @@ import {
 import { completeJson, streamLlmWithTools } from './providers/adapters/http'
 import type { AgentProvider } from './providers/provider'
 import {
+  failedStreamEvent,
   nextGeneratedSessionId,
   type AgentLlmRequest,
   type AgentModelOption,
@@ -136,7 +138,15 @@ export class AgentClient {
       workingDir: req.workingDir?.trim() ? req.workingDir : '.',
       autoApproveTools: req.autoApproveTools ?? false,
     }
-    await this.provider(providerId).executeTurn(normalized, onEvent, signal)
+    let provider: AgentProvider
+    try {
+      provider = this.provider(providerId)
+    } catch (err) {
+      const agentErr = AgentError.fromUnknown(err, providerId)
+      onEvent(failedStreamEvent(agentErr))
+      throw agentErr
+    }
+    await provider.executeTurn(normalized, onEvent, signal)
   }
 
   async runTurn(
@@ -149,7 +159,7 @@ export class AgentClient {
       sessionId: string | null
       quota: AgentQuotaSnapshot | null
       completed: { answer: string; sessionId: string | null } | null
-      failure: string | null
+      failure: AgentError | null
     } = {
       sessionId: null,
       quota: null,
@@ -168,14 +178,23 @@ export class AgentClient {
         } else if (ev.type === 'completed') {
           state.completed = { answer: ev.answer, sessionId: ev.sessionId ?? state.sessionId }
         } else if (ev.type === 'failed') {
-          state.failure = ev.error
+          state.failure = new AgentError({
+            code: ev.code ?? 'upstream',
+            message: ev.message ?? ev.error,
+            provider: ev.provider ?? providerId,
+            statusCode: ev.statusCode ?? null,
+            detail: ev.detail ?? null,
+            retryable: ev.retryable,
+          })
         }
       },
       signal
     )
 
-    if (state.failure) throw new Error(state.failure)
-    if (!state.completed) throw new Error('Provider turn finished without completion event')
+    if (state.failure) throw state.failure
+    if (!state.completed) {
+      throw AgentError.upstream(providerId, 'Provider turn finished without completion event')
+    }
     const finalSid =
       state.completed.sessionId?.trim() ||
       state.sessionId?.trim() ||

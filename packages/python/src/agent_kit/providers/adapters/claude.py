@@ -14,6 +14,7 @@ from ..cli_common import (
     compact_summary,
     fail_cli_turn,
     make_cli_descriptor,
+    require_cli_binary_for_turn,
     resolve_cli_binary,
     run_probe_command,
     run_streaming_cli,
@@ -215,10 +216,7 @@ class ClaudeCodeProvider:
         on_event: Callable[[AgentStreamEvent], None],
         cancelled: Callable[[], bool] | None = None,
     ) -> None:
-        spec = get_cli_provider_spec("claude-code")
-        binary = resolve_cli_binary("claude-code")
-        if not binary:
-            raise RuntimeError(f"Claude Code CLI is not installed. Run `{spec['installCommand']}` first.")
+        binary = require_cli_binary_for_turn("claude-code", "Claude Code CLI", on_event)
         args = [
             "-p",
             "--verbose",

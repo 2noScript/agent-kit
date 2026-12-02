@@ -1,4 +1,5 @@
 import { CATALOG } from '../catalog'
+import { AgentError } from '../errors'
 import { AntigravityProvider } from './adapters/antigravity'
 import { ClaudeCodeProvider } from './adapters/claude'
 import { CodexProvider } from './adapters/codex'
@@ -34,7 +35,7 @@ export function getProvider(id: string): AgentProvider {
   const target = id.trim()
   const found = REGISTRY.find((p) => p.id() === target)
   if (!found) {
-    throw new Error(`Unknown agent provider: ${id}`)
+    throw AgentError.notFound(target || null, `Unknown agent provider: ${id}`)
   }
   return found
 }

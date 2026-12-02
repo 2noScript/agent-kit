@@ -9,14 +9,14 @@ use tokio::sync::{mpsc, watch};
 use crate::catalog::cli_provider;
 use crate::mcp_agents;
 use crate::providers::cli_common::{
-    compact_summary, resolve_cli_binary, run_probe_command, run_streaming_cli,
+    compact_summary, fail_cli_turn, require_cli_binary_for_turn, resolve_cli_binary,
+    run_probe_command, run_streaming_cli,
 };
 use crate::providers::provider::AgentProvider;
 use crate::providers::types::{
-    compute_tokens_per_sec, detect_quota_exhaustion_snapshot, quota_snapshot_from_rate_limit_info,
-    AgentModelOption, AgentProviderCapabilities, AgentProviderConfig, AgentProviderDescriptor,
-    AgentQuotaSnapshot, AgentQuotaUsage, AgentStreamEvent, AgentTurnRequest, ProviderAuthState,
-    ProviderKind,
+    compute_tokens_per_sec, quota_snapshot_from_rate_limit_info, AgentError, AgentModelOption,
+    AgentProviderCapabilities, AgentProviderConfig, AgentProviderDescriptor, AgentQuotaSnapshot,
+    AgentQuotaUsage, AgentStreamEvent, AgentTurnRequest, ProviderAuthState, ProviderKind,
 };
 
 #[derive(Default)]
@@ -155,7 +155,7 @@ impl AgentProvider for ClaudeCodeProvider {
     fn list_models<'a>(
         &'a self,
         _cfg: &'a AgentProviderConfig,
-    ) -> BoxFuture<'a, Result<Vec<AgentModelOption>, String>> {
+    ) -> BoxFuture<'a, Result<Vec<AgentModelOption>, AgentError>> {
         Box::pin(async move {
             let claude_efforts = || {
                 vec![
@@ -227,15 +227,9 @@ impl AgentProvider for ClaudeCodeProvider {
         req: AgentTurnRequest,
         events: mpsc::UnboundedSender<AgentStreamEvent>,
         cancel: watch::Receiver<bool>,
-    ) -> BoxFuture<'a, Result<(), String>> {
+    ) -> BoxFuture<'a, Result<(), AgentError>> {
         Box::pin(async move {
-            let spec = cli_provider("claude-code");
-            let binary = resolve_cli_binary("claude-code").ok_or_else(|| {
-                format!(
-                    "Claude Code CLI is not installed. Run `{}` first.",
-                    spec.install_command
-                )
-            })?;
+            let binary = require_cli_binary_for_turn("claude-code", "Claude Code CLI", &events)?;
 
             let mut cmd = Command::new(&binary);
             cmd.current_dir(&req.working_dir)
@@ -287,29 +281,21 @@ impl AgentProvider for ClaudeCodeProvider {
             .await;
 
             if let Some(err) = parse_state.result_error {
-                if let Some(snap) = detect_quota_exhaustion_snapshot(
+                return fail_cli_turn(
                     "claude-code",
                     parse_state.model_id.as_deref(),
-                    "cli_stream",
                     &err,
-                ) {
-                    let _ = events.send(AgentStreamEvent::QuotaUpdated { quota: snap });
-                }
-                let _ = events.send(AgentStreamEvent::Failed { error: err.clone() });
-                return Err(err);
+                    &events,
+                );
             }
 
             if let Err(err) = cli_res {
-                if let Some(snap) = detect_quota_exhaustion_snapshot(
+                return fail_cli_turn(
                     "claude-code",
                     parse_state.model_id.as_deref(),
-                    "cli_stream",
                     &err,
-                ) {
-                    let _ = events.send(AgentStreamEvent::QuotaUpdated { quota: snap });
-                }
-                let _ = events.send(AgentStreamEvent::Failed { error: err.clone() });
-                return Err(err);
+                    &events,
+                );
             }
 
             let final_answer = parse_state

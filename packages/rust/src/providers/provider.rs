@@ -2,8 +2,8 @@ use futures_util::future::BoxFuture;
 use tokio::sync::{mpsc, watch};
 
 use crate::providers::types::{
-    AgentModelOption, AgentProviderCapabilities, AgentProviderConfig, AgentProviderDescriptor,
-    AgentQuotaSnapshot, AgentStreamEvent, AgentTurnRequest, ProviderKind,
+    AgentError, AgentModelOption, AgentProviderCapabilities, AgentProviderConfig,
+    AgentProviderDescriptor, AgentQuotaSnapshot, AgentStreamEvent, AgentTurnRequest, ProviderKind,
 };
 
 /// Single interface implemented by every agent platform (`claude.rs`, `codex.rs`, `antigravity.rs`, ...).
@@ -31,7 +31,7 @@ pub trait AgentProvider: Send + Sync {
     fn list_models<'a>(
         &'a self,
         cfg: &'a AgentProviderConfig,
-    ) -> BoxFuture<'a, Result<Vec<AgentModelOption>, String>>;
+    ) -> BoxFuture<'a, Result<Vec<AgentModelOption>, AgentError>>;
 
     /// Return unified quota/usage telemetry (always returns `AgentQuotaSnapshot`, with `available: false` when absent).
     fn inspect_quota<'a>(
@@ -46,5 +46,5 @@ pub trait AgentProvider: Send + Sync {
         req: AgentTurnRequest,
         events: mpsc::UnboundedSender<AgentStreamEvent>,
         cancel: watch::Receiver<bool>,
-    ) -> BoxFuture<'a, Result<(), String>>;
+    ) -> BoxFuture<'a, Result<(), AgentError>>;
 }

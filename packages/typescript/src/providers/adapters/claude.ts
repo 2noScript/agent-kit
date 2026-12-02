@@ -4,6 +4,7 @@ import {
   compactSummary,
   failCliTurn,
   makeCliDescriptor,
+  requireCliBinaryForTurn,
   resolveCliBinary,
   runProbeCommand,
   runStreamingCli,
@@ -97,11 +98,7 @@ export class ClaudeCodeProvider implements AgentProvider {
     onEvent: (event: AgentStreamEvent) => void,
     signal?: AbortSignal
   ): Promise<void> {
-    const spec = getCliProviderSpec('claude-code')
-    const binary = resolveCliBinary('claude-code')
-    if (!binary) {
-      throw new Error(`Claude Code CLI is not installed. Run \`${spec.installCommand}\` first.`)
-    }
+    const binary = requireCliBinaryForTurn('claude-code', 'Claude Code CLI', onEvent)
 
     const args = [
       '-p',

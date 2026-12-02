@@ -8,12 +8,15 @@ use tokio::sync::{mpsc, watch};
 
 use crate::catalog::cli_provider;
 use crate::mcp_agents;
-use crate::providers::cli_common::{compact_summary, resolve_cli_binary, run_streaming_cli};
+use crate::providers::cli_common::{
+    compact_summary, fail_cli_turn, require_cli_binary_for_turn, resolve_cli_binary,
+    run_streaming_cli,
+};
 use crate::providers::provider::AgentProvider;
 use crate::providers::types::{
-    compute_tokens_per_sec, detect_quota_exhaustion_snapshot, AgentModelOption,
-    AgentProviderCapabilities, AgentProviderConfig, AgentProviderDescriptor, AgentQuotaSnapshot,
-    AgentQuotaUsage, AgentStreamEvent, AgentTurnRequest, ProviderAuthState, ProviderKind,
+    compute_tokens_per_sec, AgentError, AgentModelOption, AgentProviderCapabilities,
+    AgentProviderConfig, AgentProviderDescriptor, AgentQuotaSnapshot, AgentQuotaUsage,
+    AgentStreamEvent, AgentTurnRequest, ProviderAuthState, ProviderKind,
 };
 
 #[derive(Default)]
@@ -133,7 +136,7 @@ impl AgentProvider for GeminiCliProvider {
     fn list_models<'a>(
         &'a self,
         _cfg: &'a AgentProviderConfig,
-    ) -> BoxFuture<'a, Result<Vec<AgentModelOption>, String>> {
+    ) -> BoxFuture<'a, Result<Vec<AgentModelOption>, AgentError>> {
         Box::pin(async move {
             Ok(vec![
                 AgentModelOption {
@@ -180,15 +183,9 @@ impl AgentProvider for GeminiCliProvider {
         req: AgentTurnRequest,
         events: mpsc::UnboundedSender<AgentStreamEvent>,
         cancel: watch::Receiver<bool>,
-    ) -> BoxFuture<'a, Result<(), String>> {
+    ) -> BoxFuture<'a, Result<(), AgentError>> {
         Box::pin(async move {
-            let spec = cli_provider("gemini-cli");
-            let binary = resolve_cli_binary("gemini-cli").ok_or_else(|| {
-                format!(
-                    "Gemini CLI is not installed. Run `{}` first.",
-                    spec.install_command
-                )
-            })?;
+            let binary = require_cli_binary_for_turn("gemini-cli", "Gemini CLI", &events)?;
 
             let composed_prompt = if req.system_context.trim().is_empty() {
                 req.prompt.clone()
@@ -231,28 +228,20 @@ impl AgentProvider for GeminiCliProvider {
             .await;
 
             if let Some(err) = parse_state.error_message {
-                if let Some(snap) = detect_quota_exhaustion_snapshot(
+                return fail_cli_turn(
                     "gemini-cli",
                     parse_state.model_id.as_deref(),
-                    "cli_stream",
                     &err,
-                ) {
-                    let _ = events.send(AgentStreamEvent::QuotaUpdated { quota: snap });
-                }
-                let _ = events.send(AgentStreamEvent::Failed { error: err.clone() });
-                return Err(err);
+                    &events,
+                );
             }
             if let Err(err) = cli_res {
-                if let Some(snap) = detect_quota_exhaustion_snapshot(
+                return fail_cli_turn(
                     "gemini-cli",
                     parse_state.model_id.as_deref(),
-                    "cli_stream",
                     &err,
-                ) {
-                    let _ = events.send(AgentStreamEvent::QuotaUpdated { quota: snap });
-                }
-                let _ = events.send(AgentStreamEvent::Failed { error: err.clone() });
-                return Err(err);
+                    &events,
+                );
             }
 
             let _ = events.send(AgentStreamEvent::Completed {

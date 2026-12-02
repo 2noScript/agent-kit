@@ -8,6 +8,8 @@ from datetime import datetime, timezone
 from enum import StrEnum
 from typing import Any, Literal, Protocol, Union
 
+from ..errors import AgentError, AgentErrorCode, looks_like_quota_exhaustion
+
 _SESSION_LOCK = threading.Lock()
 _SESSION_SEQ = itertools.count(1)
 
@@ -294,7 +296,39 @@ class CompletedEvent:
 @dataclass(frozen=True, slots=True)
 class FailedEvent:
     error: str
+    code: AgentErrorCode = "upstream"
+    message: str = ""
+    status_code: int | None = None
+    provider: str | None = None
+    detail: str | None = None
+    retryable: bool = False
     type: Literal["failed"] = "failed"
+
+    def __post_init__(self) -> None:
+        if not self.message:
+            object.__setattr__(self, "message", self.error)
+
+    def to_agent_error(self) -> AgentError:
+        return AgentError(
+            self.code,
+            self.message or self.error,
+            provider=self.provider,
+            status_code=self.status_code,
+            detail=self.detail,
+            retryable=self.retryable,
+        )
+
+
+def failed_stream_event(err: AgentError) -> FailedEvent:
+    return FailedEvent(
+        error=err.message,
+        code=err.code,
+        message=err.message,
+        status_code=err.status_code,
+        provider=err.provider,
+        detail=err.detail,
+        retryable=err.retryable,
+    )
 
 
 AgentStreamEvent = Union[
@@ -341,18 +375,7 @@ def detect_quota_exhaustion_snapshot(
     source: QuotaSource,
     err_text: str,
 ) -> AgentQuotaSnapshot | None:
-    lower = err_text.lower()
-    markers = (
-        "quota",
-        "rate limit",
-        "rate_limit",
-        "usage_limit",
-        "resource_exhausted",
-        "429",
-        "credit balance",
-        "limit reached",
-    )
-    if not any(m in lower for m in markers):
+    if not looks_like_quota_exhaustion(err_text):
         return None
     return AgentQuotaSnapshot(
         provider_id=provider_id,
