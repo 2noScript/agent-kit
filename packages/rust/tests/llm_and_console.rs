@@ -280,15 +280,28 @@ impl AgentToolExecutor for SteerTriggerExecutor {
         Box::pin(async move {
             self.calls.lock().unwrap().push(call.name.clone());
             if let Some(tx) = self.steer_tx.lock().unwrap().take() {
-                let _ = tx.send("Do not take screenshot; summarize now.".to_string());
+                tx.send(STEER_MESSAGE.to_string()).unwrap();
             }
             Ok("navigated".to_string())
         })
     }
 }
 
+const STEER_MESSAGE: &str = "Stop using tools and summarize now.";
+
 #[tokio::test]
-async fn stream_llm_steerable_skips_remaining_tools_and_injects_steer_cleanly() {
+async fn stream_llm_skips_all_tools_when_steered_during_model_stream() {
+    check_stream_llm_steering(true).await;
+}
+
+#[tokio::test]
+async fn stream_llm_skips_remaining_tools_when_steered_during_tool() {
+    check_stream_llm_steering(false).await;
+}
+
+async fn check_stream_llm_steering(during_stream: bool) {
+    let (steer_tx, steer_rx) = mpsc::unbounded_channel();
+    let server_steer_tx = steer_tx.clone();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let captured_bodies: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
@@ -315,6 +328,9 @@ async fn stream_llm_steerable_skips_remaining_tools_and_injects_steer_cleanly() 
         for (idx, body) in [turn1_sse.to_string(), turn2_json].into_iter().enumerate() {
             let (mut sock, _) = listener.accept().await.unwrap();
             let (_, raw_body) = read_http_request(&mut sock).await;
+            if during_stream && idx == 0 {
+                server_steer_tx.send(STEER_MESSAGE.to_string()).unwrap();
+            }
             bodies_srv
                 .lock()
                 .unwrap()
@@ -359,9 +375,8 @@ async fn stream_llm_steerable_skips_remaining_tools_and_injects_steer_cleanly() 
         ..Default::default()
     };
 
-    let (steer_tx, steer_rx) = mpsc::unbounded_channel();
     let exec = SteerTriggerExecutor {
-        steer_tx: Mutex::new(Some(steer_tx)),
+        steer_tx: Mutex::new(if during_stream { None } else { Some(steer_tx) }),
         calls: Mutex::new(Vec::new()),
     };
     let (ev_tx, _ev_rx) = mpsc::unbounded_channel();
@@ -374,13 +389,22 @@ async fn stream_llm_steerable_skips_remaining_tools_and_injects_steer_cleanly() 
     server.await.unwrap();
 
     assert_eq!(res.answer, "Understood, skipped screenshot and summarized.");
-    assert_eq!(exec.calls.lock().unwrap().as_slice(), ["navigate"]);
+    let expected_calls: &[&str] = if during_stream { &[] } else { &["navigate"] };
+    assert_eq!(exec.calls.lock().unwrap().as_slice(), expected_calls);
 
     let bodies = captured_bodies.lock().unwrap();
     assert_eq!(bodies.len(), 2);
     let msgs = bodies[1]["messages"].as_array().unwrap();
     assert_eq!(msgs[2]["role"], "tool");
     assert_eq!(msgs[2]["tool_call_id"], "call_nav");
+    assert_eq!(
+        msgs[2]["content"],
+        if during_stream {
+            "Skipped: interrupted by new user instruction."
+        } else {
+            "navigated"
+        }
+    );
     assert_eq!(msgs[3]["role"], "tool");
     assert_eq!(msgs[3]["tool_call_id"], "call_shot");
     assert!(msgs[3]["content"]
@@ -388,5 +412,5 @@ async fn stream_llm_steerable_skips_remaining_tools_and_injects_steer_cleanly() 
         .unwrap()
         .contains("Skipped: interrupted by new user instruction."));
     assert_eq!(msgs[4]["role"], "user");
-    assert_eq!(msgs[4]["content"], "Do not take screenshot; summarize now.");
+    assert_eq!(msgs[4]["content"], STEER_MESSAGE);
 }

@@ -373,17 +373,12 @@ def stream_llm_with_tools_steerable(
                     quota=last_quota,
                 )
 
-            if tool_executor is None:
-                raise AgentError.tool_execution(
-                    resolved_cfg.provider,
-                    f"Model requested tool call '{tool_calls[0].name}' but no AgentToolExecutor was provided",
-                )
-
             history.append(AgentLlmMessage(role="assistant", content=text, tool_calls=tool_calls))
             interrupted_steers: list[str] = []
             for tc in tool_calls:
                 if cancelled is not None and cancelled():
                     raise AgentError.cancelled("Cancelled", provider=resolved_cfg.provider)
+                interrupted_steers.extend(_collect_steers(drain_steers))
                 if interrupted_steers:
                     history.append(
                         AgentLlmMessage.tool_result(
@@ -391,15 +386,17 @@ def stream_llm_with_tools_steerable(
                         )
                     )
                     continue
+                if tool_executor is None:
+                    raise AgentError.tool_execution(
+                        resolved_cfg.provider,
+                        f"Model requested tool call '{tc.name}' but no AgentToolExecutor was provided",
+                    )
                 on_event(StepEvent(action="tool_call", text=f"{tc.name}({json.dumps(tc.arguments)})"))
                 try:
                     output = tool_executor.execute_tool(tc)
                 except Exception as exc:
                     raise AgentError.tool_execution(resolved_cfg.provider, str(exc)) from exc
                 history.append(AgentLlmMessage.tool_result(tc.id, output))
-                newly_steered = _collect_steers(drain_steers)
-                if newly_steered:
-                    interrupted_steers.extend(newly_steered)
             for steer in interrupted_steers:
                 history.append(AgentLlmMessage.user(steer))
 

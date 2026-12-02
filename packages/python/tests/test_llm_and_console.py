@@ -270,7 +270,13 @@ class LlmAndConsoleTest(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     client.has_mcp_server("unknown-agent")
 
-    def test_stream_llm_steerable_skips_remaining_tools_and_parses_json_fallback(self) -> None:
+    def test_stream_llm_steerable_skips_pending_tools_and_parses_json_fallback(self) -> None:
+        for during_stream in (True, False):
+            with self.subTest(during_stream=during_stream):
+                self._check_stream_llm_steering(during_stream)
+
+    def _check_stream_llm_steering(self, during_stream: bool) -> None:
+        steer = "Stop using tools and summarize now."
         class _FakeJsonResponse:
             def __init__(self, payload: dict) -> None:
                 self._raw = json.dumps(payload).encode("utf-8")
@@ -291,7 +297,8 @@ class LlmAndConsoleTest(unittest.TestCase):
         class _SteerExecutor:
             def execute_tool(self, call: AgentToolCall) -> str:
                 executed.append(call.name)
-                steer_queue.append("Do not take screenshot; summarize only.")
+                if not during_stream:
+                    steer_queue.append(steer)
                 return "navigated"
 
         turn1 = (
@@ -313,6 +320,8 @@ class LlmAndConsoleTest(unittest.TestCase):
             if req.data:
                 sent_bodies.append(json.loads(req.data.decode("utf-8")))
             if len(sent_bodies) == 1:
+                if during_stream:
+                    steer_queue.append(steer)
                 return _FakeSseResponse(turn1)
             return _FakeJsonResponse(turn2_json)
 
@@ -336,10 +345,17 @@ class LlmAndConsoleTest(unittest.TestCase):
             )
 
         self.assertEqual(res.answer, "Understood, skipped screenshot.")
-        self.assertEqual(executed, ["navigate"])
+        self.assertEqual(executed, [] if during_stream else ["navigate"])
         self.assertEqual(len(sent_bodies), 2)
         msgs = sent_bodies[1]["messages"]
-        self.assertEqual(msgs[2], {"role": "tool", "tool_call_id": "c_nav", "content": "navigated"})
+        self.assertEqual(
+            msgs[2],
+            {
+                "role": "tool",
+                "tool_call_id": "c_nav",
+                "content": "Skipped: interrupted by new user instruction." if during_stream else "navigated",
+            },
+        )
         self.assertEqual(
             msgs[3],
             {
@@ -349,7 +365,7 @@ class LlmAndConsoleTest(unittest.TestCase):
             },
         )
         self.assertEqual(
-            msgs[4], {"role": "user", "content": "Do not take screenshot; summarize only."}
+            msgs[4], {"role": "user", "content": steer}
         )
 
 

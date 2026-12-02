@@ -32,10 +32,8 @@ export function formatOpencodeModelArg(
   const base = raw.split('#', 1)[0]?.trim() ?? ''
   if (!base) return null
   const variant = effort?.trim()
-  if (variant && variant !== 'default') {
-    return `${base}#${variant}`
-  }
-  return base
+  if (!variant) return raw
+  return variant === 'default' ? base : `${base}#${variant}`
 }
 
 export function parseOpencodeApiModels(raw: string): AgentModelOption[] {

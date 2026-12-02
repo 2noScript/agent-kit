@@ -484,17 +484,6 @@ pub async fn stream_llm_with_tools_steerable(
             });
         }
 
-        let Some(exec) = executor else {
-            let err = AgentError::tool_execution(
-                &cfg.provider,
-                format!(
-                    "Model requested tool call '{}' but no AgentToolExecutor was provided",
-                    tool_calls[0].name
-                ),
-            );
-            return fail_stream_turn(&events, err);
-        };
-
         history.push(AgentLlmMessage {
             role: AgentLlmRole::Assistant,
             content: text,
@@ -510,6 +499,7 @@ pub async fn stream_llm_with_tools_steerable(
                     AgentError::cancelled("Cancelled").with_provider(&cfg.provider),
                 );
             }
+            interrupted_steers.extend(drain_pending_steers(&mut steer_rx));
             if !interrupted_steers.is_empty() {
                 history.push(AgentLlmMessage::tool_result(
                     &call.id,
@@ -517,6 +507,16 @@ pub async fn stream_llm_with_tools_steerable(
                 ));
                 continue;
             }
+            let Some(exec) = executor else {
+                let err = AgentError::tool_execution(
+                    &cfg.provider,
+                    format!(
+                        "Model requested tool call '{}' but no AgentToolExecutor was provided",
+                        call.name
+                    ),
+                );
+                return fail_stream_turn(&events, err);
+            };
             let _ = events.send(AgentStreamEvent::Step {
                 action: "tool_call".to_string(),
                 text: format!("{}({})", call.name, call.arguments),
@@ -532,10 +532,6 @@ pub async fn stream_llm_with_tools_steerable(
                 }
             };
             history.push(AgentLlmMessage::tool_result(&call.id, output));
-            let newly_steered = drain_pending_steers(&mut steer_rx);
-            if !newly_steered.is_empty() {
-                interrupted_steers.extend(newly_steered);
-            }
         }
         for steer in interrupted_steers {
             history.push(AgentLlmMessage::user(steer));

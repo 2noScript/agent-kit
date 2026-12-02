@@ -33,9 +33,10 @@ fn format_opencode_model_arg(model: Option<&str>, effort: Option<&str>) -> Optio
     if base.is_empty() {
         return None;
     }
-    match effort.map(str::trim).filter(|e| !e.is_empty() && *e != "default") {
+    match effort.map(str::trim).filter(|e| !e.is_empty()) {
+        Some("default") => Some(base.to_string()),
         Some(variant) => Some(format!("{base}#{variant}")),
-        None => Some(base.to_string()),
+        None => Some(raw.to_string()),
     }
 }
 
@@ -605,8 +606,14 @@ mod tests {
             format_opencode_model_arg(Some("opencode/gemini-4-neon#low"), Some("high")).as_deref(),
             Some("opencode/gemini-4-neon#high")
         );
+        for effort in [None, Some(" ")] {
+            assert_eq!(
+                format_opencode_model_arg(Some("opencode/gemini-4-neon#low"), effort).as_deref(),
+                Some("opencode/gemini-4-neon#low")
+            );
+        }
         assert_eq!(
-            format_opencode_model_arg(Some("opencode/gemini-4-neon"), Some("default")).as_deref(),
+            format_opencode_model_arg(Some("opencode/gemini-4-neon#low"), Some("default")).as_deref(),
             Some("opencode/gemini-4-neon")
         );
         assert_eq!(format_opencode_model_arg(None, Some("high")), None);

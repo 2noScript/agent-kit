@@ -191,7 +191,9 @@ class AgentKitPythonTests(unittest.TestCase):
         self.assertEqual(oc_models[0].effort_levels, ["low", "medium", "high", "xhigh"])
         self.assertEqual(format_opencode_model_arg("opencode/gemini-4-neon", "xhigh"), "opencode/gemini-4-neon#xhigh")
         self.assertEqual(format_opencode_model_arg("opencode/gemini-4-neon#low", "high"), "opencode/gemini-4-neon#high")
-        self.assertEqual(format_opencode_model_arg("opencode/gemini-4-neon", "default"), "opencode/gemini-4-neon")
+        for effort in (None, " "):
+            self.assertEqual(format_opencode_model_arg("opencode/gemini-4-neon#low", effort), "opencode/gemini-4-neon#low")
+        self.assertEqual(format_opencode_model_arg("opencode/gemini-4-neon#low", "default"), "opencode/gemini-4-neon")
         self.assertIsNone(format_opencode_model_arg(None, "high"))
 
 

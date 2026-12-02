@@ -42,9 +42,9 @@ def format_opencode_model_arg(model: str | None, effort: str | None) -> str | No
     if not base:
         return None
     variant = effort.strip() if isinstance(effort, str) else ""
-    if variant and variant != "default":
-        return f"{base}#{variant}"
-    return base
+    if not variant:
+        return raw
+    return base if variant == "default" else f"{base}#{variant}"
 
 
 def parse_opencode_api_models(raw: str) -> list[AgentModelOption]:

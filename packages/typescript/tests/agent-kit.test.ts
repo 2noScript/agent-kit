@@ -217,7 +217,13 @@ describe('agent-kit TypeScript SDK', () => {
     expect(formatOpencodeModelArg('opencode/gemini-4-neon#low', 'high')).toBe(
       'opencode/gemini-4-neon#high'
     )
-    expect(formatOpencodeModelArg('opencode/gemini-4-neon', 'default')).toBe(
+    expect(formatOpencodeModelArg('opencode/gemini-4-neon#low', undefined)).toBe(
+      'opencode/gemini-4-neon#low'
+    )
+    expect(formatOpencodeModelArg('opencode/gemini-4-neon#low', ' ')).toBe(
+      'opencode/gemini-4-neon#low'
+    )
+    expect(formatOpencodeModelArg('opencode/gemini-4-neon#low', 'default')).toBe(
       'opencode/gemini-4-neon'
     )
     expect(formatOpencodeModelArg(null, 'high')).toBeNull()

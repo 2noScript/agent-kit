@@ -275,7 +275,12 @@ describe('AgentConsole isolation & OpenAI-compatible HTTP LLM / TurnResult', () 
     }
   })
 
-  test('streamLlmSteerable skips remaining tools, injects steer, and parses application/json fallback', async () => {
+  test.each([
+    ['during the model stream', true] as const,
+    ['during the first tool', false] as const,
+  ])('streamLlmSteerable skips pending tools when steered %s', async (_timing, duringStream) => {
+    const steer = 'Stop using tools and summarize now.'
+    const steerQueue: string[] = []
     const client = new AgentClient('test-app')
     const cfg: AgentProviderConfig = {
       provider: 'custom',
@@ -297,6 +302,7 @@ describe('AgentConsole isolation & OpenAI-compatible HTTP LLM / TurnResult', () 
         seenPayloads.push(JSON.parse(init.body))
       }
       if (round === 1) {
+        if (duringStream) steerQueue.push(steer)
         const sse =
           'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c_nav","function":{"name":"navigate","arguments":"{}"}},{"index":1,"id":"c_shot","function":{"name":"screenshot","arguments":"{}"}}]}}]}\n\n' +
           'data: [DONE]\n\n'
@@ -319,12 +325,11 @@ describe('AgentConsole isolation & OpenAI-compatible HTTP LLM / TurnResult', () 
     }) as typeof fetch
 
     try {
-      const steerQueue: string[] = []
       const executed: string[] = []
       const executor: AgentToolExecutor = {
         async executeTool(call) {
           executed.push(call.name)
-          steerQueue.push('Do not take screenshot; summarize only.')
+          if (!duringStream) steerQueue.push(steer)
           return 'navigated'
         },
       }
@@ -342,16 +347,20 @@ describe('AgentConsole isolation & OpenAI-compatible HTTP LLM / TurnResult', () 
       )
 
       expect(res.answer).toBe('Understood, skipped screenshot.')
-      expect(executed).toEqual(['navigate'])
+      expect(executed).toEqual(duringStream ? [] : ['navigate'])
       expect(seenPayloads.length).toBe(2)
       const msgs = seenPayloads[1].messages as Array<Record<string, unknown>>
-      expect(msgs[2]).toEqual({ role: 'tool', tool_call_id: 'c_nav', content: 'navigated' })
+      expect(msgs[2]).toEqual({
+        role: 'tool',
+        tool_call_id: 'c_nav',
+        content: duringStream ? 'Skipped: interrupted by new user instruction.' : 'navigated',
+      })
       expect(msgs[3]).toEqual({
         role: 'tool',
         tool_call_id: 'c_shot',
         content: 'Skipped: interrupted by new user instruction.',
       })
-      expect(msgs[4]).toEqual({ role: 'user', content: 'Do not take screenshot; summarize only.' })
+      expect(msgs[4]).toEqual({ role: 'user', content: steer })
     } finally {
       globalThis.fetch = originalFetch
     }

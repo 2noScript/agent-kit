@@ -374,23 +374,13 @@ export async function streamLlmWithToolsSteerable(
       return { sessionId, answer: turn.text, messages: history, quota: turn.quota }
     }
 
-    if (!executor) {
-      failStreamTurn(
-        AgentError.toolExecution(
-          cfg.provider,
-          `Model requested tool call '${turn.toolCalls[0].name}' but no AgentToolExecutor was provided`
-        ),
-        cfg.provider,
-        onEvent
-      )
-    }
-
     history.push({ role: 'assistant', content: turn.text, toolCalls: turn.toolCalls })
     const interruptedSteers: string[] = []
     for (const call of turn.toolCalls) {
       if (signal?.aborted) {
         failStreamTurn(AgentError.cancelled('Cancelled', cfg.provider), cfg.provider, onEvent)
       }
+      interruptedSteers.push(...collectSteers(drainSteers))
       if (interruptedSteers.length > 0) {
         history.push({
           role: 'tool',
@@ -398,6 +388,16 @@ export async function streamLlmWithToolsSteerable(
           toolCallId: call.id,
         })
         continue
+      }
+      if (!executor) {
+        failStreamTurn(
+          AgentError.toolExecution(
+            cfg.provider,
+            `Model requested tool call '${call.name}' but no AgentToolExecutor was provided`
+          ),
+          cfg.provider,
+          onEvent
+        )
       }
       onEvent({
         type: 'step',
@@ -413,10 +413,6 @@ export async function streamLlmWithToolsSteerable(
         failStreamTurn(AgentError.toolExecution(cfg.provider, msg), cfg.provider, onEvent)
       }
       history.push({ role: 'tool', content: output, toolCallId: call.id })
-      const newlySteered = collectSteers(drainSteers)
-      if (newlySteered.length > 0) {
-        interruptedSteers.push(...newlySteered)
-      }
     }
     for (const steer of interruptedSteers) {
       history.push({ role: 'user', content: steer })
