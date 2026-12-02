@@ -97,6 +97,7 @@ pub enum HostLoopOutcome {
 
 /// Progress events emitted by `AgentClient::run_host_loop`.
 #[derive(Debug, Clone)]
+#[allow(clippy::large_enum_variant)]
 pub enum HostLoopEvent {
     Step {
         index: usize,

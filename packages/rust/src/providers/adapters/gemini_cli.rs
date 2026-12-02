@@ -16,6 +16,7 @@ use crate::providers::types::{
     AgentStreamEvent, AgentTurnRequest, ProviderAuthState, ProviderKind,
 };
 
+#[derive(Default)]
 pub struct GeminiCliProvider;
 
 impl GeminiCliProvider {

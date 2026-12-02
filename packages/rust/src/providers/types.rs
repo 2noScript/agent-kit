@@ -278,6 +278,7 @@ pub struct AgentTurnRequest {
 
 /// Normalized streaming event emitted by every external agent adapter back to `agent_runtime`.
 #[derive(Debug, Clone)]
+#[allow(clippy::large_enum_variant)]
 pub enum AgentStreamEvent {
     SessionStarted {
         session_id: String,

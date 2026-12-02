@@ -19,6 +19,7 @@ use crate::providers::types::{
 
 const OPENCODE_EXTRA_DIRS: &[&str] = &["~/.opencode/bin", "~/.local/bin"];
 
+#[derive(Default)]
 pub struct OpenCodeProvider;
 
 impl OpenCodeProvider {

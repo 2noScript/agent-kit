@@ -1,0 +1,87 @@
+# Package Directory Standard
+
+This document defines the unified directory structure and conventions for every language SDK inside `agent-kit/packages/`.
+
+## 1. Repository Layout
+
+```text
+agent-kit/
+├── README.md                  # Repository overview, package index, supported providers
+├── docs/
+│   └── package-structure.md   # This standard
+└── packages/
+    ├── rust/                  # Cargo crate (`agent-kit`)
+    ├── typescript/            # Bun package (`@2noscript/agent-kit`)
+    └── python/                # uv package (`agent-kit`)
+```
+
+Build artifacts, dependencies, and virtual environments (`target/`, `dist/`, `node_modules/`, `.venv/`, `__pycache__/`) are excluded globally in the root `.gitignore`.
+
+## 2. Package Shell (`packages/<lang>/`)
+
+Every language directory under `packages/` must provide:
+
+```text
+packages/<lang>/
+├── README.md                  # Install instructions, usage examples, and test commands
+├── <manifest>                 # Cargo.toml | package.json (+ tsconfig.json) | pyproject.toml
+├── src/                       # Source code (Python uses `src/agent_kit/` per PEP/uv convention)
+└── tests/                     # Package tests (Rust puts unit tests inline in `src/`, integration tests in `tests/`)
+```
+
+Optional directories (`examples/`, `benches/`) may be added at the package root when needed.
+
+## 3. Symmetric `src/` Module Layout
+
+All languages mirror the same domain boundaries and keep provider logic inside `providers/`:
+
+```text
+src/                           # (`src/agent_kit/` for Python)
+├── <entry>                    # lib.rs | index.ts | __init__.py (public re-exports only)
+├── client.*                   # AgentClient facade and AgentToolHost multi-step loop
+├── console.*                  # Operator Q&A, pause/resume, and activity feed
+├── human_input.*              # Typing and hold tremor planners
+├── mcp_agents.*               # External MCP client detection and config registration (`mcp-agents.ts` in TS)
+└── providers/
+    ├── <entry>                # mod.rs | index.ts | __init__.py (canonical provider registry)
+    ├── types.*                # Shared contracts, quota helpers, stream events
+    ├── provider.*             # AgentProvider trait / interface / Protocol
+    ├── cli_common.*           # Binary discovery, PATH helper, streaming process runner
+    └── adapters/              # Concrete CLI and HTTP adapters
+        ├── antigravity.*
+        ├── claude.*
+        ├── codex.*
+        ├── gemini_cli.*
+        ├── grok_cli.*
+        ├── opencode.*
+        └── http/
+            ├── <entry>
+            ├── protocols.*
+            └── quota.*
+```
+
+### Rules for Incremental Implementations
+
+- **Keep `providers/` across every language** so shared types (`providers/types.*`) and catalog/registry (`providers/<entry>`) stay in the same place in Rust, TypeScript, Python, and any future SDK.
+- **No empty placeholder files**: Only add `client`, `console`, `human_input`, `cli_common`, or `adapters/` modules in a language package once actual implementation exists.
+- **Language-native file casing**:
+  - Rust & Python: `snake_case` (`mcp_agents.rs`, `mcp_agents.py`, `grok_cli.rs`)
+  - TypeScript: `kebab-case` (`mcp-agents.ts`, `grok-cli.ts`)
+  - Directories: lowercase without separators where possible (`providers/`, `adapters/`, `http/`, `tests/`)
+
+## 4. Shared Canonical Rules
+
+- **Canonical provider IDs (zero aliases, zero cross-provider fallback)**:
+  - External CLIs: `claude-code`, `codex`, `antigravity`, `opencode`, `gemini-cli`, `grok-cli`
+  - Built-in HTTP APIs: `openai`, `anthropic`, `gemini`, `grok`, `custom`
+  - Lookup must fail fast with a clear error when given an unknown provider ID.
+- **Canonical MCP client IDs**:
+  - `claude-desktop`, `claude-code`, `cursor`, `vscode`, `zed`, `cline-cli`, `cline`, `codex`, `gemini-cli`, `github-copilot-cli`, `goose`, `antigravity`, `opencode`, `grok-cli`, `mcporter`
+- **Serialized wire keys**: Use `camelCase` for cross-process JSON contracts (`providerId`, `defaultModel`, `remainingPercent`) so payloads match cleanly across Rust, TypeScript, and Python.
+
+## 5. Checklist for Adding a New Language Package
+
+1. Create `packages/<lang>/` with `README.md`, toolchain manifest, `src/providers/`, `src/mcp_agents.*`, and `tests/`.
+2. Mirror the canonical IDs, defaults, and strict lookup behavior from [packages/rust](../packages/rust).
+3. Add unit tests verifying provider lookup rejection on unknown IDs, MCP config formatting, and quota helpers.
+4. Register the new package in the root [README.md](../README.md) table.

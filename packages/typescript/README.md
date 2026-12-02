@@ -1,6 +1,6 @@
 # @2noscript/agent-kit (TypeScript / Bun)
 
-TypeScript package built for **Bun**, exporting canonical `agent-kit` provider contracts, strict provider metadata lookup (`PROVIDER_CATALOG`, `getProviderMetadata`), quota exhaustion detection (`detectQuotaExhaustionSnapshot`), and MCP client configuration helpers (`mcp_agents`).
+TypeScript SDK built for **Bun**, mirroring the full `agent-kit` surface: `AgentClient` facade & `runHostLoop`, CLI/HTTP `providers` + `adapters`, `AgentConsoleService`, `human-input` planners, and `mcp-agents` config registration.
 
 ## Development
 
@@ -13,16 +13,26 @@ bun run build
 
 ```ts
 import {
-  detectQuotaExhaustionSnapshot,
+  AgentClient,
+  AgentConsoleService,
   getProviderMetadata,
-  listMcpAgents,
+  planHumanTyping,
   upsertTomlMcpSection,
 } from '@2noscript/agent-kit'
 
-const meta = getProviderMetadata('grok-cli')
-console.log(meta.defaultModel) // "grok-4.6"
+const client = new AgentClient('my-app')
+const providers = await client.listProviders({
+  provider: 'claude-code',
+  baseUrl: '',
+  model: '',
+  effort: '',
+  apiKey: '',
+  maxSteps: 12,
+  autoApproveTools: false,
+})
 
+const meta = getProviderMetadata('grok-cli')
 const toml = upsertTomlMcpSection('grok-cli', '', 'my-app', 'http://127.0.0.1:4100/mcp/token')
-const agents = listMcpAgents('my-app')
-const exhausted = detectQuotaExhaustionSnapshot('grok', 'grok-3', 'provider_api', '429 rate limit')
+const keystrokes = planHumanTyping('hello', 75)
+AgentConsoleService.reportProgress('Ready', 1, 1)
 ```

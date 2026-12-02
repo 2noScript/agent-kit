@@ -123,6 +123,13 @@ export function quotaStatusForPercent(
   return 'ok'
 }
 
+export function computeTokensPerSec(outputTokens: number | null, startedMs: number): number | null {
+  if (!outputTokens || outputTokens <= 0) return null
+  const secs = (Date.now() - startedMs) / 1_000
+  if (secs < 0.05) return null
+  return Math.round((outputTokens / secs) * 10) / 10
+}
+
 export function detectQuotaExhaustionSnapshot(
   providerId: string,
   modelId: string | null,

@@ -24,6 +24,7 @@ const GROK_EXTRA_DIRS: &[&str] = &["~/.grok/bin", "~/.local/bin"];
 const GROK_INSTALL_COMMAND: &str = "curl -fsSL https://x.ai/cli/install.sh | bash";
 const DEFAULT_GROK_CLI_MODEL: &str = "grok-4.6";
 
+#[derive(Default)]
 pub struct GrokCliProvider;
 
 impl GrokCliProvider {

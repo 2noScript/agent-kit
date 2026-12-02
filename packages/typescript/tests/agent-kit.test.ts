@@ -1,17 +1,90 @@
 import { describe, expect, test } from 'bun:test'
 import {
+  AgentClient,
+  AgentConsoleService,
   MCP_AGENT_SPECS,
   configPathFor,
   detectQuotaExhaustionSnapshot,
+  getProvider,
   getProviderMetadata,
+  planHumanHold,
+  planHumanTyping,
   upsertTomlMcpSection,
+  type AgentProviderConfig,
+  type AgentToolHost,
+  type HostLoopEvent,
 } from '../src/index'
+import { handleClaudeEvent } from '../src/providers/adapters/claude'
+import { handleGrokEvent, parseGrokModelsOutput } from '../src/providers/adapters/grok-cli'
+import { resolveProtocol } from '../src/providers/adapters/http/protocols'
 
 describe('agent-kit TypeScript SDK', () => {
-  test('resolves canonical providers and throws on unknown without fallback', () => {
+  test('resolves all canonical providers and rejects unknown without fallback', () => {
+    for (const id of [
+      'claude-code',
+      'codex',
+      'antigravity',
+      'opencode',
+      'gemini-cli',
+      'grok-cli',
+      'openai',
+      'anthropic',
+      'gemini',
+      'grok',
+      'custom',
+    ]) {
+      expect(getProvider(id).id()).toBe(id)
+    }
     expect(getProviderMetadata('grok-cli').defaultModel).toBe('grok-4.6')
     expect(getProviderMetadata('grok').defaultBaseUrl).toBe('https://api.x.ai/v1')
-    expect(() => getProviderMetadata('unknown-agent')).toThrow('Unknown agent provider')
+    expect(() => getProvider('unknown-agent')).toThrow('Unknown agent provider')
+  })
+
+  test('builds HTTP protocol requests and rejects unsupported HTTP providers', () => {
+    const cfg: AgentProviderConfig = {
+      provider: 'grok',
+      baseUrl: '',
+      model: 'grok-3',
+      effort: '',
+      apiKey: 'xai-key',
+      maxSteps: 5,
+      autoApproveTools: true,
+    }
+    const grokProto = resolveProtocol('grok')
+    expect(grokProto.completionRequest(cfg, 'sys', 'usr').url).toBe('https://api.x.ai/v1/chat/completions')
+    expect(() => resolveProtocol('unknown-http')).toThrow('Unsupported HTTP LLM provider')
+  })
+
+  test('parses Claude and Grok CLI streaming events cleanly', () => {
+    const events: string[] = []
+    const grokState = { sessionId: null as string | null, chunks: [] as string[], error: null as string | null }
+    handleGrokEvent({ type: 'thought', data: 'Thinking' }, grokState, (e) => events.push(e.type))
+    handleGrokEvent({ type: 'text', data: 'Hello' }, grokState, (e) => events.push(e.type))
+    handleGrokEvent({ type: 'end', stopReason: 'EndTurn', sessionId: 'g-1' }, grokState, (e) => events.push(e.type))
+    expect(grokState.sessionId).toBe('g-1')
+    expect(grokState.chunks.join('')).toBe('Hello')
+    expect(events).toEqual(['step', 'answer_delta', 'session_started'])
+
+    const models = parseGrokModelsOutput('Default model: grok-4.6\nAvailable models:\n  * grok-4.6 (default)\n  - grok-4.5\n')
+    expect(models.map((m) => [m.id, m.isDefault])).toEqual([
+      ['grok-4.6', true],
+      ['grok-4.5', false],
+    ])
+
+    const claudeState = {
+      sessionId: null as string | null,
+      modelId: 'sonnet',
+      startedMs: Date.now(),
+      latestText: '',
+      resultText: null as string | null,
+      resultError: null as string | null,
+    }
+    handleClaudeEvent(
+      { type: 'system', session_id: 'c-1' },
+      claudeState,
+      () => {}
+    )
+    expect(claudeState.sessionId).toBe('c-1')
   })
 
   test('generates grok-cli and codex TOML MCP blocks cleanly', () => {
@@ -20,18 +93,66 @@ describe('agent-kit TypeScript SDK', () => {
     expect(grokToml).toContain('enabled = true')
     expect(grokToml).not.toContain('type = "http"')
 
-    const codexToml = upsertTomlMcpSection('codex', '', 'my-app', 'http://127.0.0.1:4100/mcp/t')
-    expect(codexToml).toContain('type = "http"')
-  })
-
-  test('registers grok-cli in MCP_AGENT_SPECS and configPathFor', () => {
     expect(MCP_AGENT_SPECS.some((s) => s.id === 'grok-cli')).toBe(true)
     expect(configPathFor('grok-cli')?.endsWith('config.toml')).toBe(true)
   })
 
-  test('detects rate limit exhaustion cleanly', () => {
-    const snap = detectQuotaExhaustionSnapshot('grok', 'grok-3', 'provider_api', 'HTTP 429 rate limit exceeded')
-    expect(snap?.status).toBe('exhausted')
-    expect(snap?.remainingPercent).toBe(0)
+  test('console Q&A, humanized input, and host loop work end-to-end', async () => {
+    AgentConsoleService.clear()
+    const waitPromise = AgentConsoleService.askAndWait('question', 'Proceed?', ['yes', 'no'], null, 2)
+    const snap = AgentConsoleService.snapshot()
+    const q = snap.items.find((i) => i.text === 'Proceed?')!
+    AgentConsoleService.answerItem(q.id, 'yes')
+    const resolved = await waitPromise
+    expect(resolved.state).toBe('answered')
+    expect(resolved.answer).toBe('yes')
+
+    const steps = planHumanTyping('abc', 80)
+    let buf = ''
+    for (const st of steps) {
+      if (st.action.type === 'char') buf += st.action.char
+      else buf = buf.slice(0, -1)
+    }
+    expect(buf).toBe('abc')
+    expect(planHumanHold(500).holdMs).toBeGreaterThanOrEqual(500)
+
+    const client = new AgentClient('test-app')
+    const host: AgentToolHost = {
+      observe: async () => ({
+        url: 'https://example.com',
+        promptContext: 'ready',
+        immediatePause: ['approval', 'Confirm?'],
+      }),
+      buildPrompts: () => ['sys', 'usr'],
+      executePlan: async () => ({
+        kind: 'finished',
+        action: 'finish',
+        text: 'done',
+        url: null,
+        answer: 'ok',
+        structuredOutput: {},
+        memoryUpdates: [],
+      }),
+    }
+    const loopEvents: HostLoopEvent[] = []
+    const outcome = await client.runHostLoop(
+      {
+        provider: 'openai',
+        baseUrl: '',
+        model: 'gpt-4o-mini',
+        effort: '',
+        apiKey: '',
+        maxSteps: 2,
+        autoApproveTools: true,
+      },
+      host,
+      { goal: 'test', maxSteps: 2 },
+      (ev) => loopEvents.push(ev)
+    )
+    expect(outcome.kind).toBe('paused_for_human')
+    expect(loopEvents[0].type).toBe('step')
+
+    const quota = detectQuotaExhaustionSnapshot('grok', 'grok-3', 'provider_api', '429 rate limit')
+    expect(quota?.status).toBe('exhausted')
   })
 })

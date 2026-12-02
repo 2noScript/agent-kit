@@ -52,6 +52,7 @@ static AGY_QUOTA_CACHE: LazyLock<Mutex<Option<(Instant, AgyQuotaCatalog)>>> =
     LazyLock::new(|| Mutex::new(None));
 static AGY_QUOTA_FETCH_LOCK: LazyLock<Mutex<()>> = LazyLock::new(|| Mutex::new(()));
 
+#[derive(Default)]
 pub struct AntigravityProvider;
 
 impl AntigravityProvider {

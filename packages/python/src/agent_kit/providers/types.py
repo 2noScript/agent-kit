@@ -1,9 +1,10 @@
 from __future__ import annotations
 
+import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from enum import StrEnum
-from typing import Literal
+from typing import Literal, Union
 
 
 class ProviderKind(StrEnum):
@@ -117,13 +118,62 @@ class AgentTurnRequest:
     auto_approve_tools: bool = False
 
 
-@dataclass(slots=True)
-class McpAgentInfo:
-    id: str
-    display_name: str
-    category: str
-    connected: bool
-    detected: bool
+@dataclass(frozen=True, slots=True)
+class SessionStartedEvent:
+    session_id: str
+    type: Literal["session_started"] = "session_started"
+
+
+@dataclass(frozen=True, slots=True)
+class StepEvent:
+    action: str
+    text: str
+    url: str | None = None
+    type: Literal["step"] = "step"
+
+
+@dataclass(frozen=True, slots=True)
+class AnswerDeltaEvent:
+    text: str
+    type: Literal["answer_delta"] = "answer_delta"
+
+
+@dataclass(frozen=True, slots=True)
+class QuotaUpdatedEvent:
+    quota: AgentQuotaSnapshot
+    type: Literal["quota_updated"] = "quota_updated"
+
+
+@dataclass(frozen=True, slots=True)
+class CompletedEvent:
+    answer: str
+    session_id: str | None = None
+    type: Literal["completed"] = "completed"
+
+
+@dataclass(frozen=True, slots=True)
+class FailedEvent:
+    error: str
+    type: Literal["failed"] = "failed"
+
+
+AgentStreamEvent = Union[
+    SessionStartedEvent,
+    StepEvent,
+    AnswerDeltaEvent,
+    QuotaUpdatedEvent,
+    CompletedEvent,
+    FailedEvent,
+]
+
+
+def compute_tokens_per_sec(output_tokens: int | None, started_monotonic: float) -> float | None:
+    if not output_tokens or output_tokens <= 0:
+        return None
+    secs = time.monotonic() - started_monotonic
+    if secs < 0.05:
+        return None
+    return round(output_tokens / secs, 1)
 
 
 def quota_status_for_percent(

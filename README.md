@@ -16,6 +16,10 @@ Multi-language monorepo for unifying **local AI CLI agents**, **direct HTTP LLM 
 - **Direct HTTP APIs (`builtin_http`)**: `openai`, `anthropic`, `gemini`, `grok`, `custom`
 - **MCP Clients (`mcp_agents`)**: `claude-desktop`, `claude-code`, `cursor`, `vscode`, `zed`, `cline-cli`, `cline`, `codex`, `gemini-cli`, `github-copilot-cli`, `goose`, `antigravity`, `opencode`, `grok-cli`, `mcporter`
 
+## Documentation
+
+- [Package Directory Standard](docs/package-structure.md) — unified directory layout, naming rules, and checklist for adding new language packages.
+
 ## License
 
 Dual-licensed under `MIT OR Apache-2.0`. See [packages/rust/Cargo.toml](packages/rust/Cargo.toml).

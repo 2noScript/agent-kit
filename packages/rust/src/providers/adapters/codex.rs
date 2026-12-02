@@ -28,6 +28,7 @@ const CODEX_EXTRA_DIRS: &[&str] = &[
     "/Applications/Codex.app/Contents/Resources",
 ];
 
+#[derive(Default)]
 pub struct CodexProvider;
 
 impl CodexProvider {

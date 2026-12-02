@@ -22,6 +22,7 @@ use crate::providers::types::{
 
 const CLAUDE_EXTRA_DIRS: &[&str] = &["~/.claude/local", "~/.local/bin"];
 
+#[derive(Default)]
 pub struct ClaudeCodeProvider;
 
 impl ClaudeCodeProvider {
