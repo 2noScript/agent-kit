@@ -27,6 +27,96 @@ impl OpenCodeProvider {
     }
 }
 
+fn format_opencode_model_arg(model: Option<&str>, effort: Option<&str>) -> Option<String> {
+    let raw = model.map(str::trim).filter(|m| !m.is_empty())?;
+    let base = raw.split('#').next().unwrap_or(raw).trim();
+    if base.is_empty() {
+        return None;
+    }
+    match effort.map(str::trim).filter(|e| !e.is_empty() && *e != "default") {
+        Some(variant) => Some(format!("{base}#{variant}")),
+        None => Some(base.to_string()),
+    }
+}
+
+fn parse_opencode_api_models(raw: &str) -> Result<Vec<AgentModelOption>, AgentError> {
+    let parsed: Value = serde_json::from_str(raw.trim()).map_err(|e| {
+        AgentError::upstream("opencode", format!("Invalid JSON from `opencode api GET /api/model`: {e}"))
+    })?;
+    let arr = parsed
+        .get("data")
+        .and_then(|v| v.as_array())
+        .ok_or_else(|| {
+            AgentError::upstream(
+                "opencode",
+                "`opencode api GET /api/model` response missing `data` array",
+            )
+        })?;
+    let mut models = Vec::new();
+    for item in arr {
+        if item.get("enabled").and_then(|v| v.as_bool()) == Some(false) {
+            continue;
+        }
+        if let Some(mtype) = item.get("type").and_then(|v| v.as_str()).map(str::trim) {
+            if !mtype.is_empty() && mtype != "chat" {
+                continue;
+            }
+        }
+        let raw_id = item
+            .get("id")
+            .or_else(|| item.get("modelID"))
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .unwrap_or("");
+        if raw_id.is_empty() {
+            continue;
+        }
+        let provider_id = item
+            .get("providerID")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .unwrap_or("");
+        let full_id = if !provider_id.is_empty() && !raw_id.contains('/') {
+            format!("{provider_id}/{raw_id}")
+        } else {
+            raw_id.to_string()
+        };
+        let label = item
+            .get("name")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(&full_id)
+            .to_string();
+        let mut effort_levels = Vec::new();
+        if let Some(variants) = item.get("variants").and_then(|v| v.as_array()) {
+            for v in variants {
+                if let Some(vid) = v.get("id").and_then(|s| s.as_str()).map(str::trim) {
+                    if !vid.is_empty() && !effort_levels.iter().any(|existing| existing == vid) {
+                        effort_levels.push(vid.to_string());
+                    }
+                }
+            }
+        }
+        let is_default = models.is_empty();
+        models.push(AgentModelOption {
+            id: full_id,
+            label,
+            description: None,
+            is_default,
+            effort_levels,
+            quota: None,
+        });
+    }
+    if models.is_empty() {
+        return Err(AgentError::upstream(
+            "opencode",
+            "`opencode api GET /api/model` returned no active chat models",
+        ));
+    }
+    Ok(models)
+}
+
 #[derive(Default)]
 struct OpenCodeParseState {
     session_id: Option<String>,
@@ -110,43 +200,24 @@ impl AgentProvider for OpenCodeProvider {
             let binary = resolve_cli_binary("opencode").ok_or_else(|| {
                 AgentError::not_installed("opencode", "OpenCode CLI is not installed")
             })?;
-            let out = run_probe_command(&binary, &["models"], Duration::from_secs(5))
-                .await
-                .map_err(|e| AgentError::from_cli_message("opencode", &e))?;
+            let out = run_probe_command(
+                &binary,
+                &["api", "GET", "/api/model"],
+                Duration::from_secs(8),
+            )
+            .await
+            .map_err(|e| AgentError::from_cli_message("opencode", &e))?;
             if !out.status.success() {
                 let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
                 let msg = if stderr.is_empty() {
-                    format!("`opencode models` exited with status {}", out.status)
+                    format!("`opencode api GET /api/model` exited with status {}", out.status)
                 } else {
-                    format!("`opencode models` failed: {stderr}")
+                    format!("`opencode api GET /api/model` failed: {stderr}")
                 };
                 return Err(AgentError::from_cli_message("opencode", &msg).with_detail(stderr));
             }
             let stdout = String::from_utf8_lossy(&out.stdout);
-            let models: Vec<AgentModelOption> = stdout
-                .lines()
-                .map(str::trim)
-                .filter(|line| !line.is_empty() && !line.starts_with("Available"))
-                .enumerate()
-                .map(|(idx, line)| {
-                    let id = line.split_whitespace().next().unwrap_or(line).to_string();
-                    AgentModelOption {
-                        id: id.clone(),
-                        label: id,
-                        description: None,
-                        is_default: idx == 0,
-                        effort_levels: Vec::new(),
-                        quota: None,
-                    }
-                })
-                .collect();
-            if models.is_empty() {
-                return Err(AgentError::upstream(
-                    "opencode",
-                    "`opencode models` returned no model entries",
-                ));
-            }
-            Ok(models)
+            parse_opencode_api_models(&stdout)
         })
     }
 
@@ -215,8 +286,10 @@ impl AgentProvider for OpenCodeProvider {
                 .arg("--format")
                 .arg("json");
 
-            if let Some(model) = req.model.as_deref().map(str::trim).filter(|m| !m.is_empty()) {
-                cmd.arg("-m").arg(model);
+            if let Some(model_arg) =
+                format_opencode_model_arg(req.model.as_deref(), req.effort.as_deref())
+            {
+                cmd.arg("-m").arg(model_arg);
             }
             if let Some(sess) = req
                 .session_id
@@ -486,5 +559,56 @@ mod tests {
         let global_snap = parse_opencode_stats_snapshot(stats_raw, None).unwrap();
         assert_eq!(global_snap.usage.as_ref().and_then(|u| u.used_tokens), Some(502583));
         assert!(global_snap.summary.contains("2 sessions"));
+    }
+
+    #[test]
+    fn parses_opencode_api_models_and_formats_variant_flag() {
+        let raw = r#"{
+            "data": [
+                {
+                    "id": "gemini-4-neon",
+                    "providerID": "opencode",
+                    "type": "chat",
+                    "name": "Gemini 4 Neon",
+                    "enabled": true,
+                    "variants": [{"id": "low"}, {"id": "medium"}, {"id": "high"}, {"id": "xhigh"}]
+                },
+                {
+                    "id": "bge-m3",
+                    "providerID": "opencode",
+                    "type": "embedding",
+                    "name": "BGE M3",
+                    "enabled": true,
+                    "variants": []
+                },
+                {
+                    "id": "disabled-model",
+                    "providerID": "opencode",
+                    "type": "chat",
+                    "enabled": false,
+                    "variants": [{"id": "high"}]
+                }
+            ]
+        }"#;
+        let models = parse_opencode_api_models(raw).unwrap();
+        assert_eq!(models.len(), 1);
+        assert_eq!(models[0].id, "opencode/gemini-4-neon");
+        assert_eq!(models[0].label, "Gemini 4 Neon");
+        assert!(models[0].is_default);
+        assert_eq!(models[0].effort_levels, vec!["low", "medium", "high", "xhigh"]);
+
+        assert_eq!(
+            format_opencode_model_arg(Some("opencode/gemini-4-neon"), Some("xhigh")).as_deref(),
+            Some("opencode/gemini-4-neon#xhigh")
+        );
+        assert_eq!(
+            format_opencode_model_arg(Some("opencode/gemini-4-neon#low"), Some("high")).as_deref(),
+            Some("opencode/gemini-4-neon#high")
+        );
+        assert_eq!(
+            format_opencode_model_arg(Some("opencode/gemini-4-neon"), Some("default")).as_deref(),
+            Some("opencode/gemini-4-neon")
+        );
+        assert_eq!(format_opencode_model_arg(None, Some("high")), None);
     }
 }

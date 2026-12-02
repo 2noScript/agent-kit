@@ -34,6 +34,61 @@ from ..types import (
 )
 
 
+def format_opencode_model_arg(model: str | None, effort: str | None) -> str | None:
+    raw = model.strip() if isinstance(model, str) else ""
+    if not raw:
+        return None
+    base = raw.split("#", 1)[0].strip()
+    if not base:
+        return None
+    variant = effort.strip() if isinstance(effort, str) else ""
+    if variant and variant != "default":
+        return f"{base}#{variant}"
+    return base
+
+
+def parse_opencode_api_models(raw: str) -> list[AgentModelOption]:
+    parsed = json.loads(raw.strip())
+    data = parsed.get("data") if isinstance(parsed, dict) else None
+    if not isinstance(data, list):
+        raise RuntimeError("`opencode api GET /api/model` response missing `data` list")
+    models: list[AgentModelOption] = []
+    for item in data:
+        if not isinstance(item, dict):
+            continue
+        if item.get("enabled") is False:
+            continue
+        mtype = str(item.get("type") or "").strip()
+        if mtype and mtype != "chat":
+            continue
+        raw_id = str(item.get("id") or item.get("modelID") or "").strip()
+        if not raw_id:
+            continue
+        provider_id = str(item.get("providerID") or "").strip()
+        full_id = f"{provider_id}/{raw_id}" if provider_id and "/" not in raw_id else raw_id
+        name = str(item.get("name") or "").strip()
+        label = name or full_id
+        effort_levels: list[str] = []
+        variants = item.get("variants")
+        if isinstance(variants, list):
+            for v in variants:
+                if isinstance(v, dict):
+                    vid = str(v.get("id") or "").strip()
+                    if vid and vid not in effort_levels:
+                        effort_levels.append(vid)
+        models.append(
+            AgentModelOption(
+                id=full_id,
+                label=label,
+                is_default=(len(models) == 0),
+                effort_levels=effort_levels,
+            )
+        )
+    if not models:
+        raise RuntimeError("`opencode api GET /api/model` returned no active chat models")
+    return models
+
+
 def parse_opencode_stats_snapshot(raw: str, requested_model: str | None = None) -> AgentQuotaSnapshot | None:
     try:
         parsed = json.loads(raw.strip())
@@ -124,15 +179,8 @@ class OpenCodeProvider:
         binary = resolve_cli_binary("opencode")
         if not binary:
             raise RuntimeError("OpenCode CLI is not installed")
-        out = run_probe_command(binary, ["models"], 5.0)
-        lines = [l.strip() for l in out.stdout.splitlines() if l.strip() and not l.strip().startswith("Available")]
-        models = [
-            AgentModelOption(id=line.split()[0], label=line.split()[0], is_default=(idx == 0))
-            for idx, line in enumerate(lines)
-        ]
-        if not models:
-            raise RuntimeError("`opencode models` returned no model entries")
-        return models
+        out = run_probe_command(binary, ["api", "GET", "/api/model"], 8.0)
+        return parse_opencode_api_models(out.stdout)
 
     def inspect_quota(self, cfg: AgentProviderConfig, cached: AgentQuotaSnapshot | None = None) -> AgentQuotaSnapshot:
         binary = resolve_cli_binary("opencode")
@@ -163,8 +211,9 @@ class OpenCodeProvider:
     ) -> None:
         binary = require_cli_binary_for_turn("opencode", "OpenCode CLI", on_event)
         args = ["run", "--format", "json"]
-        if req.model and req.model.strip():
-            args.extend(["-m", req.model.strip()])
+        model_arg = format_opencode_model_arg(req.model, req.effort)
+        if model_arg:
+            args.extend(["-m", model_arg])
         if req.session_id and req.session_id.strip():
             args.extend(["--session", req.session_id.strip()])
         args.append(compose_turn_prompt(req.system_context, req.prompt))

@@ -23,6 +23,71 @@ import {
   type AgentTurnRequest,
 } from '../types'
 
+export function formatOpencodeModelArg(
+  model: string | null | undefined,
+  effort: string | null | undefined
+): string | null {
+  const raw = model?.trim()
+  if (!raw) return null
+  const base = raw.split('#', 1)[0]?.trim() ?? ''
+  if (!base) return null
+  const variant = effort?.trim()
+  if (variant && variant !== 'default') {
+    return `${base}#${variant}`
+  }
+  return base
+}
+
+export function parseOpencodeApiModels(raw: string): AgentModelOption[] {
+  const parsed = JSON.parse(raw.trim()) as { data?: unknown }
+  if (!Array.isArray(parsed.data)) {
+    throw new Error('`opencode api GET /api/model` response missing `data` array')
+  }
+  const models: AgentModelOption[] = []
+  for (const item of parsed.data) {
+    if (typeof item !== 'object' || item === null) continue
+    const rec = item as Record<string, unknown>
+    if (rec.enabled === false) continue
+    const mtype = typeof rec.type === 'string' ? rec.type.trim() : ''
+    if (mtype && mtype !== 'chat') continue
+    const rawId =
+      typeof rec.id === 'string' && rec.id.trim()
+        ? rec.id.trim()
+        : typeof rec.modelID === 'string'
+          ? rec.modelID.trim()
+          : ''
+    if (!rawId) continue
+    const providerId = typeof rec.providerID === 'string' ? rec.providerID.trim() : ''
+    const fullId = providerId && !rawId.includes('/') ? `${providerId}/${rawId}` : rawId
+    const label =
+      typeof rec.name === 'string' && rec.name.trim() ? rec.name.trim() : fullId
+    const effortLevels: string[] = []
+    if (Array.isArray(rec.variants)) {
+      for (const v of rec.variants) {
+        if (typeof v !== 'object' || v === null) continue
+        const vid = typeof (v as Record<string, unknown>).id === 'string'
+          ? ((v as Record<string, unknown>).id as string).trim()
+          : ''
+        if (vid && !effortLevels.includes(vid)) {
+          effortLevels.push(vid)
+        }
+      }
+    }
+    models.push({
+      id: fullId,
+      label,
+      description: null,
+      isDefault: models.length === 0,
+      effortLevels,
+      quota: null,
+    })
+  }
+  if (models.length === 0) {
+    throw new Error('`opencode api GET /api/model` returned no active chat models')
+  }
+  return models
+}
+
 export function parseOpencodeStatsSnapshot(
   raw: string,
   requestedModel: string | null
@@ -106,17 +171,8 @@ export class OpenCodeProvider implements AgentProvider {
   async listModels(): Promise<AgentModelOption[]> {
     const binary = resolveCliBinary('opencode')
     if (!binary) throw new Error('OpenCode CLI is not installed')
-    const out = await runProbeCommand(binary, ['models'], 5_000)
-    const models = out.stdout
-      .split(/\r?\n/)
-      .map((l) => l.trim())
-      .filter((l) => l && !l.startsWith('Available'))
-      .map((line, idx) => {
-        const id = line.split(/\s+/)[0]
-        return { id, label: id, description: null, isDefault: idx === 0, effortLevels: [], quota: null }
-      })
-    if (models.length === 0) throw new Error('`opencode models` returned no model entries')
-    return models
+    const out = await runProbeCommand(binary, ['api', 'GET', '/api/model'], 8_000)
+    return parseOpencodeApiModels(out.stdout)
   }
 
   async inspectQuota(cfg: AgentProviderConfig, cached: AgentQuotaSnapshot | null): Promise<AgentQuotaSnapshot> {
@@ -151,7 +207,8 @@ export class OpenCodeProvider implements AgentProvider {
   ): Promise<void> {
     const binary = requireCliBinaryForTurn('opencode', 'OpenCode CLI', onEvent)
     const args = ['run', '--format', 'json']
-    if (req.model?.trim()) args.push('-m', req.model.trim())
+    const modelArg = formatOpencodeModelArg(req.model, req.effort)
+    if (modelArg) args.push('-m', modelArg)
     if (req.sessionId?.trim()) args.push('--session', req.sessionId.trim())
     args.push(composeTurnPrompt(req.systemContext, req.prompt))
 

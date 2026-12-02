@@ -35,6 +35,10 @@ from agent_kit.providers.adapters.grok_cli import (
     parse_grok_models_output,
 )
 from agent_kit.providers.adapters.http.protocols import resolve_protocol
+from agent_kit.providers.adapters.opencode import (
+    format_opencode_model_arg,
+    parse_opencode_api_models,
+)
 
 
 class AgentKitPythonTests(unittest.TestCase):
@@ -177,6 +181,18 @@ class AgentKitPythonTests(unittest.TestCase):
         assert snap is not None
         self.assertTrue(snap.available)
         self.assertEqual(snap.status, "exhausted")
+
+        oc_models = parse_opencode_api_models(
+            '{"data":[{"id":"gemini-4-neon","providerID":"opencode","type":"chat","name":"Gemini 4 Neon","enabled":true,"variants":[{"id":"low"},{"id":"medium"},{"id":"high"},{"id":"xhigh"}]},{"id":"bge-m3","providerID":"opencode","type":"embedding","enabled":true,"variants":[]}]}'
+        )
+        self.assertEqual(len(oc_models), 1)
+        self.assertEqual(oc_models[0].id, "opencode/gemini-4-neon")
+        self.assertEqual(oc_models[0].label, "Gemini 4 Neon")
+        self.assertEqual(oc_models[0].effort_levels, ["low", "medium", "high", "xhigh"])
+        self.assertEqual(format_opencode_model_arg("opencode/gemini-4-neon", "xhigh"), "opencode/gemini-4-neon#xhigh")
+        self.assertEqual(format_opencode_model_arg("opencode/gemini-4-neon#low", "high"), "opencode/gemini-4-neon#high")
+        self.assertEqual(format_opencode_model_arg("opencode/gemini-4-neon", "default"), "opencode/gemini-4-neon")
+        self.assertIsNone(format_opencode_model_arg(None, "high"))
 
 
 if __name__ == "__main__":

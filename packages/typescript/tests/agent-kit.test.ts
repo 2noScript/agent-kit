@@ -27,6 +27,10 @@ import {
   parseGrokDefaultModelFromToml,
   parseGrokModelsOutput,
 } from '../src/providers/adapters/grok-cli'
+import {
+  formatOpencodeModelArg,
+  parseOpencodeApiModels,
+} from '../src/providers/adapters/opencode'
 import { resolveProtocol } from '../src/providers/adapters/http/protocols'
 
 describe('agent-kit TypeScript SDK', () => {
@@ -187,5 +191,35 @@ describe('agent-kit TypeScript SDK', () => {
 
     const quota = detectQuotaExhaustionSnapshot('grok', 'grok-3', 'provider_api', '429 rate limit')
     expect(quota?.status).toBe('exhausted')
+
+    const ocModels = parseOpencodeApiModels(
+      JSON.stringify({
+        data: [
+          {
+            id: 'gemini-4-neon',
+            providerID: 'opencode',
+            type: 'chat',
+            name: 'Gemini 4 Neon',
+            enabled: true,
+            variants: [{ id: 'low' }, { id: 'medium' }, { id: 'high' }, { id: 'xhigh' }],
+          },
+          { id: 'bge-m3', providerID: 'opencode', type: 'embedding', enabled: true, variants: [] },
+        ],
+      })
+    )
+    expect(ocModels.length).toBe(1)
+    expect(ocModels[0]?.id).toBe('opencode/gemini-4-neon')
+    expect(ocModels[0]?.label).toBe('Gemini 4 Neon')
+    expect(ocModels[0]?.effortLevels).toEqual(['low', 'medium', 'high', 'xhigh'])
+    expect(formatOpencodeModelArg('opencode/gemini-4-neon', 'xhigh')).toBe(
+      'opencode/gemini-4-neon#xhigh'
+    )
+    expect(formatOpencodeModelArg('opencode/gemini-4-neon#low', 'high')).toBe(
+      'opencode/gemini-4-neon#high'
+    )
+    expect(formatOpencodeModelArg('opencode/gemini-4-neon', 'default')).toBe(
+      'opencode/gemini-4-neon'
+    )
+    expect(formatOpencodeModelArg(null, 'high')).toBeNull()
   })
 })
