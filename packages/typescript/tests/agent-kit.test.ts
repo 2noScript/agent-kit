@@ -59,6 +59,46 @@ describe('agent-kit TypeScript SDK', () => {
     }
   })
 
+  test.skipIf(process.platform === 'win32')('lists Antigravity models and resumes across two distinct models', async () => {
+    const originalPath = process.env.PATH
+    process.env.PATH = fileURLToPath(new URL('../../../scripts/test-fixtures/', import.meta.url))
+    try {
+      const client = new AgentClient('test')
+      const models = await client.listModels('antigravity', {
+        provider: 'antigravity',
+        model: '',
+        effort: '',
+        apiKey: '',
+        baseUrl: '',
+        maxSteps: 6,
+        autoApproveTools: false,
+      })
+      expect(models.map(({ id }) => id)).toEqual(['gemini-4-hydrogen', 'gemini-4-neon'])
+      expect(models.map(({ effortLevels }) => effortLevels)).toEqual([['low', 'high'], ['medium']])
+
+      const first = await client.runTurn('antigravity', {
+        chatId: 'app-chat', model: 'gemini-4-hydrogen-low', prompt: 'start',
+      })
+      expect(first.sessionId).toBe('agy-fixture')
+      expect(first.answer).toBe('ok')
+      const continued = { chatId: 'app-chat', model: 'gemini-4-neon-medium', sessionId: first.sessionId }
+      for (const prompt of ['resume', 'no-id']) {
+        const turn = await client.runTurn('antigravity', { ...continued, prompt })
+        expect(turn.sessionId).toBe(first.sessionId)
+        expect(turn.answer).toBe('remembered')
+      }
+      for (const [prompt, error] of [
+        ['mismatch', 'different conversation ID'],
+        ['error', 'Antigravity fixture failed'],
+      ]) {
+        await expect(client.runTurn('antigravity', { ...continued, prompt })).rejects.toThrow(error)
+      }
+    } finally {
+      if (originalPath === undefined) delete process.env.PATH
+      else process.env.PATH = originalPath
+    }
+  })
+
   test('resolves all canonical providers and rejects unknown without fallback', () => {
     for (const id of [
       'claude-code',

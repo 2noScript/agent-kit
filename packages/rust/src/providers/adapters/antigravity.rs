@@ -64,6 +64,7 @@ impl AntigravityProvider {
 
 #[derive(Default)]
 struct AntigravityParseState {
+    requested_session_id: Option<String>,
     session_id: Option<String>,
     model_id: Option<String>,
     started_at: Option<std::time::Instant>,
@@ -153,32 +154,31 @@ pub(crate) fn parse_agy_catalog(raw: &str) -> AgyModelCatalog {
         if is_glog_or_noise_line(line) {
             continue;
         }
-        let cleaned = line
-            .trim()
-            .trim_start_matches(['*', '-', '•'])
-            .trim();
-        if cleaned.is_empty() {
-            continue;
-        }
-        let mut tokens = cleaned.split_whitespace();
-        let Some(first) = tokens.next() else {
+        let cleaned = line.trim();
+        let Some((first, rest)) = cleaned.split_once(char::is_whitespace) else {
             continue;
         };
-        if !first
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '/' | ':'))
+        // agy emits tab-separated rows. Older versions use aligned columns
+        // or append quota in parentheses after the model ID.
+        let rest = rest.trim_start();
+        let column = &cleaned[first.len()..cleaned.len() - rest.len()];
+        if rest.is_empty()
+            || !(column.contains('\t') || column.len() >= 2 || rest.starts_with('('))
+            || !first.starts_with(|c: char| c.is_ascii_lowercase() || c.is_ascii_digit())
+            || !first.chars().all(|c| {
+                c.is_ascii_lowercase()
+                    || c.is_ascii_digit()
+                    || matches!(c, '-' | '_' | '.' | '/' | ':')
+            })
         {
             continue;
         }
-        let rest: String = tokens.collect::<Vec<_>>().join(" ");
         let is_default_line = rest.to_lowercase().contains("default");
-        let pct = extract_percent_from_text(&rest);
-        let (raw_label, description) = if rest.is_empty() {
-            (first.to_string(), None)
-        } else if pct.is_some() || rest.starts_with('(') {
-            (first.to_string(), Some(rest.clone()))
+        let pct = extract_percent_from_text(rest);
+        let (raw_label, description) = if pct.is_some() || rest.starts_with('(') {
+            (first.to_string(), Some(rest.to_string()))
         } else {
-            (strip_trailing_effort_label(&rest), None)
+            (strip_trailing_effort_label(rest), None)
         };
 
         let (base_id, effort_opt) = split_effort_suffix(first);
@@ -195,11 +195,11 @@ pub(crate) fn parse_agy_catalog(raw: &str) -> AgyModelCatalog {
                 remaining_percent: Some(p),
                 status: quota_status_for_percent(Some(p), None),
                 reset_at: None,
-                detail: Some(rest.clone()),
+                detail: Some(rest.to_string()),
             }],
             reset_at: None,
             usage: None,
-            summary: rest.clone(),
+            summary: rest.to_string(),
             updated_at: Utc::now().timestamp(),
         });
 
@@ -324,17 +324,17 @@ async fn load_agy_catalog(binary: &Path, force_refresh: bool) -> Result<AgyModel
     }
 
     let out = run_probe_command(binary, &["models"], Duration::from_secs(20)).await?;
-    let stdout = String::from_utf8_lossy(&out.stdout);
-    let catalog = parse_agy_catalog(&stdout);
-    if !out.status.success() && catalog.options.is_empty() {
+    if !out.status.success() {
         let stderr = String::from_utf8_lossy(&out.stderr);
         return Err(format!(
             "`agy models` failed: {}",
             compact_summary(stderr.as_ref(), 160)
         ));
     }
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let catalog = parse_agy_catalog(&stdout);
     if catalog.options.is_empty() {
-        return Err("`agy models` returned no model entries".to_string());
+        return Err("`agy models` returned no supported models".to_string());
     }
     let mut guard = AGY_CATALOG_CACHE.lock().await;
     *guard = Some((Instant::now(), catalog.clone()));
@@ -733,7 +733,7 @@ impl AgentProvider for AntigravityProvider {
                 )
             })?;
             let (catalog_res, quota_res) =
-                tokio::join!(load_agy_catalog(&binary, false), load_agy_quota(&binary, false));
+                tokio::join!(load_agy_catalog(&binary, true), load_agy_quota(&binary, false));
             let mut options = catalog_res
                 .map_err(|e| AgentError::from_cli_message("antigravity", &e))?
                 .options;
@@ -856,16 +856,17 @@ impl AgentProvider for AntigravityProvider {
             if let Some(effort) = resolved_effort {
                 cmd.arg("--effort").arg(effort);
             }
-            if let Some(sess) = req
+            let requested_session_id = req
                 .session_id
                 .as_deref()
                 .map(str::trim)
-                .filter(|s| !s.is_empty())
-            {
-                cmd.arg("--resume").arg(sess);
+                .filter(|s| !s.is_empty());
+            if let Some(sess) = requested_session_id {
+                cmd.arg("--conversation").arg(sess);
             }
 
             let mut parse_state = AntigravityParseState {
+                requested_session_id: requested_session_id.map(str::to_owned),
                 model_id: req
                     .model
                     .as_deref()
@@ -904,9 +905,17 @@ impl AgentProvider for AntigravityProvider {
                 .filter(|s| !s.trim().is_empty())
                 .unwrap_or(parse_state.latest_text);
 
+            let Some(session_id) = parse_state.session_id.or(parse_state.requested_session_id) else {
+                return fail_cli_turn(
+                    "antigravity",
+                    parse_state.model_id.as_deref(),
+                    "Antigravity finished without returning a conversation ID",
+                    &events,
+                );
+            };
             let _ = events.send(AgentStreamEvent::Completed {
                 answer: final_answer,
-                session_id: parse_state.session_id,
+                session_id: Some(session_id),
             });
             Ok(())
         })
@@ -925,15 +934,20 @@ fn extract_percent_from_text(text: &str) -> Option<f64> {
     None
 }
 
-fn extract_agy_session_id(val: &Value) -> Option<String> {
-    val.get("session_id")
-        .or_else(|| val.get("sessionId"))
-        .or_else(|| val.get("conversationId"))
-        .or_else(|| val.get("conversation_id"))
-        .and_then(|v| v.as_str())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(ToOwned::to_owned)
+fn extract_agy_session_id(val: &Value) -> Option<&str> {
+    [
+        "conversation_id",
+        "conversationId",
+        "session_id",
+        "sessionId",
+    ]
+    .into_iter()
+    .find_map(|key| {
+        val.get(key)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+    })
 }
 
 fn handle_agy_json(
@@ -941,11 +955,32 @@ fn handle_agy_json(
     state: &mut AntigravityParseState,
     events: &mpsc::UnboundedSender<AgentStreamEvent>,
 ) {
-    if let Some(sid) = extract_agy_session_id(val) {
-        if state.session_id.as_deref() != Some(sid.as_str()) {
-            state.session_id = Some(sid.clone());
-            let _ = events.send(AgentStreamEvent::SessionStarted { session_id: sid });
+    if state.result_error.is_some() {
+        return;
+    }
+    let stream_event = val.get("event").and_then(Value::as_str);
+    let payload = stream_event.and_then(|kind| val.get(kind));
+    if let Some(sid) =
+        extract_agy_session_id(val).or_else(|| payload.and_then(extract_agy_session_id))
+    {
+        let expected_id = state
+            .requested_session_id
+            .as_deref()
+            .or(state.session_id.as_deref());
+        if expected_id.is_some_and(|id| id != sid) {
+            state.result_error = Some("Antigravity returned a different conversation ID".into());
+            return;
         }
+        if state.session_id.is_none() {
+            state.session_id = Some(sid.to_owned());
+            let _ = events.send(AgentStreamEvent::SessionStarted {
+                session_id: sid.to_owned(),
+            });
+        }
+    }
+    if let Some((kind, payload)) = stream_event.zip(payload) {
+        handle_agy_stream_event(kind, payload, state, events);
+        return;
     }
 
     let kind = val.get("type").and_then(|v| v.as_str()).unwrap_or("");
@@ -1133,6 +1168,67 @@ fn handle_agy_json(
                 .unwrap_or("Antigravity CLI error")
                 .to_string();
             state.result_error = Some(msg);
+        }
+        _ => {}
+    }
+}
+
+fn handle_agy_stream_event(
+    kind: &str,
+    payload: &Value,
+    state: &mut AntigravityParseState,
+    events: &mpsc::UnboundedSender<AgentStreamEvent>,
+) {
+    match kind {
+        "step_update" => match payload.get("step_type").and_then(Value::as_str) {
+            Some("agent_response") => {
+                if let Some(delta) = payload
+                    .get("text_delta")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                {
+                    state.latest_text.push_str(delta);
+                    let _ = events.send(AgentStreamEvent::AnswerDelta {
+                        text: state.latest_text.clone(),
+                    });
+                }
+            }
+            Some("tool") if payload.get("state").and_then(Value::as_str) == Some("DONE") => {
+                let action = payload
+                    .get("tool_name")
+                    .and_then(Value::as_str)
+                    .unwrap_or("tool");
+                let details = payload.pointer("/tool_info/parameters");
+                let _ = events.send(AgentStreamEvent::Step {
+                    action: action.to_owned(),
+                    text: details
+                        .map(|v| compact_summary(&v.to_string(), 140))
+                        .unwrap_or_default(),
+                    url: details
+                        .and_then(|v| v.get("url"))
+                        .and_then(Value::as_str)
+                        .map(str::to_owned),
+                });
+            }
+            _ => {}
+        },
+        "result" => {
+            if payload.get("status").and_then(Value::as_str) == Some("SUCCESS") {
+                state.result_text = payload
+                    .get("response")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned);
+            } else {
+                let error = payload
+                    .get("error")
+                    .and_then(Value::as_str)
+                    .filter(|e| !e.trim().is_empty());
+                state.result_error = Some(
+                    error
+                        .unwrap_or("Antigravity CLI returned an error")
+                        .to_owned(),
+                );
+            }
         }
         _ => {}
     }

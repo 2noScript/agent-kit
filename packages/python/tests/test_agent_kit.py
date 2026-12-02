@@ -68,6 +68,32 @@ class AgentKitPythonTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "without returning a session ID"):
                 client.run_turn("opencode", AgentTurnRequest(prompt="missing", **initial))
 
+    @unittest.skipIf(sys.platform == "win32", "Requires a shell executable fixture")
+    def test_antigravity_lists_supported_models_and_resumes_across_two_models(self) -> None:
+        fixtures = Path(__file__).resolve().parents[3] / "scripts/test-fixtures"
+        client = AgentClient("test")
+        with patch.dict(os.environ, {"PATH": str(fixtures)}):
+            models = client.list_models("antigravity", AgentProviderConfig(provider="antigravity"))
+            self.assertEqual([m.id for m in models], ["gemini-4-hydrogen", "gemini-4-neon"])
+            self.assertEqual([m.effort_levels for m in models], [["low", "high"], ["medium"]])
+
+            first = client.run_turn("antigravity", AgentTurnRequest(
+                chat_id="app-chat", model="gemini-4-hydrogen-low", prompt="start",
+            ))
+            self.assertEqual(first.session_id, "agy-fixture")
+            self.assertEqual(first.answer, "ok")
+            continued = {"chat_id": "app-chat", "model": "gemini-4-neon-medium", "session_id": first.session_id}
+            for prompt in ("resume", "no-id"):
+                result = client.run_turn("antigravity", AgentTurnRequest(prompt=prompt, **continued))
+                self.assertEqual(result.session_id, first.session_id)
+                self.assertEqual(result.answer, "remembered")
+            for prompt, error in (
+                ("mismatch", "different conversation ID"),
+                ("error", "Antigravity fixture failed"),
+            ):
+                with self.assertRaisesRegex(RuntimeError, error):
+                    client.run_turn("antigravity", AgentTurnRequest(prompt=prompt, **continued))
+
     def test_resolves_canonical_providers_and_rejects_unknown(self) -> None:
         for pid in (
             "claude-code",

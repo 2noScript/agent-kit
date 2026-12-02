@@ -1,0 +1,35 @@
+#!/bin/sh
+# Simulate an account with two distinct models and two Hydrogen effort levels.
+case "$*" in
+    'models')
+        printf '%s\n' 'Fetching available models...' 'I1203 12:00:00.00 probe log' 'debug status text'
+        printf '%s\t%s\n' 'gemini-4-hydrogen-high' 'Gemini 4 Hydrogen (High)' \
+          'gemini-4-hydrogen-low' 'Gemini 4 Hydrogen (Low)' \
+          'gemini-4-neon-medium' 'Gemini 4 Neon (Medium)'
+        ;;
+    '-p /quota --output-format json')
+        printf '%s\n' '{"status":"SUCCESS","command":{"name":"usage","data":{"groups":[]}}}'
+        ;;
+    '-p start --output-format stream-json --mode accept-edits --model gemini-4-hydrogen-low')
+        printf '%s\n' '{"event":"init","conversation_id":"agy-fixture","init":{"model":"gemini-4-hydrogen-low"}}'
+        printf '%s\n' '{"event":"step_update","step_update":{"conversation_id":"agy-fixture","state":"ACTIVE","step_type":"agent_response","text_delta":"o"}}'
+        printf '%s\n' '{"event":"step_update","step_update":{"conversation_id":"agy-fixture","state":"DONE","step_type":"agent_response","text_delta":"k"}}'
+        printf '%s\n' '{"event":"result","result":{"conversation_id":"agy-fixture","status":"SUCCESS","response":"ok"}}'
+        ;;
+    '-p resume --output-format stream-json --mode accept-edits --model gemini-4-neon-medium --conversation agy-fixture')
+        printf '%s\n' '{"event":"result","result":{"conversation_id":"agy-fixture","status":"SUCCESS","response":"remembered"}}'
+        ;;
+    '-p no-id --output-format stream-json --mode accept-edits --model gemini-4-neon-medium --conversation agy-fixture')
+        printf '%s\n' '{"event":"result","result":{"status":"SUCCESS","response":"remembered"}}'
+        ;;
+    '-p mismatch --output-format stream-json --mode accept-edits --model gemini-4-neon-medium --conversation agy-fixture')
+        printf '%s\n' '{"event":"result","result":{"conversation_id":"agy-other","status":"SUCCESS","response":"unrelated"}}'
+        ;;
+    '-p error --output-format stream-json --mode accept-edits --model gemini-4-neon-medium --conversation agy-fixture')
+        printf '%s\n' '{"event":"result","result":{"status":"ERROR","error":"Antigravity fixture failed"}}'
+        ;;
+    *)
+        printf 'Unexpected Antigravity arguments: %s\n' "$*" >&2
+        exit 1
+        ;;
+esac
