@@ -1,0 +1,25 @@
+#!/bin/sh
+# Minimal OpenCode CLI fixture. Exact arguments ensure that changing the model
+# can neither drop --session nor replace it with the application's chat ID.
+case "$*" in
+    'run --format json -m opencode/deepseek-v4.1-flash-free start')
+        printf '%s\n' '{"type":"step_start","sessionID":"ses_fixture"}'
+        printf '%s\n' '{"type":"text","sessionID":"ses_fixture","part":{"text":"ok"}}'
+        ;;
+    'run --format json -m opencode/mimo-v2.6-flash-free --session ses_fixture resume')
+        printf '%s\n' '{"type":"text","part":{"text":"remembered"}}'
+        ;;
+    'run --format json -m opencode/mimo-v2.6-flash-free --session ses_fixture confirm')
+        printf '%s\n' '{"type":"text","sessionId":"ses_fixture","part":{"text":"remembered"}}'
+        ;;
+    'run --format json -m opencode/mimo-v2.6-flash-free --session ses_fixture mismatch')
+        printf '%s\n' '{"type":"step_start","sessionId":"ses_other"}'
+        ;;
+    'run --format json -m opencode/deepseek-v4.1-flash-free missing')
+        printf '%s\n' '{"type":"text","part":{"text":"no ID"}}'
+        ;;
+    *)
+        printf 'Unexpected OpenCode arguments: %s\n' "$*" >&2
+        exit 1
+        ;;
+esac

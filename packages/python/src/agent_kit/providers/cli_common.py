@@ -146,6 +146,8 @@ def run_streaming_cli(
         if proc.poll() is None:
             proc.kill()
             proc.wait()
+        proc.stdout.close()
+        proc.stderr.close()
 
 
 def make_cli_descriptor(

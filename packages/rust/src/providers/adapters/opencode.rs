@@ -65,9 +65,10 @@ fn parse_opencode_api_models(raw: &str) -> Result<Vec<AgentModelOption>, AgentEr
         }
         let raw_id = item
             .get("id")
-            .or_else(|| item.get("modelID"))
-            .and_then(|v| v.as_str())
+            .and_then(Value::as_str)
             .map(str::trim)
+            .filter(|id| !id.is_empty())
+            .or_else(|| item.get("modelID").and_then(Value::as_str).map(str::trim))
             .unwrap_or("");
         if raw_id.is_empty() {
             continue;
@@ -77,10 +78,13 @@ fn parse_opencode_api_models(raw: &str) -> Result<Vec<AgentModelOption>, AgentEr
             .and_then(|v| v.as_str())
             .map(str::trim)
             .unwrap_or("");
-        let full_id = if !provider_id.is_empty() && !raw_id.contains('/') {
-            format!("{provider_id}/{raw_id}")
-        } else {
-            raw_id.to_string()
+        if !provider_id.is_empty() && provider_id != "opencode" {
+            continue;
+        }
+        let full_id = match raw_id.split_once('/') {
+            Some(("opencode", model)) if !model.trim().is_empty() => raw_id.to_string(),
+            None if provider_id == "opencode" => format!("opencode/{raw_id}"),
+            _ => continue,
         };
         let label = item
             .get("name")
@@ -112,7 +116,7 @@ fn parse_opencode_api_models(raw: &str) -> Result<Vec<AgentModelOption>, AgentEr
     if models.is_empty() {
         return Err(AgentError::upstream(
             "opencode",
-            "`opencode api GET /api/model` returned no active chat models",
+            "`opencode api GET /api/model` returned no active opencode/ chat models",
         ));
     }
     Ok(models)
@@ -120,6 +124,7 @@ fn parse_opencode_api_models(raw: &str) -> Result<Vec<AgentModelOption>, AgentEr
 
 #[derive(Default)]
 struct OpenCodeParseState {
+    requested_session_id: Option<String>,
     session_id: Option<String>,
     model_id: Option<String>,
     started_at: Option<std::time::Instant>,
@@ -292,17 +297,18 @@ impl AgentProvider for OpenCodeProvider {
             {
                 cmd.arg("-m").arg(model_arg);
             }
-            if let Some(sess) = req
+            let requested_session_id = req
                 .session_id
                 .as_deref()
                 .map(str::trim)
-                .filter(|s| !s.is_empty())
-            {
+                .filter(|s| !s.is_empty());
+            if let Some(sess) = requested_session_id {
                 cmd.arg("--session").arg(sess);
             }
             cmd.arg(&composed_prompt);
 
             let mut parse_state = OpenCodeParseState {
+                requested_session_id: requested_session_id.map(str::to_owned),
                 model_id: req.model.clone(),
                 started_at: Some(std::time::Instant::now()),
                 ..Default::default()
@@ -331,10 +337,18 @@ impl AgentProvider for OpenCodeProvider {
                 );
             }
 
+            let Some(session_id) = parse_state.session_id.or(parse_state.requested_session_id) else {
+                return fail_cli_turn(
+                    "opencode",
+                    parse_state.model_id.as_deref(),
+                    "OpenCode finished without returning a session ID",
+                    &events,
+                );
+            };
             let answer = parse_state.text_chunks.join("");
             let _ = events.send(AgentStreamEvent::Completed {
                 answer,
-                session_id: parse_state.session_id,
+                session_id: Some(session_id),
             });
             Ok(())
         })
@@ -346,15 +360,24 @@ fn handle_opencode_json(
     state: &mut OpenCodeParseState,
     events: &mpsc::UnboundedSender<AgentStreamEvent>,
 ) {
-    if let Some(sid) = val
-        .get("sessionID")
-        .or_else(|| val.get("sessionId"))
-        .and_then(|v| v.as_str())
-    {
-        let sid = sid.trim().to_string();
-        if !sid.is_empty() && state.session_id.as_deref() != Some(sid.as_str()) {
-            state.session_id = Some(sid.clone());
-            let _ = events.send(AgentStreamEvent::SessionStarted { session_id: sid });
+    if state.error_message.is_some() {
+        return;
+    }
+    if let Some(sid) = ["sessionID", "sessionId"].into_iter().find_map(|key| {
+        val.get(key)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+    }) {
+        if state.requested_session_id.as_deref().is_some_and(|id| id != sid) {
+            state.error_message = Some("OpenCode returned a different session than requested".into());
+            return;
+        }
+        if state.session_id.as_deref() != Some(sid) {
+            state.session_id = Some(sid.to_owned());
+            let _ = events.send(AgentStreamEvent::SessionStarted {
+                session_id: sid.to_owned(),
+            });
         }
     }
 
@@ -566,6 +589,11 @@ mod tests {
     fn parses_opencode_api_models_and_formats_variant_flag() {
         let raw = r#"{
             "data": [
+                {"id": "gpt-5", "providerID": "openai", "type": "chat"},
+                {"id": "opencode/conflicting", "providerID": "anthropic", "type": "chat"},
+                {"id": "openai/conflicting", "providerID": "opencode", "type": "chat"},
+                {"id": "unqualified", "type": "chat"},
+                {"id": "opencode/", "type": "chat"},
                 {
                     "id": "gemini-4-neon",
                     "providerID": "opencode",
@@ -588,12 +616,15 @@ mod tests {
                     "type": "chat",
                     "enabled": false,
                     "variants": [{"id": "high"}]
-                }
+                },
+                {"modelID": "opencode/mimo-v2.6-flash-free"}
             ]
         }"#;
         let models = parse_opencode_api_models(raw).unwrap();
-        assert_eq!(models.len(), 1);
+        assert_eq!(models.len(), 2);
         assert_eq!(models[0].id, "opencode/gemini-4-neon");
+        assert_eq!(models[1].id, "opencode/mimo-v2.6-flash-free");
+        assert!(!models[1].is_default);
         assert_eq!(models[0].label, "Gemini 4 Neon");
         assert!(models[0].is_default);
         assert_eq!(models[0].effort_levels, vec!["low", "medium", "high", "xhigh"]);

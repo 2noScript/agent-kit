@@ -1,4 +1,5 @@
 import { describe, expect, test } from 'bun:test'
+import { fileURLToPath } from 'node:url'
 import {
   AgentClient,
   AgentConsoleService,
@@ -34,6 +35,30 @@ import {
 import { resolveProtocol } from '../src/providers/adapters/http/protocols'
 
 describe('agent-kit TypeScript SDK', () => {
+  test.skipIf(process.platform === 'win32')('keeps the OpenCode session when switching models', async () => {
+    const originalPath = process.env.PATH
+    process.env.PATH = fileURLToPath(new URL('../../../scripts/test-fixtures/', import.meta.url))
+    try {
+      const client = new AgentClient('test')
+      const initial = { chatId: 'app-chat', model: 'opencode/deepseek-v4.1-flash-free' }
+      const first = await client.runTurn('opencode', { ...initial, prompt: 'start' })
+      expect(first.sessionId).toBe('ses_fixture')
+
+      const continued = { ...initial, model: 'opencode/mimo-v2.6-flash-free', sessionId: first.sessionId }
+      for (const prompt of ['resume', 'confirm']) {
+        const result = await client.runTurn('opencode', { ...continued, prompt })
+        expect(result.sessionId).toBe(first.sessionId)
+        expect(result.answer).toBe('remembered')
+      }
+
+      await expect(client.runTurn('opencode', { ...continued, prompt: 'mismatch' })).rejects.toThrow('different session')
+      await expect(client.runTurn('opencode', { ...initial, prompt: 'missing' })).rejects.toThrow('without returning a session ID')
+    } finally {
+      if (originalPath === undefined) delete process.env.PATH
+      else process.env.PATH = originalPath
+    }
+  })
+
   test('resolves all canonical providers and rejects unknown without fallback', () => {
     for (const id of [
       'claude-code',
@@ -195,6 +220,11 @@ describe('agent-kit TypeScript SDK', () => {
     const ocModels = parseOpencodeApiModels(
       JSON.stringify({
         data: [
+          { id: 'gpt-5', providerID: 'openai', type: 'chat' },
+          { id: 'opencode/conflicting', providerID: 'anthropic', type: 'chat' },
+          { id: 'openai/conflicting', providerID: 'opencode', type: 'chat' },
+          { id: 'unqualified', type: 'chat' },
+          { id: 'opencode/', type: 'chat' },
           {
             id: 'gemini-4-neon',
             providerID: 'opencode',
@@ -204,11 +234,16 @@ describe('agent-kit TypeScript SDK', () => {
             variants: [{ id: 'low' }, { id: 'medium' }, { id: 'high' }, { id: 'xhigh' }],
           },
           { id: 'bge-m3', providerID: 'opencode', type: 'embedding', enabled: true, variants: [] },
+          { id: 'opencode/disabled', enabled: false },
+          { modelID: 'opencode/mimo-v2.6-flash-free' },
         ],
       })
     )
-    expect(ocModels.length).toBe(1)
-    expect(ocModels[0]?.id).toBe('opencode/gemini-4-neon')
+    expect(ocModels.map((model) => model.id)).toEqual([
+      'opencode/gemini-4-neon',
+      'opencode/mimo-v2.6-flash-free',
+    ])
+    expect(ocModels.map((model) => model.isDefault)).toEqual([true, false])
     expect(ocModels[0]?.label).toBe('Gemini 4 Neon')
     expect(ocModels[0]?.effortLevels).toEqual(['low', 'medium', 'high', 'xhigh'])
     expect(formatOpencodeModelArg('opencode/gemini-4-neon', 'xhigh')).toBe(

@@ -36,9 +36,13 @@ export function formatOpencodeModelArg(
   return variant === 'default' ? base : `${base}#${variant}`
 }
 
+function trimString(value: unknown): string {
+  return typeof value === 'string' ? value.trim() : ''
+}
+
 export function parseOpencodeApiModels(raw: string): AgentModelOption[] {
-  const parsed = JSON.parse(raw.trim()) as { data?: unknown }
-  if (!Array.isArray(parsed.data)) {
+  const parsed = JSON.parse(raw.trim()) as { data?: unknown } | null
+  if (!Array.isArray(parsed?.data)) {
     throw new Error('`opencode api GET /api/model` response missing `data` array')
   }
   const models: AgentModelOption[] = []
@@ -48,15 +52,11 @@ export function parseOpencodeApiModels(raw: string): AgentModelOption[] {
     if (rec.enabled === false) continue
     const mtype = typeof rec.type === 'string' ? rec.type.trim() : ''
     if (mtype && mtype !== 'chat') continue
-    const rawId =
-      typeof rec.id === 'string' && rec.id.trim()
-        ? rec.id.trim()
-        : typeof rec.modelID === 'string'
-          ? rec.modelID.trim()
-          : ''
-    if (!rawId) continue
-    const providerId = typeof rec.providerID === 'string' ? rec.providerID.trim() : ''
-    const fullId = providerId && !rawId.includes('/') ? `${providerId}/${rawId}` : rawId
+    const rawId = trimString(rec.id) || trimString(rec.modelID)
+    const providerId = trimString(rec.providerID)
+    if (!rawId || (providerId && providerId !== 'opencode')) continue
+    const fullId = rawId.includes('/') || providerId !== 'opencode' ? rawId : `opencode/${rawId}`
+    if (!fullId.startsWith('opencode/') || !fullId.slice('opencode/'.length).trim()) continue
     const label =
       typeof rec.name === 'string' && rec.name.trim() ? rec.name.trim() : fullId
     const effortLevels: string[] = []
@@ -81,7 +81,7 @@ export function parseOpencodeApiModels(raw: string): AgentModelOption[] {
     })
   }
   if (models.length === 0) {
-    throw new Error('`opencode api GET /api/model` returned no active chat models')
+    throw new Error('`opencode api GET /api/model` returned no active opencode/ chat models')
   }
   return models
 }
@@ -207,7 +207,8 @@ export class OpenCodeProvider implements AgentProvider {
     const args = ['run', '--format', 'json']
     const modelArg = formatOpencodeModelArg(req.model, req.effort)
     if (modelArg) args.push('-m', modelArg)
-    if (req.sessionId?.trim()) args.push('--session', req.sessionId.trim())
+    const requestedSessionId = trimString(req.sessionId)
+    if (requestedSessionId) args.push('--session', requestedSessionId)
     args.push(composeTurnPrompt(req.systemContext, req.prompt))
 
     const state = { sessionId: null as string | null, chunks: [] as string[], error: null as string | null }
@@ -219,7 +220,12 @@ export class OpenCodeProvider implements AgentProvider {
         (line) => {
           try {
             const val = JSON.parse(line) as Record<string, unknown>
-            const sid = typeof val.sessionID === 'string' ? val.sessionID.trim() : ''
+            if (state.error) return
+            const sid = trimString(val.sessionID) || trimString(val.sessionId)
+            if (sid && requestedSessionId && sid !== requestedSessionId) {
+              state.error = 'OpenCode returned a different session than requested'
+              return
+            }
             if (sid && state.sessionId !== sid) {
               state.sessionId = sid
               onEvent({ type: 'session_started', sessionId: sid })
@@ -251,6 +257,10 @@ export class OpenCodeProvider implements AgentProvider {
       failCliTurn('opencode', req.model, state.error ?? (err instanceof Error ? err.message : String(err)), onEvent)
     }
     if (state.error) failCliTurn('opencode', req.model, state.error, onEvent)
-    onEvent({ type: 'completed', answer: state.chunks.join(''), sessionId: state.sessionId })
+    const sessionId = state.sessionId || requestedSessionId
+    if (!sessionId) {
+      failCliTurn('opencode', req.model, 'OpenCode finished without returning a session ID', onEvent)
+    }
+    onEvent({ type: 'completed', answer: state.chunks.join(''), sessionId })
   }
 }

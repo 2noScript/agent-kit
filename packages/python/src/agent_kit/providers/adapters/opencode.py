@@ -47,6 +47,10 @@ def format_opencode_model_arg(model: str | None, effort: str | None) -> str | No
     return base if variant == "default" else f"{base}#{variant}"
 
 
+def _trim_string(value: object) -> str:
+    return value.strip() if isinstance(value, str) else ""
+
+
 def parse_opencode_api_models(raw: str) -> list[AgentModelOption]:
     parsed = json.loads(raw.strip())
     data = parsed.get("data") if isinstance(parsed, dict) else None
@@ -58,22 +62,28 @@ def parse_opencode_api_models(raw: str) -> list[AgentModelOption]:
             continue
         if item.get("enabled") is False:
             continue
-        mtype = str(item.get("type") or "").strip()
+        mtype = _trim_string(item.get("type"))
         if mtype and mtype != "chat":
             continue
-        raw_id = str(item.get("id") or item.get("modelID") or "").strip()
-        if not raw_id:
+        raw_id = _trim_string(item.get("id")) or _trim_string(item.get("modelID"))
+        provider_id = _trim_string(item.get("providerID"))
+        if not raw_id or (provider_id and provider_id != "opencode"):
             continue
-        provider_id = str(item.get("providerID") or "").strip()
-        full_id = f"{provider_id}/{raw_id}" if provider_id and "/" not in raw_id else raw_id
-        name = str(item.get("name") or "").strip()
+        prefix, slash, model = raw_id.partition("/")
+        if slash and prefix == "opencode" and model.strip():
+            full_id = raw_id
+        elif not slash and provider_id == "opencode":
+            full_id = f"opencode/{raw_id}"
+        else:
+            continue
+        name = _trim_string(item.get("name"))
         label = name or full_id
         effort_levels: list[str] = []
         variants = item.get("variants")
         if isinstance(variants, list):
             for v in variants:
                 if isinstance(v, dict):
-                    vid = str(v.get("id") or "").strip()
+                    vid = _trim_string(v.get("id"))
                     if vid and vid not in effort_levels:
                         effort_levels.append(vid)
         models.append(
@@ -85,7 +95,7 @@ def parse_opencode_api_models(raw: str) -> list[AgentModelOption]:
             )
         )
     if not models:
-        raise RuntimeError("`opencode api GET /api/model` returned no active chat models")
+        raise RuntimeError("`opencode api GET /api/model` returned no active opencode/ chat models")
     return models
 
 
@@ -214,8 +224,9 @@ class OpenCodeProvider:
         model_arg = format_opencode_model_arg(req.model, req.effort)
         if model_arg:
             args.extend(["-m", model_arg])
-        if req.session_id and req.session_id.strip():
-            args.extend(["--session", req.session_id.strip()])
+        requested_session_id = _trim_string(req.session_id)
+        if requested_session_id:
+            args.extend(["--session", requested_session_id])
         args.append(compose_turn_prompt(req.system_context, req.prompt))
 
         state: dict[str, Any] = {"session_id": None, "chunks": [], "error": None}
@@ -223,9 +234,12 @@ class OpenCodeProvider:
         def _on_line(line: str) -> None:
             try:
                 val = json.loads(line)
-                if not isinstance(val, dict):
+                if not isinstance(val, dict) or state["error"]:
                     return
-                sid = str(val.get("sessionID") or "").strip()
+                sid = _trim_string(val.get("sessionID")) or _trim_string(val.get("sessionId"))
+                if sid and requested_session_id and sid != requested_session_id:
+                    state["error"] = "OpenCode returned a different session than requested"
+                    return
                 if sid and state["session_id"] != sid:
                     state["session_id"] = sid
                     on_event(SessionStartedEvent(session_id=sid))
@@ -249,4 +263,7 @@ class OpenCodeProvider:
             fail_cli_turn("opencode", req.model, state["error"] or str(exc), on_event)
         if state["error"]:
             fail_cli_turn("opencode", req.model, state["error"], on_event)
-        on_event(CompletedEvent(answer="".join(state["chunks"]), session_id=state["session_id"]))
+        session_id = state["session_id"] or requested_session_id
+        if not session_id:
+            fail_cli_turn("opencode", req.model, "OpenCode finished without returning a session ID", on_event)
+        on_event(CompletedEvent(answer="".join(state["chunks"]), session_id=session_id))

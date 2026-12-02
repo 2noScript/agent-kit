@@ -1,7 +1,10 @@
+import json
+import os
 import sys
 import threading
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
@@ -10,6 +13,7 @@ from agent_kit import (
     AgentClient,
     AgentConsoleService,
     AgentProviderConfig,
+    AgentTurnRequest,
     detect_quota_exhaustion_snapshot,
     get_provider,
     has_mcp_server,
@@ -42,6 +46,28 @@ from agent_kit.providers.adapters.opencode import (
 
 
 class AgentKitPythonTests(unittest.TestCase):
+    @unittest.skipIf(sys.platform == "win32", "Requires a shell executable fixture")
+    def test_opencode_keeps_session_when_switching_models(self) -> None:
+        fixtures = Path(__file__).resolve().parents[3] / "scripts/test-fixtures"
+        client = AgentClient("test")
+        initial = {"chat_id": "app-chat", "model": "opencode/deepseek-v4.1-flash-free"}
+
+        with patch.dict(os.environ, {"PATH": str(fixtures)}):
+            first = client.run_turn("opencode", AgentTurnRequest(prompt="start", **initial))
+            self.assertEqual(first.session_id, "ses_fixture")
+
+            continued = {**initial, "model": "opencode/mimo-v2.6-flash-free", "session_id": first.session_id}
+            for prompt in ("resume", "confirm"):
+                with self.subTest(prompt=prompt):
+                    result = client.run_turn("opencode", AgentTurnRequest(prompt=prompt, **continued))
+                    self.assertEqual(result.session_id, first.session_id)
+                    self.assertEqual(result.answer, "remembered")
+
+            with self.assertRaisesRegex(RuntimeError, "different session"):
+                client.run_turn("opencode", AgentTurnRequest(prompt="mismatch", **continued))
+            with self.assertRaisesRegex(RuntimeError, "without returning a session ID"):
+                client.run_turn("opencode", AgentTurnRequest(prompt="missing", **initial))
+
     def test_resolves_canonical_providers_and_rejects_unknown(self) -> None:
         for pid in (
             "claude-code",
@@ -182,11 +208,25 @@ class AgentKitPythonTests(unittest.TestCase):
         self.assertTrue(snap.available)
         self.assertEqual(snap.status, "exhausted")
 
-        oc_models = parse_opencode_api_models(
-            '{"data":[{"id":"gemini-4-neon","providerID":"opencode","type":"chat","name":"Gemini 4 Neon","enabled":true,"variants":[{"id":"low"},{"id":"medium"},{"id":"high"},{"id":"xhigh"}]},{"id":"bge-m3","providerID":"opencode","type":"embedding","enabled":true,"variants":[]}]}'
-        )
-        self.assertEqual(len(oc_models), 1)
-        self.assertEqual(oc_models[0].id, "opencode/gemini-4-neon")
+        oc_models = parse_opencode_api_models(json.dumps({"data": [
+            {"id": "gpt-5", "providerID": "openai", "type": "chat"},
+            {"id": "opencode/conflicting", "providerID": "anthropic", "type": "chat"},
+            {"id": "openai/conflicting", "providerID": "opencode", "type": "chat"},
+            {"id": "unqualified", "type": "chat"},
+            {"id": "opencode/", "type": "chat"},
+            {
+                "id": "gemini-4-neon",
+                "providerID": "opencode",
+                "type": "chat",
+                "name": "Gemini 4 Neon",
+                "variants": [{"id": v} for v in ("low", "medium", "high", "xhigh")],
+            },
+            {"id": "bge-m3", "providerID": "opencode", "type": "embedding"},
+            {"id": "opencode/disabled", "enabled": False},
+            {"modelID": "opencode/mimo-v2.6-flash-free"},
+        ]}))
+        self.assertEqual([m.id for m in oc_models], ["opencode/gemini-4-neon", "opencode/mimo-v2.6-flash-free"])
+        self.assertEqual([m.is_default for m in oc_models], [True, False])
         self.assertEqual(oc_models[0].label, "Gemini 4 Neon")
         self.assertEqual(oc_models[0].effort_levels, ["low", "medium", "high", "xhigh"])
         self.assertEqual(format_opencode_model_arg("opencode/gemini-4-neon", "xhigh"), "opencode/gemini-4-neon#xhigh")
