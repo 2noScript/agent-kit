@@ -270,6 +270,88 @@ class LlmAndConsoleTest(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     client.has_mcp_server("unknown-agent")
 
+    def test_stream_llm_steerable_skips_remaining_tools_and_parses_json_fallback(self) -> None:
+        class _FakeJsonResponse:
+            def __init__(self, payload: dict) -> None:
+                self._raw = json.dumps(payload).encode("utf-8")
+                self.headers = _FakeHeaders({"content-type": "application/json"})
+
+            def __enter__(self) -> "_FakeJsonResponse":
+                return self
+
+            def __exit__(self, *_args: object) -> None:
+                return None
+
+            def read(self) -> bytes:
+                return self._raw
+
+        steer_queue: list[str] = []
+        executed: list[str] = []
+
+        class _SteerExecutor:
+            def execute_tool(self, call: AgentToolCall) -> str:
+                executed.append(call.name)
+                steer_queue.append("Do not take screenshot; summarize only.")
+                return "navigated"
+
+        turn1 = (
+            b'data: {"choices":[{"delta":{"tool_calls":['
+            b'{"index":0,"id":"c_nav","function":{"name":"navigate","arguments":"{}"}},'
+            b'{"index":1,"id":"c_shot","function":{"name":"screenshot","arguments":"{}"}}'
+            b"]}}]}\n\n"
+            b"data: [DONE]\n\n"
+        )
+        turn2_json = {
+            "choices": [
+                {"message": {"role": "assistant", "content": "Understood, skipped screenshot."}}
+            ]
+        }
+
+        sent_bodies: list[dict] = []
+
+        def fake_urlopen(req, timeout=120):
+            if req.data:
+                sent_bodies.append(json.loads(req.data.decode("utf-8")))
+            if len(sent_bodies) == 1:
+                return _FakeSseResponse(turn1)
+            return _FakeJsonResponse(turn2_json)
+
+        def drain() -> list[str]:
+            out = list(steer_queue)
+            steer_queue.clear()
+            return out
+
+        client = AgentClient("test-app")
+        cfg = AgentProviderConfig(provider="custom", base_url="https://mock.local/v1", model="gpt-4o-mini")
+        req = AgentLlmRequest(
+            messages=[AgentLlmMessage.user("Open page and capture")],
+            tools=[
+                AgentToolDefinition(name="navigate", description="Navigate", parameters={"type": "object"}),
+                AgentToolDefinition(name="screenshot", description="Capture", parameters={"type": "object"}),
+            ],
+        )
+        with patch("urllib.request.urlopen", side_effect=fake_urlopen):
+            res = client.stream_llm_steerable(
+                cfg, req, lambda _ev: None, _SteerExecutor(), drain_steers=drain
+            )
+
+        self.assertEqual(res.answer, "Understood, skipped screenshot.")
+        self.assertEqual(executed, ["navigate"])
+        self.assertEqual(len(sent_bodies), 2)
+        msgs = sent_bodies[1]["messages"]
+        self.assertEqual(msgs[2], {"role": "tool", "tool_call_id": "c_nav", "content": "navigated"})
+        self.assertEqual(
+            msgs[3],
+            {
+                "role": "tool",
+                "tool_call_id": "c_shot",
+                "content": "Skipped: interrupted by new user instruction.",
+            },
+        )
+        self.assertEqual(
+            msgs[4], {"role": "user", "content": "Do not take screenshot; summarize only."}
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

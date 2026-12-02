@@ -86,6 +86,11 @@ export interface HttpProtocol {
     sessionId?: string | null
   ): PreparedHttpRequest
   parseLlmSse(eventName: string | null, data: string, state: SseLlmState): string | null
+  extractNonStreamTurn(val: Record<string, unknown>): {
+    text: string
+    toolCalls: AgentToolCall[]
+    usagePayload: Record<string, unknown>
+  }
 }
 
 export function resolvedModel(cfg: AgentProviderConfig): string {
@@ -141,6 +146,18 @@ function catalogBaseUrl(providerId: string): string {
   const baseUrl = getHttpProviderSpec(providerId).defaultBaseUrl
   if (!baseUrl) throw new Error(`HTTP provider '${providerId}' missing defaultBaseUrl in catalog.json`)
   return baseUrl
+}
+
+function checkOpenAiErrorPayload(val: Record<string, unknown>, raw: string): void {
+  const err = (val.error as Record<string, unknown> | undefined)?.message
+  if (typeof err === 'string' && err.trim()) {
+    throw AgentError.fromHttpResponse(
+      'custom',
+      'custom',
+      looksLikeQuotaExhaustion(err) ? 429 : 502,
+      raw
+    )
+  }
 }
 
 class OpenAiCompatProtocol implements HttpProtocol {
@@ -227,9 +244,6 @@ class OpenAiCompatProtocol implements HttpProtocol {
       messages: wireMessages,
       stream,
     }
-    if (stream) {
-      payload.stream_options = { include_usage: true }
-    }
     if (tools.length > 0) {
       payload.tools = tools.map((t) => ({
         type: 'function',
@@ -260,15 +274,7 @@ class OpenAiCompatProtocol implements HttpProtocol {
     const trimmed = data.trim()
     if (!trimmed || trimmed === '[DONE]') return null
     const val = JSON.parse(trimmed) as Record<string, unknown>
-    const err = (val.error as Record<string, unknown> | undefined)?.message
-    if (typeof err === 'string' && err.trim()) {
-      throw AgentError.fromHttpResponse(
-        'custom',
-        'custom',
-        looksLikeQuotaExhaustion(err) ? 429 : 502,
-        trimmed
-      )
-    }
+    checkOpenAiErrorPayload(val, trimmed)
     if (typeof val.usage === 'object' && val.usage !== null && !Array.isArray(val.usage)) {
       state.usagePayload = { usage: val.usage }
     }
@@ -294,6 +300,42 @@ class OpenAiCompatProtocol implements HttpProtocol {
       return delta.content
     }
     return null
+  }
+
+  extractNonStreamTurn(val: Record<string, unknown>): {
+    text: string
+    toolCalls: AgentToolCall[]
+    usagePayload: Record<string, unknown>
+  } {
+    checkOpenAiErrorPayload(val, JSON.stringify(val))
+    const state = createSseLlmState()
+    if (typeof val.usage === 'object' && val.usage !== null && !Array.isArray(val.usage)) {
+      state.usagePayload = { usage: val.usage }
+    }
+    const choices = Array.isArray(val.choices) ? val.choices : []
+    const first = choices[0] as Record<string, unknown> | undefined
+    const msg = first?.message as Record<string, unknown> | undefined
+    if (msg) {
+      if (typeof msg.content === 'string') {
+        state.text = msg.content
+      }
+      if (Array.isArray(msg.tool_calls)) {
+        msg.tool_calls.forEach((rawItem, idx) => {
+          if (typeof rawItem !== 'object' || rawItem === null) return
+          const rec = rawItem as Record<string, unknown>
+          const slot = slotFor(state, idx)
+          if (typeof rec.id === 'string') slot.id = rec.id
+          const fn = rec.function as Record<string, unknown> | undefined
+          if (typeof fn?.name === 'string') slot.name = fn.name
+          if (typeof fn?.arguments === 'string') {
+            slot.rawArguments = fn.arguments
+          } else if (typeof fn?.arguments === 'object' && fn.arguments !== null) {
+            slot.rawArguments = JSON.stringify(fn.arguments)
+          }
+        })
+      }
+    }
+    return finalizeSseLlmTurn(state)
   }
 }
 

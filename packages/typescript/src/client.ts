@@ -15,7 +15,14 @@ import {
   listProviderModels,
   listProviders,
 } from './providers'
-import { completeJson, streamLlmWithTools } from './providers/adapters/http'
+import {
+  completeJson,
+  streamLlmWithTools,
+  streamLlmWithToolsSteerable,
+  type AgentSteerDrain,
+} from './providers/adapters/http'
+
+export type { AgentSteerDrain }
 import type { AgentProvider } from './providers/provider'
 import {
   failedStreamEvent,
@@ -108,6 +115,17 @@ export class AgentClient {
     signal?: AbortSignal
   ): Promise<AgentTurnResult> {
     return await streamLlmWithTools(cfg, req, executor, onEvent, signal)
+  }
+
+  async streamLlmSteerable(
+    cfg: AgentProviderConfig,
+    req: AgentLlmRequest,
+    executor: AgentToolExecutor | null = null,
+    drainSteers: AgentSteerDrain | null = null,
+    onEvent: (event: AgentStreamEvent) => void = () => {},
+    signal?: AbortSignal
+  ): Promise<AgentTurnResult> {
+    return await streamLlmWithToolsSteerable(cfg, req, executor, drainSteers, onEvent, signal)
   }
 
   async runLlm(

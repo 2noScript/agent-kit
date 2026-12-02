@@ -274,4 +274,86 @@ describe('AgentConsole isolation & OpenAI-compatible HTTP LLM / TurnResult', () 
       rmSync(tempHome, { recursive: true, force: true })
     }
   })
+
+  test('streamLlmSteerable skips remaining tools, injects steer, and parses application/json fallback', async () => {
+    const client = new AgentClient('test-app')
+    const cfg: AgentProviderConfig = {
+      provider: 'custom',
+      baseUrl: 'https://mock.local/v1',
+      model: 'gpt-4o-mini',
+      effort: '',
+      apiKey: '',
+      maxSteps: 6,
+      autoApproveTools: true,
+    }
+    const originalFetch = globalThis.fetch
+    const seenPayloads: Array<Record<string, unknown>> = []
+    let round = 0
+    const encoder = new TextEncoder()
+
+    globalThis.fetch = (async (_url: string | URL | Request, init?: RequestInit) => {
+      round += 1
+      if (typeof init?.body === 'string') {
+        seenPayloads.push(JSON.parse(init.body))
+      }
+      if (round === 1) {
+        const sse =
+          'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c_nav","function":{"name":"navigate","arguments":"{}"}},{"index":1,"id":"c_shot","function":{"name":"screenshot","arguments":"{}"}}]}}]}\n\n' +
+          'data: [DONE]\n\n'
+        return new Response(
+          new ReadableStream({
+            start(c) {
+              c.enqueue(encoder.encode(sse))
+              c.close()
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'text/event-stream' } }
+        )
+      }
+      return new Response(
+        JSON.stringify({
+          choices: [{ message: { role: 'assistant', content: 'Understood, skipped screenshot.' } }],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      )
+    }) as typeof fetch
+
+    try {
+      const steerQueue: string[] = []
+      const executed: string[] = []
+      const executor: AgentToolExecutor = {
+        async executeTool(call) {
+          executed.push(call.name)
+          steerQueue.push('Do not take screenshot; summarize only.')
+          return 'navigated'
+        },
+      }
+      const res = await client.streamLlmSteerable(
+        cfg,
+        {
+          messages: [{ role: 'user', content: 'Open page and capture' }],
+          tools: [
+            { name: 'navigate', description: 'Navigate', parameters: { type: 'object' } },
+            { name: 'screenshot', description: 'Capture', parameters: { type: 'object' } },
+          ],
+        },
+        executor,
+        () => steerQueue.splice(0)
+      )
+
+      expect(res.answer).toBe('Understood, skipped screenshot.')
+      expect(executed).toEqual(['navigate'])
+      expect(seenPayloads.length).toBe(2)
+      const msgs = seenPayloads[1].messages as Array<Record<string, unknown>>
+      expect(msgs[2]).toEqual({ role: 'tool', tool_call_id: 'c_nav', content: 'navigated' })
+      expect(msgs[3]).toEqual({
+        role: 'tool',
+        tool_call_id: 'c_shot',
+        content: 'Skipped: interrupted by new user instruction.',
+      })
+      expect(msgs[4]).toEqual({ role: 'user', content: 'Do not take screenshot; summarize only.' })
+    } finally {
+      globalThis.fetch = originalFetch
+    }
+  })
 })

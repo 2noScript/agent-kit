@@ -22,7 +22,12 @@ from .providers import (
     list_provider_models,
     list_providers,
 )
-from .providers.adapters.http import complete_json, stream_llm_with_tools
+from .providers.adapters.http import (
+    AgentSteerDrain,
+    complete_json,
+    stream_llm_with_tools,
+    stream_llm_with_tools_steerable,
+)
 from .providers.provider import AgentProvider
 from .providers.types import (
     AgentLlmRequest,
@@ -165,6 +170,19 @@ class AgentClient:
         cancelled: Callable[[], bool] | None = None,
     ) -> AgentTurnResult:
         return stream_llm_with_tools(config, req, on_event, tool_executor, cancelled)
+
+    def stream_llm_steerable(
+        self,
+        config: AgentProviderConfig,
+        req: AgentLlmRequest,
+        on_event: Callable[[AgentStreamEvent], None],
+        tool_executor: AgentToolExecutor | None = None,
+        drain_steers: AgentSteerDrain | None = None,
+        cancelled: Callable[[], bool] | None = None,
+    ) -> AgentTurnResult:
+        return stream_llm_with_tools_steerable(
+            config, req, on_event, tool_executor, drain_steers, cancelled
+        )
 
     def run_llm(
         self,

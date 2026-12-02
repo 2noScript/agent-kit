@@ -1,4 +1,5 @@
 from .client import AgentClient
+from .providers.adapters.http import AgentSteerDrain
 from .console import (
     AgentConsole,
     AgentConsoleActivity,
@@ -70,6 +71,7 @@ __all__ = [
     "AgentQuotaSnapshot",
     "AgentQuotaUsage",
     "AgentQuotaWindow",
+    "AgentSteerDrain",
     "AgentStreamEvent",
     "AgentThreadItem",
     "AgentToolCall",

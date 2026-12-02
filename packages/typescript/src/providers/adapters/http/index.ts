@@ -244,6 +244,23 @@ async function streamLlmOnce(
     throw agentErr
   }
 
+  const contentType = (resp.headers.get('content-type') ?? '').toLowerCase()
+  if (contentType.includes('application/json') && !contentType.includes('text/event-stream')) {
+    const rawJson = (await resp.json()) as Record<string, unknown>
+    const extracted = protocol.extractNonStreamTurn(rawJson)
+    if (extracted.text) {
+      onEvent({ type: 'answer_delta', text: extracted.text })
+    }
+    const quota = buildHttpQuotaSnapshot(
+      cfg.provider,
+      resolvedModel(cfg),
+      resp.headers,
+      extracted.usagePayload,
+      startedMs
+    )
+    return { text: extracted.text, toolCalls: extracted.toolCalls, quota }
+  }
+
   const decoder = new SseDecoder()
   const state = createSseLlmState()
   if (resp.body) {
@@ -279,10 +296,31 @@ async function streamLlmOnce(
   return { text: finalized.text, toolCalls: finalized.toolCalls, quota }
 }
 
+export type AgentSteerDrain = () => readonly string[] | string | null | undefined
+
+function collectSteers(drainSteers?: AgentSteerDrain | null): string[] {
+  if (!drainSteers) return []
+  const raw = drainSteers()
+  if (!raw) return []
+  const list = typeof raw === 'string' ? [raw] : raw
+  return list.map((s) => s.trim()).filter((s) => s.length > 0)
+}
+
 export async function streamLlmWithTools(
   cfg: AgentProviderConfig,
   req: AgentLlmRequest,
   executor: AgentToolExecutor | null,
+  onEvent: (event: AgentStreamEvent) => void,
+  signal?: AbortSignal
+): Promise<AgentTurnResult> {
+  return await streamLlmWithToolsSteerable(cfg, req, executor, null, onEvent, signal)
+}
+
+export async function streamLlmWithToolsSteerable(
+  cfg: AgentProviderConfig,
+  req: AgentLlmRequest,
+  executor: AgentToolExecutor | null,
+  drainSteers: AgentSteerDrain | null,
   onEvent: (event: AgentStreamEvent) => void,
   signal?: AbortSignal
 ): Promise<AgentTurnResult> {
@@ -310,6 +348,10 @@ export async function streamLlmWithTools(
     if (signal?.aborted) {
       failStreamTurn(AgentError.cancelled('Cancelled', cfg.provider), cfg.provider, onEvent)
     }
+    for (const steer of collectSteers(drainSteers)) {
+      history.push({ role: 'user', content: steer })
+    }
+
     let turn: { text: string; toolCalls: AgentToolCall[]; quota: AgentQuotaSnapshot }
     try {
       turn = await streamLlmOnce(protocol, cfg, history, tools, sessionId, onEvent, signal)
@@ -319,6 +361,14 @@ export async function streamLlmWithTools(
     onEvent({ type: 'quota_updated', quota: turn.quota })
 
     if (turn.toolCalls.length === 0) {
+      const pendingAfterText = round + 1 < maxRounds ? collectSteers(drainSteers) : []
+      if (pendingAfterText.length > 0) {
+        history.push({ role: 'assistant', content: turn.text })
+        for (const steer of pendingAfterText) {
+          history.push({ role: 'user', content: steer })
+        }
+        continue
+      }
       history.push({ role: 'assistant', content: turn.text })
       onEvent({ type: 'completed', answer: turn.text, sessionId })
       return { sessionId, answer: turn.text, messages: history, quota: turn.quota }
@@ -336,9 +386,18 @@ export async function streamLlmWithTools(
     }
 
     history.push({ role: 'assistant', content: turn.text, toolCalls: turn.toolCalls })
+    const interruptedSteers: string[] = []
     for (const call of turn.toolCalls) {
       if (signal?.aborted) {
         failStreamTurn(AgentError.cancelled('Cancelled', cfg.provider), cfg.provider, onEvent)
+      }
+      if (interruptedSteers.length > 0) {
+        history.push({
+          role: 'tool',
+          content: 'Skipped: interrupted by new user instruction.',
+          toolCallId: call.id,
+        })
+        continue
       }
       onEvent({
         type: 'step',
@@ -354,6 +413,13 @@ export async function streamLlmWithTools(
         failStreamTurn(AgentError.toolExecution(cfg.provider, msg), cfg.provider, onEvent)
       }
       history.push({ role: 'tool', content: output, toolCallId: call.id })
+      const newlySteered = collectSteers(drainSteers)
+      if (newlySteered.length > 0) {
+        interruptedSteers.push(...newlySteered)
+      }
+    }
+    for (const steer of interruptedSteers) {
+      history.push({ role: 'user', content: steer })
     }
   }
 

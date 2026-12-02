@@ -4,9 +4,11 @@ import json
 import time
 import urllib.error
 import urllib.request
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import replace
 from typing import Any
+
+AgentSteerDrain = Callable[[], Iterable[str] | str | None]
 
 from ....catalog import get_http_provider_spec
 from ....errors import AgentError
@@ -252,6 +254,19 @@ def _stream_llm_once(
     try:
         with urllib.request.urlopen(http_req, timeout=120) as resp:
             raw_headers = {str(k).lower(): str(v) for k, v in resp.headers.items()} if resp.headers else {}
+            content_type = raw_headers.get("content-type", "").lower()
+            if "application/json" in content_type and "text/event-stream" not in content_type:
+                raw_body = resp.read().decode("utf-8", errors="replace")
+                val = json.loads(raw_body)
+                if not isinstance(val, dict):
+                    raise AgentError.upstream(cfg.provider, "Expected JSON object response from LLM")
+                text, tool_calls = protocol.extract_non_stream_turn(val)
+                if text:
+                    on_event(AnswerDeltaEvent(text=text))
+                quota = build_http_quota_snapshot(cfg.provider, cfg.model, raw_headers, val, started)
+                if quota is not None:
+                    on_event(QuotaUpdatedEvent(quota=quota))
+                return text, tool_calls, quota
             quota = build_http_quota_snapshot(cfg.provider, cfg.model, raw_headers, {}, started)
             while True:
                 if cancelled is not None and cancelled():
@@ -284,11 +299,34 @@ def _stream_llm_once(
     return text, tool_calls, quota
 
 
+def _collect_steers(drain_steers: AgentSteerDrain | None) -> list[str]:
+    if drain_steers is None:
+        return []
+    raw = drain_steers()
+    if raw is None:
+        return []
+    items = [raw] if isinstance(raw, str) else list(raw)
+    return [s.strip() for s in items if isinstance(s, str) and s.strip()]
+
+
 def stream_llm_with_tools(
     cfg: AgentProviderConfig,
     req: AgentLlmRequest,
     on_event: Callable[[AgentStreamEvent], None],
     tool_executor: AgentToolExecutor | None = None,
+    cancelled: Callable[[], bool] | None = None,
+) -> AgentTurnResult:
+    return stream_llm_with_tools_steerable(
+        cfg, req, on_event, tool_executor, None, cancelled
+    )
+
+
+def stream_llm_with_tools_steerable(
+    cfg: AgentProviderConfig,
+    req: AgentLlmRequest,
+    on_event: Callable[[AgentStreamEvent], None],
+    tool_executor: AgentToolExecutor | None = None,
+    drain_steers: AgentSteerDrain | None = None,
     cancelled: Callable[[], bool] | None = None,
 ) -> AgentTurnResult:
     try:
@@ -308,14 +346,24 @@ def stream_llm_with_tools(
     last_quota: AgentQuotaSnapshot | None = None
 
     try:
-        for _round in range(max_rounds):
+        for round_idx in range(max_rounds):
             if cancelled is not None and cancelled():
                 raise AgentError.cancelled("Cancelled", provider=resolved_cfg.provider)
+            for steer in _collect_steers(drain_steers):
+                history.append(AgentLlmMessage.user(steer))
             turn_req = replace(req, session_id=session_id, messages=history, system_context="")
             text, tool_calls, quota = _stream_llm_once(resolved_cfg, turn_req, on_event, cancelled)
             if quota is not None:
                 last_quota = quota
             if not tool_calls:
+                pending_after_text = (
+                    _collect_steers(drain_steers) if round_idx + 1 < max_rounds else []
+                )
+                if pending_after_text:
+                    history.append(AgentLlmMessage.assistant(text))
+                    for steer in pending_after_text:
+                        history.append(AgentLlmMessage.user(steer))
+                    continue
                 history.append(AgentLlmMessage.assistant(text))
                 on_event(CompletedEvent(answer=text, session_id=session_id))
                 return AgentTurnResult(
@@ -332,15 +380,28 @@ def stream_llm_with_tools(
                 )
 
             history.append(AgentLlmMessage(role="assistant", content=text, tool_calls=tool_calls))
+            interrupted_steers: list[str] = []
             for tc in tool_calls:
                 if cancelled is not None and cancelled():
                     raise AgentError.cancelled("Cancelled", provider=resolved_cfg.provider)
+                if interrupted_steers:
+                    history.append(
+                        AgentLlmMessage.tool_result(
+                            tc.id, "Skipped: interrupted by new user instruction."
+                        )
+                    )
+                    continue
                 on_event(StepEvent(action="tool_call", text=f"{tc.name}({json.dumps(tc.arguments)})"))
                 try:
                     output = tool_executor.execute_tool(tc)
                 except Exception as exc:
                     raise AgentError.tool_execution(resolved_cfg.provider, str(exc)) from exc
                 history.append(AgentLlmMessage.tool_result(tc.id, output))
+                newly_steered = _collect_steers(drain_steers)
+                if newly_steered:
+                    interrupted_steers.extend(newly_steered)
+            for steer in interrupted_steers:
+                history.append(AgentLlmMessage.user(steer))
 
         raise AgentError.tool_execution(
             resolved_cfg.provider,

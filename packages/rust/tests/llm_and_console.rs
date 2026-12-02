@@ -269,3 +269,124 @@ async fn run_llm_generates_non_empty_session_id_and_fails_fast_without_executor(
     }
     assert!(err.message.contains("AgentToolExecutor"), "unexpected error: {err}");
 }
+
+struct SteerTriggerExecutor {
+    steer_tx: Mutex<Option<mpsc::UnboundedSender<String>>>,
+    calls: Mutex<Vec<String>>,
+}
+
+impl AgentToolExecutor for SteerTriggerExecutor {
+    fn execute_tool<'a>(&'a self, call: &'a AgentToolCall) -> BoxFuture<'a, Result<String, String>> {
+        Box::pin(async move {
+            self.calls.lock().unwrap().push(call.name.clone());
+            if let Some(tx) = self.steer_tx.lock().unwrap().take() {
+                let _ = tx.send("Do not take screenshot; summarize now.".to_string());
+            }
+            Ok("navigated".to_string())
+        })
+    }
+}
+
+#[tokio::test]
+async fn stream_llm_steerable_skips_remaining_tools_and_injects_steer_cleanly() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let captured_bodies: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
+    let bodies_srv = Arc::clone(&captured_bodies);
+
+    let server = tokio::spawn(async move {
+        let turn1_sse = concat!(
+            "data: {\"choices\":[{\"delta\":{\"tool_calls\":[",
+            "{\"index\":0,\"id\":\"call_nav\",\"function\":{\"name\":\"navigate\",\"arguments\":\"{}\"}},",
+            "{\"index\":1,\"id\":\"call_shot\",\"function\":{\"name\":\"screenshot\",\"arguments\":\"{}\"}}",
+            "]}}]}\n\n",
+            "data: [DONE]\n\n"
+        );
+        let turn2_json = json!({
+            "choices": [{
+                "message": {
+                    "role": "assistant",
+                    "content": "Understood, skipped screenshot and summarized."
+                }
+            }]
+        })
+        .to_string();
+
+        for (idx, body) in [turn1_sse.to_string(), turn2_json].into_iter().enumerate() {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let (_, raw_body) = read_http_request(&mut sock).await;
+            bodies_srv
+                .lock()
+                .unwrap()
+                .push(serde_json::from_str(&raw_body).unwrap());
+            let ctype = if idx == 0 {
+                "text/event-stream"
+            } else {
+                "application/json"
+            };
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: {ctype}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            sock.write_all(resp.as_bytes()).await.unwrap();
+            sock.shutdown().await.unwrap();
+        }
+    });
+
+    let client = AgentClient::new("test-app");
+    let cfg = AgentProviderConfig {
+        provider: "custom".to_string(),
+        base_url: format!("http://{addr}/v1"),
+        model: "gpt-4o-mini".to_string(),
+        ..Default::default()
+    };
+    let req = AgentLlmRequest {
+        messages: vec![AgentLlmMessage::user("Open page and show me")],
+        tools: vec![
+            AgentToolDefinition {
+                name: "navigate".to_string(),
+                description: "Navigate".to_string(),
+                parameters: json!({"type":"object"}),
+            },
+            AgentToolDefinition {
+                name: "screenshot".to_string(),
+                description: "Capture".to_string(),
+                parameters: json!({"type":"object"}),
+            },
+        ],
+        max_tool_rounds: Some(4),
+        ..Default::default()
+    };
+
+    let (steer_tx, steer_rx) = mpsc::unbounded_channel();
+    let exec = SteerTriggerExecutor {
+        steer_tx: Mutex::new(Some(steer_tx)),
+        calls: Mutex::new(Vec::new()),
+    };
+    let (ev_tx, _ev_rx) = mpsc::unbounded_channel();
+    let (_cancel_tx, cancel_rx) = watch::channel(false);
+
+    let res = client
+        .stream_llm_steerable(&cfg, req, Some(&exec), Some(steer_rx), ev_tx, cancel_rx)
+        .await
+        .unwrap();
+    server.await.unwrap();
+
+    assert_eq!(res.answer, "Understood, skipped screenshot and summarized.");
+    assert_eq!(exec.calls.lock().unwrap().as_slice(), ["navigate"]);
+
+    let bodies = captured_bodies.lock().unwrap();
+    assert_eq!(bodies.len(), 2);
+    let msgs = bodies[1]["messages"].as_array().unwrap();
+    assert_eq!(msgs[2]["role"], "tool");
+    assert_eq!(msgs[2]["tool_call_id"], "call_nav");
+    assert_eq!(msgs[3]["role"], "tool");
+    assert_eq!(msgs[3]["tool_call_id"], "call_shot");
+    assert!(msgs[3]["content"]
+        .as_str()
+        .unwrap()
+        .contains("Skipped: interrupted by new user instruction."));
+    assert_eq!(msgs[4]["role"], "user");
+    assert_eq!(msgs[4]["content"], "Do not take screenshot; summarize now.");
+}

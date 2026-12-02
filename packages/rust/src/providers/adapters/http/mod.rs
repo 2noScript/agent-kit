@@ -299,6 +299,30 @@ async fn stream_llm_once(
     }
 
     let headers = resp.headers().clone();
+    let content_type = headers
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if content_type.contains("application/json") && !content_type.contains("text/event-stream") {
+        let val: Value = resp
+            .json()
+            .await
+            .map_err(|e| AgentError::from_reqwest(&ctx.cfg.provider, &ctx.cfg.provider, &e))?;
+        let (text, tool_calls, usage_payload) = ctx.protocol.extract_non_stream_turn(&val)?;
+        if !text.is_empty() {
+            let _ = ctx.events.send(AgentStreamEvent::AnswerDelta { text: text.clone() });
+        }
+        let quota = build_http_quota_snapshot(
+            &ctx.cfg.provider,
+            &resolved_model(ctx.cfg),
+            &headers,
+            &usage_payload,
+            started,
+        );
+        return Ok((text, tool_calls, quota));
+    }
+
     let mut byte_stream = resp.bytes_stream();
     let mut decoder = SseDecoder::default();
     let mut state = SseLlmState::default();
@@ -348,12 +372,39 @@ async fn stream_llm_once(
     Ok((text, tool_calls, quota))
 }
 
+fn drain_pending_steers(steer_rx: &mut Option<mpsc::UnboundedReceiver<String>>) -> Vec<String> {
+    let Some(rx) = steer_rx.as_mut() else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    while let Ok(raw) = rx.try_recv() {
+        let clean = raw.trim();
+        if !clean.is_empty() {
+            out.push(clean.to_string());
+        }
+    }
+    out
+}
+
 /// Streams a multi-turn OpenAI-compatible HTTP LLM conversation, executing native tool calls when supplied.
 pub async fn stream_llm_with_tools(
     client: &reqwest::Client,
     cfg: &AgentProviderConfig,
     req: AgentLlmRequest,
     executor: Option<&dyn AgentToolExecutor>,
+    events: mpsc::UnboundedSender<AgentStreamEvent>,
+    cancel: watch::Receiver<bool>,
+) -> Result<AgentTurnResult, AgentError> {
+    stream_llm_with_tools_steerable(client, cfg, req, executor, None, events, cancel).await
+}
+
+/// Streams a multi-turn OpenAI-compatible HTTP LLM conversation with optional mid-run steer injection.
+pub async fn stream_llm_with_tools_steerable(
+    client: &reqwest::Client,
+    cfg: &AgentProviderConfig,
+    req: AgentLlmRequest,
+    executor: Option<&dyn AgentToolExecutor>,
+    mut steer_rx: Option<mpsc::UnboundedReceiver<String>>,
     events: mpsc::UnboundedSender<AgentStreamEvent>,
     cancel: watch::Receiver<bool>,
 ) -> Result<AgentTurnResult, AgentError> {
@@ -387,13 +438,17 @@ pub async fn stream_llm_with_tools(
         events: &events,
     };
     let max_rounds = req.max_tool_rounds.unwrap_or(8).clamp(1, 32);
-    for _round in 0..max_rounds {
+    for round in 0..max_rounds {
         if *cancel.borrow() {
             return fail_stream_turn(
                 &events,
                 AgentError::cancelled("Cancelled").with_provider(&cfg.provider),
             );
         }
+        for steer in drain_pending_steers(&mut steer_rx) {
+            history.push(AgentLlmMessage::user(steer));
+        }
+
         let (text, tool_calls, quota) =
             match stream_llm_once(&ctx, &history, &req.tools, cancel.clone()).await {
                 Ok(res) => res,
@@ -404,6 +459,18 @@ pub async fn stream_llm_with_tools(
         });
 
         if tool_calls.is_empty() {
+            let pending_after_text = if round + 1 < max_rounds {
+                drain_pending_steers(&mut steer_rx)
+            } else {
+                Vec::new()
+            };
+            if !pending_after_text.is_empty() {
+                history.push(AgentLlmMessage::assistant(text));
+                for steer in pending_after_text {
+                    history.push(AgentLlmMessage::user(steer));
+                }
+                continue;
+            }
             history.push(AgentLlmMessage::assistant(text.clone()));
             let _ = events.send(AgentStreamEvent::Completed {
                 answer: text.clone(),
@@ -435,12 +502,20 @@ pub async fn stream_llm_with_tools(
             tool_calls: tool_calls.clone(),
         });
 
+        let mut interrupted_steers: Vec<String> = Vec::new();
         for call in &tool_calls {
             if *cancel.borrow() {
                 return fail_stream_turn(
                     &events,
                     AgentError::cancelled("Cancelled").with_provider(&cfg.provider),
                 );
+            }
+            if !interrupted_steers.is_empty() {
+                history.push(AgentLlmMessage::tool_result(
+                    &call.id,
+                    "Skipped: interrupted by new user instruction.",
+                ));
+                continue;
             }
             let _ = events.send(AgentStreamEvent::Step {
                 action: "tool_call".to_string(),
@@ -457,6 +532,13 @@ pub async fn stream_llm_with_tools(
                 }
             };
             history.push(AgentLlmMessage::tool_result(&call.id, output));
+            let newly_steered = drain_pending_steers(&mut steer_rx);
+            if !newly_steered.is_empty() {
+                interrupted_steers.extend(newly_steered);
+            }
+        }
+        for steer in interrupted_steers {
+            history.push(AgentLlmMessage::user(steer));
         }
     }
 

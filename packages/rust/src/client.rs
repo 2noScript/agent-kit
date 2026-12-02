@@ -12,7 +12,9 @@ use crate::mcp_agents::{
 use crate::console::AgentConsole;
 use crate::error::{AgentError, AgentErrorCode};
 use crate::providers;
-use crate::providers::adapters::http::{complete_json, stream_llm_with_tools};
+use crate::providers::adapters::http::{
+    complete_json, stream_llm_with_tools, stream_llm_with_tools_steerable,
+};
 use crate::providers::provider::AgentProvider;
 use crate::providers::types::{
     next_generated_session_id, AgentLlmRequest, AgentModelOption, AgentProviderConfig,
@@ -202,6 +204,20 @@ impl AgentClient {
         cancel: watch::Receiver<bool>,
     ) -> Result<AgentTurnResult, AgentError> {
         stream_llm_with_tools(&self.http, cfg, req, executor, events, cancel).await
+    }
+
+    /// Streams a multi-turn OpenAI-compatible HTTP LLM conversation with optional mid-run steer injection.
+    pub async fn stream_llm_steerable(
+        &self,
+        cfg: &AgentProviderConfig,
+        req: AgentLlmRequest,
+        executor: Option<&dyn AgentToolExecutor>,
+        steer_rx: Option<mpsc::UnboundedReceiver<String>>,
+        events: mpsc::UnboundedSender<AgentStreamEvent>,
+        cancel: watch::Receiver<bool>,
+    ) -> Result<AgentTurnResult, AgentError> {
+        stream_llm_with_tools_steerable(&self.http, cfg, req, executor, steer_rx, events, cancel)
+            .await
     }
 
     /// Runs a multi-turn OpenAI-compatible HTTP LLM conversation to completion and returns its unified `AgentTurnResult`.

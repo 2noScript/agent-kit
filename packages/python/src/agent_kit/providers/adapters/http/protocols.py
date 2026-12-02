@@ -87,6 +87,7 @@ class HttpProtocol(Protocol):
     def extract_completion_text(self, val: dict[str, Any]) -> str: ...
     def llm_request(self, cfg: AgentProviderConfig, req: AgentLlmRequest) -> PreparedHttpRequest: ...
     def parse_llm_sse(self, ev: SseEvent, state: SseLlmState) -> str | None: ...
+    def extract_non_stream_turn(self, val: dict[str, Any]) -> tuple[str, list[AgentToolCall]]: ...
 
 
 def effort_levels_for_http_model(_provider_id: str, model_id: str) -> list[str]:
@@ -130,6 +131,18 @@ def _catalog_base_url(provider_id: str) -> str:
     if not isinstance(base_url, str) or not base_url:
         raise RuntimeError(f"HTTP provider '{provider_id}' missing defaultBaseUrl in catalog.json")
     return base_url
+
+
+def _check_openai_error_payload(val: dict[str, Any], raw: str) -> None:
+    err = val.get("error")
+    if isinstance(err, dict) and err.get("message"):
+        msg = str(err["message"])
+        raise AgentError.from_http_response(
+            "custom",
+            "custom",
+            429 if looks_like_quota_exhaustion(msg) else 502,
+            raw,
+        )
 
 
 class OpenAiCompatProtocol:
@@ -263,15 +276,7 @@ class OpenAiCompatProtocol:
         val = json.loads(raw)
         if not isinstance(val, dict):
             return None
-        err = val.get("error")
-        if isinstance(err, dict) and err.get("message"):
-            msg = str(err["message"])
-            raise AgentError.from_http_response(
-                "custom",
-                "custom",
-                429 if looks_like_quota_exhaustion(msg) else 502,
-                raw,
-            )
+        _check_openai_error_payload(val, raw)
         choices = val.get("choices")
         if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
             return None
@@ -300,6 +305,35 @@ class OpenAiCompatProtocol:
             state.text_parts.append(content)
             return content
         return None
+
+    def extract_non_stream_turn(self, val: dict[str, Any]) -> tuple[str, list[AgentToolCall]]:
+        _check_openai_error_payload(val, json.dumps(val))
+        state = SseLlmState()
+        choices = val.get("choices")
+        if isinstance(choices, list) and choices and isinstance(choices[0], dict):
+            msg = choices[0].get("message")
+            if isinstance(msg, dict):
+                content = msg.get("content")
+                if isinstance(content, str) and content:
+                    state.text_parts.append(content)
+                tool_arr = msg.get("tool_calls")
+                if isinstance(tool_arr, list):
+                    for idx, item in enumerate(tool_arr):
+                        if not isinstance(item, dict):
+                            continue
+                        entry = state.tool_calls.setdefault(idx, PartialToolCall())
+                        if isinstance(item.get("id"), str):
+                            entry.id = item["id"]
+                        fn = item.get("function")
+                        if isinstance(fn, dict):
+                            if isinstance(fn.get("name"), str):
+                                entry.name = fn["name"]
+                            args = fn.get("arguments")
+                            if isinstance(args, str):
+                                entry.args_buf = args
+                            elif isinstance(args, dict):
+                                entry.args_buf = json.dumps(args)
+        return finalize_sse_llm_turn(state)
 
 
 _OPENAI_COMPAT_PROTOCOL = OpenAiCompatProtocol(_catalog_base_url("custom"))

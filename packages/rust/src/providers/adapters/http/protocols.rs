@@ -103,6 +103,11 @@ pub(super) trait HttpProtocol: Send + Sync {
         data: &str,
         state: &mut SseLlmState,
     ) -> Result<Option<String>, AgentError>;
+
+    fn extract_non_stream_turn(
+        &self,
+        val: &Value,
+    ) -> Result<(String, Vec<AgentToolCall>, Value), AgentError>;
 }
 
 pub(super) fn resolved_model(cfg: &AgentProviderConfig) -> String {
@@ -188,6 +193,23 @@ fn catalog_base_url(provider_id: &str) -> &'static str {
 }
 
 struct OpenAiCompatProtocol;
+
+fn check_openai_error_payload(val: &Value, raw: &str) -> Result<(), AgentError> {
+    if let Some(err) = val.pointer("/error/message").and_then(|v| v.as_str()) {
+        let clean = err.trim();
+        return Err(AgentError::from_http_response(
+            "custom",
+            "custom",
+            if crate::providers::types::looks_like_quota_exhaustion(clean) {
+                429
+            } else {
+                502
+            },
+            raw,
+        ));
+    }
+    Ok(())
+}
 
 static OPENAI_COMPAT_PROTOCOL: OpenAiCompatProtocol = OpenAiCompatProtocol;
 
@@ -311,9 +333,6 @@ impl HttpProtocol for OpenAiCompatProtocol {
             "messages": wire_messages,
             "stream": stream,
         });
-        if stream {
-            payload["stream_options"] = json!({ "include_usage": true });
-        }
         if !tools.is_empty() {
             payload["tools"] = json!(tools
                 .iter()
@@ -354,19 +373,7 @@ impl HttpProtocol for OpenAiCompatProtocol {
         let val: Value = serde_json::from_str(trimmed).map_err(|e| {
             AgentError::upstream("custom", format!("Invalid OpenAI SSE JSON chunk: {e}"))
         })?;
-        if let Some(err) = val.pointer("/error/message").and_then(|v| v.as_str()) {
-            let clean = err.trim();
-            return Err(AgentError::from_http_response(
-                "custom",
-                "custom",
-                if crate::providers::types::looks_like_quota_exhaustion(clean) {
-                    429
-                } else {
-                    502
-                },
-                trimmed,
-            ));
-        }
+        check_openai_error_payload(&val, trimmed)?;
         if val.get("usage").is_some_and(|u| u.is_object()) {
             state.usage_payload = json!({ "usage": val["usage"] });
         }
@@ -399,6 +406,41 @@ impl HttpProtocol for OpenAiCompatProtocol {
             }
         }
         Ok(None)
+    }
+
+    fn extract_non_stream_turn(
+        &self,
+        val: &Value,
+    ) -> Result<(String, Vec<AgentToolCall>, Value), AgentError> {
+        check_openai_error_payload(val, &val.to_string())?;
+        let mut state = SseLlmState::default();
+        if val.get("usage").is_some_and(|u| u.is_object()) {
+            state.usage_payload = json!({ "usage": val["usage"] });
+        }
+        if let Some(msg) = val.pointer("/choices/0/message") {
+            if let Some(text) = msg.get("content").and_then(|v| v.as_str()) {
+                state.text = text.to_string();
+            }
+            if let Some(tool_arr) = msg.get("tool_calls").and_then(|v| v.as_array()) {
+                for (idx, item) in tool_arr.iter().enumerate() {
+                    let slot = state.slot_mut(idx);
+                    if let Some(id) = item.get("id").and_then(|v| v.as_str()) {
+                        slot.id = id.to_string();
+                    }
+                    if let Some(name) = item.pointer("/function/name").and_then(|v| v.as_str()) {
+                        slot.name = name.to_string();
+                    }
+                    if let Some(args) = item.pointer("/function/arguments") {
+                        slot.raw_arguments = match args.as_str() {
+                            Some(s) => s.to_string(),
+                            None if args.is_object() => args.to_string(),
+                            None => String::new(),
+                        };
+                    }
+                }
+            }
+        }
+        state.into_turn()
     }
 }
 
