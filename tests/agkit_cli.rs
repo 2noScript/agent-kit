@@ -123,20 +123,36 @@ fn request(id: Option<&str>, provider: &str, model: &str, prompt: &str) -> Value
 #[test]
 fn documents_cli_and_validates_requests_before_running_providers() {
     let f = Fixture::new();
-    for args in [
-        vec!["-h"],
-        vec!["--help"],
-        vec!["--version"],
-        vec!["chat", "-h"],
-    ] {
+    for args in [vec!["-h"], vec!["--help"], vec!["chat", "-h"]] {
         let output = f.command().args(args).output().unwrap();
         assert!(output.status.success());
         assert!(!output.stdout.is_empty());
     }
-    let bad = f.command().args(["chat", "--wrong"]).output().unwrap();
-    assert!(!bad.status.success());
-    assert!(bad.stdout.is_empty());
-    assert!(!bad.stderr.is_empty());
+    let version = format!("agkit {}\n", env!("CARGO_PKG_VERSION"));
+    for flag in ["-v", "-V", "--version"] {
+        let output = f.command().arg(flag).output().unwrap();
+        assert!(output.status.success(), "{flag}");
+        assert_eq!(output.stdout, version.as_bytes(), "{flag}");
+        assert!(output.stderr.is_empty(), "{flag}");
+    }
+    let help = f.command().args(["chat", "--help"]).output().unwrap();
+    let help = String::from_utf8(help.stdout).unwrap();
+    assert!(help.contains("-p, --provider <PROVIDER>"));
+    assert!(help.contains("-m, --model <MODEL>"));
+
+    for (args, expected) in [
+        (&["--wrong"][..], "--wrong"),
+        (&["--provider", "codex", "hello"][..], "--model"),
+        (&["-m", "model-a", "hello"][..], "--provider"),
+        (&["-p", "codex", "-m", "model-a"][..], "<PROMPT>"),
+    ] {
+        let bad = f.command().arg("chat").args(args).output().unwrap();
+        assert_eq!(bad.status.code(), Some(2));
+        assert!(bad.stdout.is_empty());
+        let stderr = String::from_utf8(bad.stderr).unwrap();
+        let error = stderr.split("\n\nUsage:").next().unwrap();
+        assert!(error.contains(expected), "{stderr}");
+    }
     assert_eq!(
         terminal(
             f.chat(request(None, "not-a-provider", "m", "hello"), ""),
@@ -152,6 +168,33 @@ fn documents_cli_and_validates_requests_before_running_providers() {
         "unknown_session"
     );
     assert!(f.audit().is_empty());
+}
+
+#[test]
+fn accepts_long_and_short_chat_flags_and_stdin_without_model() {
+    let f = Fixture::new();
+    for (provider_flag, model_flag, model) in [
+        ("--provider", "--model", "model-a"),
+        ("-p", "-m", "model-b"),
+    ] {
+        let output = f
+            .command()
+            .args(["chat", provider_flag, "codex", model_flag, model, "hello"])
+            .output()
+            .unwrap();
+        assert_eq!(terminal(output, true)["answer"], "Codex answer");
+    }
+    let request = json!({"providerId": "codex", "prompt": "hello"});
+    assert_eq!(
+        terminal(f.chat(request, ""), true)["answer"],
+        "Codex answer"
+    );
+
+    let audit = f.audit();
+    assert_eq!(audit.len(), 3);
+    assert_eq!(audit[0].2, "model-a");
+    assert_eq!(audit[1].2, "model-b");
+    assert!(audit[2].2.is_empty());
 }
 
 #[test]

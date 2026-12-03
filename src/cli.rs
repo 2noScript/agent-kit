@@ -4,7 +4,7 @@ use std::{
     path::PathBuf,
 };
 
-use clap::{Args, Parser, Subcommand};
+use clap::{Arg, ArgAction, Args, Parser, Subcommand};
 
 use crate::protocol::{ChatRequest, Failure, Provider};
 
@@ -14,6 +14,13 @@ const MAX_REQUEST_BYTES: u64 = 1024 * 1024;
 #[command(
     name = "agkit",
     version,
+    disable_version_flag = true,
+    arg(Arg::new("version")
+        .short('V')
+        .visible_short_alias('v')
+        .long("version")
+        .action(ArgAction::Version)
+        .help("Print version")),
     about = "Run a shared chat across local agent CLIs"
 )]
 pub struct Cli {
@@ -27,16 +34,21 @@ pub struct Cli {
 #[derive(Subcommand)]
 pub enum Command {
     /// Run one turn. With no arguments, read the request as JSON from stdin.
+    #[command(
+        override_usage = "agkit chat [OPTIONS] --provider <PROVIDER> --model <MODEL> <PROMPT>\n       agkit chat [--data-dir <PATH>] < request.json"
+    )]
     Chat(ChatArgs),
 }
 
 #[derive(Args)]
 pub struct ChatArgs {
-    #[arg(long, requires = "prompt")]
+    /// Provider to use for this turn.
+    #[arg(short = 'p', long, requires_all = ["model", "prompt"])]
     provider: Option<Provider>,
     #[arg(long, requires = "provider")]
     session_id: Option<String>,
-    #[arg(long, requires = "provider")]
+    /// Model ID to use with the selected provider.
+    #[arg(short = 'm', long, requires = "provider")]
     model: Option<String>,
     #[arg(long, requires = "provider")]
     effort: Option<String>,
@@ -46,11 +58,13 @@ pub struct ChatArgs {
 
 impl ChatArgs {
     pub fn request(self) -> Result<ChatRequest, Failure> {
-        if let (Some(provider_id), Some(prompt)) = (self.provider, self.prompt) {
+        if let (Some(provider_id), Some(model), Some(prompt)) =
+            (self.provider, self.model, self.prompt)
+        {
             return Ok(ChatRequest {
                 session_id: self.session_id,
                 provider_id,
-                model: self.model,
+                model: Some(model),
                 effort: self.effort,
                 prompt,
             });
@@ -58,7 +72,7 @@ impl ChatArgs {
         if io::stdin().is_terminal() {
             return Err(Failure::new(
                 "invalid_request",
-                "Send a JSON request through stdin or use --provider and a prompt",
+                "Send a JSON request through stdin or pass --provider, --model and a prompt",
             ));
         }
         let mut request = Vec::new();

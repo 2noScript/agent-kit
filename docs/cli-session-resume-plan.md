@@ -75,7 +75,8 @@ Tên repo là `agent-kit`. `agkit` là CLI độc lập để chạy trực ti�
 | `agkit -h` hoặc `agkit --help` | Hiện cú pháp, cờ chung và danh sách lệnh con. |
 | `agkit --version` | In phiên bản binary Agent Kit. |
 | `agkit chat -h` hoặc `agkit chat --help` | Hiện cú pháp và tùy chọn của lệnh chat. |
-| `agkit chat ...` | Chạy một lượt mới hoặc tiếp tục lượt chat bằng `sessionId`. |
+| `agkit chat -p <provider> -m <model> <prompt>` | Chạy một lượt từ terminal. Cần cả `-p` (`--provider`) và `-m` (`--model`). Dùng `--session-id` để tiếp tục phiên. |
+| `agkit chat < request.json` | Chạy một lượt từ JSON qua stdin. Dùng trường `sessionId` để tiếp tục phiên. |
 
 Lệnh và cờ không hợp lệ trả mã thoát khác 0, đưa thông báo chẩn đoán qua stderr và không khởi chạy provider. `--help` và `--version` trả mã thoát 0. Các lệnh con quản lý provider, model hoặc phiên sẽ được chốt khi thiết kế từng tính năng.
 

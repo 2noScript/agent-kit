@@ -4,13 +4,25 @@ Multi-language monorepo for unifying **local AI CLI agents**, **direct HTTP LLM 
 
 ## agkit CLI
 
+During development, use `./agkit.sh` to run the CLI. Cargo rebuilds the debug
+binary when the source changes.
+
+```sh
+./agkit.sh -v
+./agkit.sh chat --help
+./agkit.sh chat -p codex -m "<model-id>" --data-dir ./target/agkit-dev-data "Remember cedar."
+```
+
 Build the Rust executable from the repository root:
 
 ```sh
 cargo build --release --locked --bin agkit
 target/release/agkit --help
-target/release/agkit chat --provider codex "Tell me what we discussed."
+target/release/agkit chat --provider codex --model "<model-id>" "Tell me what we discussed."
 ```
+
+When passing a prompt on the command line, both `--provider` (`-p`) and
+`--model` (`-m`) are required. Use a model ID supported by the selected provider.
 
 An app calls `agkit chat`, writes one JSON request to stdin and closes stdin.
 Stdout is JSONL. An `answer_delta` event contains the answer accumulated so far.
@@ -130,6 +142,7 @@ This repository includes ready-to-use `SKILL.md` guides under [`skills/`](skills
 
 ## Documentation
 
+- [agkit CLI API](docs/cli-api.md) — commands, flags, JSONL events, and exit codes.
 - [Package Directory Standard](docs/package-structure.md) — unified directory layout, naming rules, and checklist for adding new language packages.
 
 ## License
