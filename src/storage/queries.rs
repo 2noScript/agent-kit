@@ -152,8 +152,15 @@ fn open_existing(root: &Path) -> Result<Option<Connection>, Failure> {
             "unsupported_schema",
             "The database does not have an agkit schema version",
         )),
-        (SCHEMA_VERSION, _) => Ok(Some(connection)),
+        (1 | SCHEMA_VERSION, _) => Ok(Some(connection)),
         _ => Err(unsupported_schema()),
+    }
+}
+
+pub fn has_session(root: &Path, id: Uuid) -> Result<bool, Failure> {
+    match open_existing(root)? {
+        Some(connection) => session_exists(&connection, &id.to_string()),
+        None => Ok(false),
     }
 }
 

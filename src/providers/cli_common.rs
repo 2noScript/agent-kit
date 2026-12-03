@@ -144,8 +144,16 @@ pub async fn run_probe_command(
     timeout_dur: Duration,
 ) -> Result<Output, String> {
     let mut cmd = Command::new(binary);
-    cmd.args(args)
-        .env("PATH", augmented_path_env())
+    cmd.args(args);
+    run_cli_capture(cmd, timeout_dur).await
+}
+
+pub(super) async fn run_cli_capture(
+    mut cmd: Command,
+    timeout_dur: Duration,
+) -> Result<Output, String> {
+    let binary = PathBuf::from(cmd.as_std().get_program());
+    cmd.env("PATH", augmented_path_env())
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

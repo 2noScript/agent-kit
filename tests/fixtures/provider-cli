@@ -46,6 +46,21 @@ if [ "$provider" = codex ] && [ "$*" = 'app-server --listen stdio://' ]; then
             *'"method":"thread/start"'*|*'"method":"thread/resume"'*)
                 printf '%s\n' '{"id":2,"result":{"thread":{"id":"thread-fixture"}}}'
                 ;;
+            *'"method":"thread/delete"'*)
+                case "$request" in
+                    *'"threadId":"thread-fixture"'*) ;;
+                    *) exit 2 ;;
+                esac
+                if [ -n "${AGKIT_DELETE_CALLS:-}" ]; then
+                    printf '%s\n' 'codex thread/delete thread-fixture' >> "$AGKIT_DELETE_CALLS"
+                fi
+                if [ "${AGKIT_FIXTURE_MODE:-}" = delete_error ]; then
+                    printf '%s\n' '{"id":2,"error":{"code":-32000,"message":"Permission denied"}}'
+                else
+                    printf '%s\n' '{"id":2,"result":{}}'
+                fi
+                exit 0
+                ;;
             *'"method":"turn/start"'*)
                 printf '%s\n' '{"id":3,"result":{"turn":{"id":"turn-fixture"}}}'
                 printf '%s\n' '{"method":"item/agentMessage/delta","params":{"threadId":"other-thread","turnId":"turn-fixture","itemId":"fake","delta":"Wrong session"}}'
@@ -82,6 +97,23 @@ if [ "$provider" = agy ] && [ "$1" = models ]; then
     esac
     exit 0
 fi
+agy_delete_id=6a26ed54-1498-407b-b006-a818b32f7e31
+if [ "$provider" = agy ] && [ "$1 $2" = 'conversations clean' ]; then
+    [ "$#" -eq 4 ] && [ "$4" = "$agy_delete_id" ] || exit 2
+    printf '%s\n' "agy $*" >> "$AGKIT_DELETE_CALLS"
+    case "$3" in
+        --yes) exit 0 ;;
+        --dry-run)
+            if [ "${AGKIT_FIXTURE_MODE:-}" = agy_active ]; then
+                printf 'Skipped active conversation %s\n' "$4"
+                exit 0
+            fi
+            printf 'Error: conversation "%s" not found\n' "$4" >&2
+            exit 1
+            ;;
+        *) exit 2 ;;
+    esac
+fi
 if [ "$provider" = agy ] && [ "$*" = '-p /quota --output-format json' ]; then
     case "${AGKIT_FIXTURE_MODE:-}" in
         quota_empty) printf '%s\n' '{"groups":[]}' ;;
@@ -96,6 +128,15 @@ if [ "$provider" = opencode ] && [ "$*" = 'stats --json --models --days 1' ]; th
         quota_partial) printf '%s\n' '{"tokens":{"input":0},"cost":0}' ;;
         *) printf '%s\n' '{"sessions":2,"tokens":{"input":150,"output":50},"cost":0.012}' ;;
     esac
+    exit 0
+fi
+if [ "$provider" = opencode ] && [ "$1 $2" = 'session delete' ]; then
+    [ "$#" -eq 3 ] && [ "$3" = ses_fixture ] || exit 2
+    printf '%s\n' "opencode $*" >> "$AGKIT_DELETE_CALLS"
+    if [ "${AGKIT_FIXTURE_MODE:-}" = missing_session ]; then
+        printf '%s\n' 'Session not found' >&2
+        exit 1
+    fi
     exit 0
 fi
 if [ "$provider" = opencode ] && [ "$1" = api ]; then
@@ -128,6 +169,7 @@ case "$provider" in
 esac
 
 mode=${AGKIT_FIXTURE_MODE:-}
+[ "$provider" != agy ] || [ "$mode" != delete_fixture ] || id=$agy_delete_id
 prompt=
 model=
 requested=

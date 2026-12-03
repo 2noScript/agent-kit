@@ -578,6 +578,19 @@ impl AgentProvider for CodexProvider {
         Box::pin(run_cli_login(self.id(), &["login"], stdout))
     }
 
+    fn delete_managed_session<'a>(
+        &'a self,
+        id: &'a str,
+        cwd: &'a Path,
+    ) -> BoxFuture<'a, Result<(), AgentError>> {
+        Box::pin(async move {
+            let binary = resolve_cli_binary(self.id()).ok_or_else(|| {
+                AgentError::not_installed(self.id(), "Codex CLI is not installed")
+            })?;
+            app_server::delete_thread(&binary, cwd, id).await
+        })
+    }
+
     fn inspect_status<'a>(
         &'a self,
         _cfg: &'a AgentProviderConfig,

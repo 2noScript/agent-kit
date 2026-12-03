@@ -12,9 +12,9 @@ use tokio::sync::{mpsc, watch};
 use uuid::Uuid;
 
 use crate::{
-    cli::env_path,
     output::Output,
     protocol::{parse_session_id, supported_effort, ChatRequest, Event, Failure},
+    sessions::profile_key,
     storage::{HistoryTurn, ProviderSession, Store, Turn},
 };
 
@@ -125,31 +125,6 @@ fn validate(request: &mut ChatRequest) -> Result<(), Failure> {
         ));
     }
     Ok(())
-}
-
-fn profile_key(adapter: &dyn AgentProvider) -> Result<String, Failure> {
-    // Preserve the caller's existing CLI login and session files across invocations.
-    // Paths identify the profile; credentials are never copied into agkit's store.
-    let home = env_path("HOME")
-        .or_else(|| env_path("USERPROFILE"))
-        .ok_or_else(|| {
-            Failure::new(
-                "profile_unavailable",
-                "Cannot locate the provider CLI's home directory",
-            )
-        })?;
-    let path = adapter.managed_profile_path(&home).ok_or_else(|| {
-        Failure::new(
-            "profile_unavailable",
-            "The provider has no managed profile path",
-        )
-    })?;
-    path.into_os_string().into_string().map_err(|_| {
-        Failure::new(
-            "profile_unavailable",
-            "The provider profile path is not valid UTF-8",
-        )
-    })
 }
 
 fn assemble_prompt(

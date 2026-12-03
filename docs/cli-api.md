@@ -40,6 +40,7 @@ Khi thêm lệnh, cập nhật cú pháp đầy đủ và rút gọn trong tài 
 | ☑ | `agkit models list --provider <provider>` | `agkit m l -p <provider>` | `{ providerId, models }`. Mỗi model có `id`, `name` và `effortLevels`. |
 | ☑ | `agkit sessions list [--limit <n>] [--cursor <cursor>]` | `agkit s l` | `{ sessions, nextCursor }`. Mỗi phiên có `sessionId`, `createdAtMs` và `updatedAtMs`. |
 | ☑ | `agkit sessions history --session-id <id> [--limit <n>] [--before-sequence <n>]` | `agkit s hist --session-id <id>` | `{ sessionId, turns, nextBeforeSequence }` với các lượt đã kết thúc. |
+| ☑ | `agkit sessions delete --session-id <id> [--yes]` | `agkit s d --session-id <id> [-y]` | Xóa các phiên gốc liên kết và dữ liệu của phiên trong `agkit`. Trả `{ sessionId, deleted }` khi hoàn tất hoặc khi người dùng bỏ qua. |
 | ☑ | `agkit providers status [-p <provider>]` | `agkit p s [-p <provider>]` | `{ providers }` với trạng thái cài đặt và đăng nhập. |
 | ☑ | `agkit providers login -p <provider> [--yes]` | `agkit p log -p <provider> [-y]` | Mở luồng đăng nhập tương tác của CLI gốc. Hỏi xác nhận nếu có thể ghi đè thông tin xác thực. |
 | ☑ | `agkit quota show -p <provider>` | `agkit q s -p <provider>` | `{ providerId, available, checkedAt, items }`. Mỗi dòng quota hoặc số liệu sử dụng có cùng bộ trường. |
@@ -305,6 +306,16 @@ printf '%s\n' '{"mcpServers":{"my-app":{"url":"http://127.0.0.1:4100/mcp"}}}' \
 agkit --json mc s -t codex -n my-app
 ```
 
-### Thiết kế sau
+### Xóa phiên
 
-Thiết kế xóa phiên riêng vì dữ liệu nằm ở SQLite, thư mục làm việc và phiên riêng của provider.
+- Dùng `sessionId` từ `sessions list` hoặc sự kiện `completed`. Khi đã tạo phiên với `--data-dir`, truyền lại cùng thư mục để xóa.
+- Dùng các ID phiên gốc đã lưu và kiểm tra profile tương ứng. Adapter xóa theo ID bằng `thread/delete` của Codex App Server, `opencode session delete` hoặc `agy conversations clean`. Sau khi từng phiên gốc đã được xóa hoặc xác nhận vắng mặt, xóa lịch sử và thư mục làm việc do `agkit` quản lý. [Codex App Server](https://learn.chatgpt.com/docs/app-server) · [OpenCode](https://opencode.ai/docs/cli/commands) · [Antigravity](https://antigravity.google/docs/cli/conversations/)
+- Khi một provider báo lỗi, trả `failed` kèm mã lỗi và tên provider. Lần chạy lại bỏ qua các phiên gốc đã xóa thành công. Trong lúc chờ xóa, `chat` trả `session_deleting`. Lệnh chỉ trả `deleted: true` khi hoàn tất cả phần provider và phần dữ liệu `agkit`.
+- Trên terminal, hỏi `[y/N]`. Nhấn Enter để bỏ qua và trả `deleted: false`. Dùng `-y` hoặc `--yes` để xác nhận trước, kể cả khi gọi từ thư viện. Khi cần xác nhận mà stdin không phải terminal, trả `confirmation_required`.
+- Lấy khóa của phiên trước khi thay đổi dữ liệu. Nếu phiên bận, trả `session_busy`. Nếu ID không tồn tại, trả `unknown_session` như `sessions history`.
+
+```sh
+agkit sessions list
+agkit s d --session-id <id>
+agkit --json s d --session-id <id> -y
+```

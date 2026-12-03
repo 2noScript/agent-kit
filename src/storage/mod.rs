@@ -16,7 +16,7 @@ use crate::protocol::Failure;
 pub use sessions::{HistoryTurn, ProviderSession, Turn};
 
 const DATABASE_FILE: &str = "agkit.sqlite3";
-const SCHEMA_VERSION: i64 = 1;
+const SCHEMA_VERSION: i64 = 2;
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 
 fn unsupported_schema() -> Failure {
@@ -55,32 +55,67 @@ impl Store {
         let version: i64 = transaction
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .map_err(Failure::storage)?;
-        match version {
-            0 => {
-                transaction
-                    .execute_batch(include_str!(
-                        "../../migrations/001_create_session_tables.sql"
-                    ))
-                    .map_err(Failure::storage)?;
-                transaction
-                    .pragma_update(None, "user_version", SCHEMA_VERSION)
-                    .map_err(Failure::storage)?;
-            }
-            SCHEMA_VERSION => {}
-            _ => return Err(unsupported_schema()),
+        if !(0..=SCHEMA_VERSION).contains(&version) {
+            return Err(unsupported_schema());
+        }
+        if version == 0 {
+            transaction
+                .execute_batch(include_str!(
+                    "../../migrations/001_create_session_tables.sql"
+                ))
+                .map_err(Failure::storage)?;
+        }
+        if version < 2 {
+            transaction
+                .execute_batch(include_str!(
+                    "../../migrations/002_create_session_deletions.sql"
+                ))
+                .map_err(Failure::storage)?;
+            transaction
+                .pragma_update(None, "user_version", SCHEMA_VERSION)
+                .map_err(Failure::storage)?;
         }
         transaction.commit().map_err(Failure::storage)?;
         Ok(Self { connection, root })
     }
 
     pub fn working_dir(&self, session_id: Uuid, provider: &str) -> Result<PathBuf, Failure> {
-        let directory = self
-            .root
-            .join("workspaces")
-            .join(session_id.to_string())
-            .join(provider);
+        let directory = self.workspace(session_id).join(provider);
         create_private_dir(&directory).map_err(Failure::storage)?;
         Ok(directory)
+    }
+
+    fn workspace(&self, id: Uuid) -> PathBuf {
+        self.root.join("workspaces").join(id.to_string())
+    }
+
+    pub fn validate_deletion_workspace(&self, id: Uuid) -> Result<(), Failure> {
+        for path in [self.root.join("workspaces"), self.workspace(id)] {
+            match fs::symlink_metadata(path) {
+                Ok(metadata) if metadata.is_dir() => {}
+                Ok(_) => {
+                    return Err(Failure::new(
+                        "storage_error",
+                        "The session workspace path is not a local directory",
+                    ))
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+                Err(error) => return Err(Failure::storage(error)),
+            }
+        }
+        Ok(())
+    }
+
+    pub fn try_lock_session(&self, id: Uuid) -> Result<File, Failure> {
+        let lock = open_private_file(&self.root.join("locks").join(id.to_string()))
+            .map_err(Failure::storage)?;
+        match lock.try_lock() {
+            Ok(()) => Ok(lock),
+            Err(TryLockError::WouldBlock) => {
+                Err(Failure::new("session_busy", "The session is in use"))
+            }
+            Err(TryLockError::Error(error)) => Err(Failure::storage(error)),
+        }
     }
 
     pub async fn lock_session(

@@ -181,6 +181,10 @@ pub fn confirm_login(name: &str, auth_state: Option<ProviderAuthState>) -> Resul
         ) => return Ok(true),
     };
 
+    confirm(&question, "Could not read login confirmation")
+}
+
+pub fn confirm(question: &str, input_error: &str) -> Result<bool, Failure> {
     let stdin = io::stdin();
     if !stdin.is_terminal() {
         return Err(Failure::new(
@@ -198,7 +202,7 @@ pub fn confirm_login(name: &str, auth_state: Option<ProviderAuthState>) -> Resul
         response.clear();
         stdin
             .read_line(&mut response)
-            .map_err(|_| Failure::new("input_unavailable", "Could not read login confirmation"))?;
+            .map_err(|_| Failure::new("input_unavailable", input_error))?;
         match response.trim().to_ascii_lowercase().as_str() {
             "y" | "yes" => return Ok(true),
             "" | "n" | "no" => return Ok(false),
@@ -251,6 +255,16 @@ pub enum SessionsCommand {
         /// Return only turns with a lower sequence number.
         #[arg(long, value_parser = clap::value_parser!(i64).range(1..))]
         before_sequence: Option<i64>,
+    },
+    /// Delete a session and its linked provider sessions.
+    #[command(visible_alias = "d")]
+    Delete {
+        /// Session ID returned by chat.
+        #[arg(long)]
+        session_id: String,
+        /// Confirm deletion without prompting.
+        #[arg(short = 'y', long)]
+        yes: bool,
     },
 }
 

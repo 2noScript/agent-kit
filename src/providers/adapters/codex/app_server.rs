@@ -56,6 +56,13 @@ impl AppServer {
             .map_err(io_error)
     }
 
+    async fn initialize(&mut self) -> Result<(), AgentError> {
+        self.call(1, "initialize", json!({"clientInfo": {
+            "name": env!("CARGO_PKG_NAME"), "title":"Agent Kit", "version": env!("CARGO_PKG_VERSION")
+        }})).await?;
+        self.send(json!({"method":"initialized"})).await
+    }
+
     async fn next_frame(&mut self) -> Result<Value, AgentError> {
         while let Some(line) = self.output.next_line().await.map_err(io_error)? {
             if let Ok(frame) = serde_json::from_str::<Value>(&line) {
@@ -75,7 +82,7 @@ impl AppServer {
                 return Ok(frame);
             }
         }
-        Err(upstream("App Server closed before the turn finished"))
+        Err(upstream("App Server closed before the operation finished"))
     }
 
     async fn call(&mut self, id: u64, method: &str, params: Value) -> Result<Value, AgentError> {
@@ -104,6 +111,19 @@ impl AppServer {
             None => self.next_frame().await,
         }
     }
+}
+
+pub(super) async fn delete_thread(binary: &Path, cwd: &Path, id: &str) -> Result<(), AgentError> {
+    let mut server = AppServer::start(binary, cwd)?;
+    tokio::time::timeout(STARTUP_TIMEOUT, async {
+        server.initialize().await?;
+        server
+            .call(2, "thread/delete", json!({"threadId": id}))
+            .await?;
+        Ok(())
+    })
+    .await
+    .map_err(|_| AgentError::timeout("codex", "Codex session deletion timed out"))?
 }
 
 pub(super) async fn stream_turn(
@@ -195,10 +215,7 @@ async fn start_turn(
     req: &AgentTurnRequest,
     events: &mpsc::UnboundedSender<AgentStreamEvent>,
 ) -> Result<(String, String), AgentError> {
-    server.call(1, "initialize", json!({"clientInfo": {
-        "name": env!("CARGO_PKG_NAME"), "title":"Agent Kit", "version": env!("CARGO_PKG_VERSION")
-    }})).await?;
-    server.send(json!({"method":"initialized"})).await?;
+    server.initialize().await?;
 
     let mut params =
         json!({"cwd":req.working_dir, "approvalPolicy":"never", "sandbox":"workspace-write"});

@@ -13,8 +13,8 @@ use tokio::sync::{mpsc, watch};
 use crate::catalog::cli_provider;
 use crate::mcp_agents;
 use crate::providers::cli_common::{
-    augmented_path_env, compact_summary, fail_cli_turn, require_cli_binary_for_turn, resolve_cli_binary,
-    run_cli_login, run_probe_command, run_streaming_cli,
+    augmented_path_env, compact_summary, fail_cli_turn, require_cli_binary_for_turn,
+    resolve_cli_binary, run_cli_capture, run_cli_login, run_probe_command, run_streaming_cli,
 };
 use crate::providers::provider::AgentProvider;
 use crate::providers::types::{
@@ -58,6 +58,7 @@ pub(crate) async fn verify_session(id: &str, cwd: &Path) -> Result<(), AgentErro
 
 fn validate_session_id(id: &str) -> Result<(), AgentError> {
     if id.is_empty()
+        || id.starts_with('-')
         || !id
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
@@ -267,6 +268,38 @@ impl AgentProvider for OpenCodeProvider {
 
     fn login(&self, stdout: Stdio) -> BoxFuture<'_, Result<(), AgentError>> {
         Box::pin(run_cli_login(self.id(), &["auth", "login"], stdout))
+    }
+
+    fn delete_managed_session<'a>(
+        &'a self,
+        id: &'a str,
+        cwd: &'a Path,
+    ) -> BoxFuture<'a, Result<(), AgentError>> {
+        Box::pin(async move {
+            validate_session_id(id)?;
+            let binary = resolve_cli_binary(self.id()).ok_or_else(|| {
+                AgentError::not_installed(self.id(), "OpenCode CLI is not installed")
+            })?;
+            let mut cmd = Command::new(binary);
+            cmd.current_dir(cwd).args(["session", "delete", id]);
+            let output = run_cli_capture(cmd, Duration::from_secs(20))
+                .await
+                .map_err(|error| AgentError::from_cli_message(self.id(), &error))?;
+            if output.status.success() {
+                return Ok(());
+            }
+            if let Err(error) = verify_session(id, cwd).await {
+                if error.code == crate::AgentErrorCode::NotFound {
+                    return Ok(());
+                }
+            }
+            let message = format!(
+                "{} {}",
+                String::from_utf8_lossy(&output.stderr),
+                String::from_utf8_lossy(&output.stdout)
+            );
+            Err(AgentError::from_cli_message(self.id(), &message))
+        })
     }
 
     fn inspect_status<'a>(

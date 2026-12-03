@@ -76,6 +76,20 @@ pub trait AgentProvider: Send + Sync {
         None
     }
 
+    /// Delete a saved session by its native ID, or succeed if it already disappeared.
+    fn delete_managed_session<'a>(
+        &'a self,
+        _id: &'a str,
+        _cwd: &'a Path,
+    ) -> BoxFuture<'a, Result<(), AgentError>> {
+        Box::pin(async move {
+            Err(AgentError::invalid_request(
+                "This provider does not support managed session deletion",
+            )
+            .with_provider(self.id()))
+        })
+    }
+
     /// Return unified quota/usage telemetry (always returns `AgentQuotaSnapshot`, with `available: false` when absent).
     fn inspect_quota<'a>(
         &'a self,

@@ -8,7 +8,7 @@ use serde::Serialize;
 
 use crate::protocol::{
     write_json_line, Event, Failure, HistoryPage, LoginResult, ModelList, ProviderList,
-    ProviderStatuses, QuotaReport, SessionPage,
+    ProviderStatuses, QuotaReport, SessionDeletion, SessionPage,
 };
 
 pub struct Output<W> {
@@ -330,6 +330,20 @@ impl WriteText for SessionPage {
             writeln!(output, "Next page: --cursor {cursor}")?;
         }
         Ok(())
+    }
+}
+
+impl WriteText for SessionDeletion {
+    fn write_text(&self, output: &mut impl Write) -> io::Result<()> {
+        if self.deleted {
+            writeln!(
+                output,
+                "Deleted session {} and its linked provider sessions.",
+                self.session_id
+            )
+        } else {
+            writeln!(output, "Kept session {}.", self.session_id)
+        }
     }
 }
 

@@ -322,6 +322,29 @@ fn require_agy_binary() -> Result<PathBuf, AgentError> {
     })
 }
 
+fn agy_conversation_missing(output: &std::process::Output, missing: &str) -> bool {
+    [&output.stderr, &output.stdout].iter().any(|bytes| {
+        String::from_utf8_lossy(bytes).lines().any(|line| {
+            let line = line.trim();
+            line.strip_prefix("Error: ").unwrap_or(line) == missing
+        })
+    })
+}
+
+async fn run_agy_conversation_clean(
+    binary: &Path,
+    id: &str,
+    flag: &str,
+) -> Result<std::process::Output, AgentError> {
+    run_probe_command(
+        binary,
+        &["conversations", "clean", flag, id],
+        Duration::from_secs(20),
+    )
+    .await
+    .map_err(|error| AgentError::from_cli_message("antigravity", &error))
+}
+
 async fn fetch_agy_models(binary: &Path) -> Result<Vec<AgentModelOption>, AgentError> {
     load_agy_catalog(binary, true)
         .await
@@ -730,6 +753,49 @@ impl AgentProvider for AntigravityProvider {
 
     fn login(&self, stdout: Stdio) -> BoxFuture<'_, Result<(), AgentError>> {
         Box::pin(run_cli_login(self.id(), &["acp", "--login"], stdout))
+    }
+
+    fn delete_managed_session<'a>(
+        &'a self,
+        id: &'a str,
+        _cwd: &'a Path,
+    ) -> BoxFuture<'a, Result<(), AgentError>> {
+        Box::pin(async move {
+            let parsed = uuid::Uuid::parse_str(id).map_err(|_| {
+                AgentError::invalid_request("Expected a full Antigravity conversation UUID")
+            })?;
+            if !id.eq_ignore_ascii_case(&parsed.to_string()) {
+                return Err(AgentError::invalid_request(
+                    "Expected a full Antigravity conversation UUID",
+                ));
+            }
+            let binary = require_agy_binary()?;
+            let missing = format!("conversation \"{id}\" not found");
+            let deletion = run_agy_conversation_clean(&binary, id, "--yes").await?;
+            if agy_conversation_missing(&deletion, &missing) {
+                return Ok(());
+            }
+            if !deletion.status.success() {
+                return Err(AgentError::from_cli_message(
+                    self.id(),
+                    &String::from_utf8_lossy(&deletion.stderr),
+                ));
+            }
+            let preview = run_agy_conversation_clean(&binary, id, "--dry-run").await?;
+            if agy_conversation_missing(&preview, &missing) {
+                return Ok(());
+            }
+            if !preview.status.success() {
+                return Err(AgentError::from_cli_message(
+                    self.id(),
+                    &String::from_utf8_lossy(&preview.stderr),
+                ));
+            }
+            Err(AgentError::upstream(
+                self.id(),
+                "Antigravity did not remove the conversation",
+            ))
+        })
     }
 
     fn inspect_status<'a>(

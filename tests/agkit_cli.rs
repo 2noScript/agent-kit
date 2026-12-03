@@ -1173,6 +1173,7 @@ fn advertises_short_commands_at_each_level() {
             ("agkit mcp remove", "agkit mc r"),
             ("agkit sessions list", "agkit s l"),
             ("agkit sessions history", "agkit s hist"),
+            ("agkit sessions delete", "agkit s d"),
         ] {
             assert!(
                 shortcuts.lines().any(|line| {
@@ -1224,6 +1225,114 @@ fn advertises_short_commands_at_each_level() {
             assert!(help.contains(fragment), "{help}");
         }
     }
+}
+
+#[test]
+fn deletes_linked_provider_sessions_and_retries_only_unfinished_work() {
+    let f = Fixture::new();
+    let init = terminal(
+        f.chat(request(None, "agy", "m", "one"), "delete_fixture"),
+        true,
+    );
+    let id = init["sessionId"].as_str().unwrap();
+    for provider in ["codex", "opencode"] {
+        terminal(f.chat(request(Some(id), provider, "m", "two"), ""), true);
+    }
+    let calls = f.root.join("deletions.log");
+    let workspace = f.root.join("data/workspaces").join(id);
+    fs::write(workspace.join("keep-until-deleted"), "fixture").unwrap();
+    let delete = |options: &[&str], mode: &str| {
+        f.json_command()
+            .args(["s", "d", "--session-id", id])
+            .args(options)
+            .env("AGKIT_DELETE_CALLS", &calls)
+            .env("AGKIT_FIXTURE_MODE", mode)
+            .output()
+            .unwrap()
+    };
+    assert_eq!(
+        read_json(delete(&[], ""), 1)["code"],
+        "confirmation_required"
+    );
+    assert!(!calls.exists());
+    let changed_profile = f
+        .json_command()
+        .args(["sessions", "delete", "--session-id", id, "--yes"])
+        .env("CODEX_HOME", f.root.join("different-profile"))
+        .env("AGKIT_DELETE_CALLS", &calls)
+        .output()
+        .unwrap();
+    assert_eq!(read_json(changed_profile, 1)["code"], "profile_mismatch");
+    assert!(!calls.exists());
+
+    let lock_path = f.root.join("data/locks").join(id);
+    let lock = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(lock_path)
+        .unwrap();
+    lock.try_lock().unwrap();
+    assert_eq!(read_json(delete(&["-y"], ""), 1)["code"], "session_busy");
+    assert!(!calls.exists());
+    drop(lock);
+
+    let active = read_json(delete(&["-y"], "agy_active"), 1);
+    assert!(active["message"].as_str().unwrap().contains("agy"));
+    let failure = read_json(delete(&["-y"], "delete_error"), 1);
+    assert_eq!(failure["type"], "failed");
+    assert_eq!(failure["code"], "permission_denied");
+    assert!(failure["message"].as_str().unwrap().contains("codex"));
+    assert!(workspace.join("keep-until-deleted").exists());
+    let db = f.database();
+    let mappings = || {
+        let mut statement = db.prepare("SELECT provider_id FROM provider_sessions WHERE session_id = ?1 ORDER BY provider_id").unwrap();
+        statement
+            .query_map([id], |row| row.get::<_, String>(0))
+            .unwrap()
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .unwrap()
+    };
+    assert_eq!(mappings(), ["codex", "opencode"]);
+    assert_eq!(
+        terminal(
+            f.chat(request(Some(id), "opencode", "m", "stay deleted"), ""),
+            false
+        )["code"],
+        "session_deleting"
+    );
+
+    assert_eq!(
+        read_json(delete(&["--yes"], "missing_session"), 0),
+        json!({"sessionId":id,"deleted":true})
+    );
+    assert!(!workspace.exists());
+    assert!(mappings().is_empty());
+    for table in ["sessions", "turns", "session_deletions"] {
+        let count: i64 = db
+            .query_row(
+                &format!("SELECT count(*) FROM {table} WHERE session_id = ?1"),
+                [id],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(count, 0);
+    }
+    assert_eq!(read_json(delete(&["-y"], ""), 1)["code"], "unknown_session");
+    assert_eq!(
+        fs::read_to_string(calls)
+            .unwrap()
+            .lines()
+            .collect::<Vec<_>>(),
+        [
+            "agy conversations clean --yes 6a26ed54-1498-407b-b006-a818b32f7e31",
+            "agy conversations clean --dry-run 6a26ed54-1498-407b-b006-a818b32f7e31",
+            "agy conversations clean --yes 6a26ed54-1498-407b-b006-a818b32f7e31",
+            "agy conversations clean --dry-run 6a26ed54-1498-407b-b006-a818b32f7e31",
+            "codex thread/delete thread-fixture",
+            "codex thread/delete thread-fixture",
+            "opencode session delete ses_fixture",
+        ]
+    );
 }
 
 #[test]

@@ -5,6 +5,7 @@ mod discovery;
 mod mcp;
 mod output;
 mod protocol;
+mod sessions;
 mod storage;
 
 use std::{io, process::ExitCode};
@@ -96,6 +97,24 @@ async fn main() -> ExitCode {
                             before_sequence,
                         )?;
                         output.query(&result)
+                    }
+                    SessionsCommand::Delete { session_id, yes } => {
+                        let id = protocol::parse_session_id(&session_id)?;
+                        if !storage::queries::has_session(&directory, id)? {
+                            return Err(Failure::unknown_session());
+                        }
+                        let confirmed = yes || cli::confirm(
+                            &format!("Permanently delete session {id} and its linked provider sessions?"),
+                            "Could not read deletion confirmation",
+                        )?;
+                        if confirmed {
+                            tokio::select! {
+                                biased;
+                                _ = stop_signal() => return Err(Failure::new("cancelled", "Session deletion was cancelled")),
+                                result = sessions::delete(&directory, id) => result?,
+                            }
+                        }
+                        output.query(&protocol::SessionDeletion { session_id: id.to_string(), deleted: confirmed })
                     }
                 }
             }

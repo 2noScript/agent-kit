@@ -129,6 +129,13 @@ pub struct SessionSummary {
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct SessionDeletion {
+    pub session_id: String,
+    pub deleted: bool,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct HistoryPage {
     pub session_id: String,
     pub turns: Vec<FinishedTurn>,

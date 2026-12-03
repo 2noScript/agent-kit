@@ -1,3 +1,5 @@
+use std::{fs, io::ErrorKind};
+
 use chrono::Utc;
 use rusqlite::{params, OptionalExtension, TransactionBehavior};
 use serde::Serialize;
@@ -15,6 +17,12 @@ pub struct ProviderSession {
     pub id: String,
     pub profile_key: String,
     pub last_completed_sequence: i64,
+}
+
+pub struct PendingProviderDeletion {
+    pub provider_id: String,
+    pub session_id: String,
+    pub profile_key: String,
 }
 
 #[derive(Serialize)]
@@ -95,6 +103,20 @@ impl Store {
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(Failure::storage)?;
+        if !new
+            && tx
+                .query_row(
+                    "SELECT EXISTS (SELECT 1 FROM session_deletions WHERE session_id = ?1)",
+                    [&session_id],
+                    |row| row.get::<_, bool>(0),
+                )
+                .map_err(Failure::storage)?
+        {
+            return Err(Failure::new(
+                "session_deleting",
+                "This session has a pending deletion. Run sessions delete again to finish it",
+            ));
+        }
         if new {
             tx.execute(
                 "INSERT INTO sessions (session_id, created_at_ms, updated_at_ms) VALUES (?1, ?2, ?2)",
@@ -135,6 +157,67 @@ impl Store {
 
     pub fn exists(&self, id: Uuid) -> Result<bool, Failure> {
         session_exists(&self.connection, &id.to_string())
+    }
+
+    pub fn providers_pending_deletion(
+        &self,
+        id: Uuid,
+    ) -> Result<Vec<PendingProviderDeletion>, Failure> {
+        let mut statement = self
+            .connection
+            .prepare(
+                "SELECT provider_id, provider_session_id, profile_key FROM provider_sessions
+             WHERE session_id = ?1 ORDER BY provider_id",
+            )
+            .map_err(Failure::storage)?;
+        let rows = statement
+            .query_map([id.to_string()], |row| {
+                Ok(PendingProviderDeletion {
+                    provider_id: row.get(0)?,
+                    session_id: row.get(1)?,
+                    profile_key: row.get(2)?,
+                })
+            })
+            .map_err(Failure::storage)?;
+        rows.collect::<rusqlite::Result<_>>()
+            .map_err(Failure::storage)
+    }
+
+    pub fn begin_deletion(&self, id: Uuid) -> Result<(), Failure> {
+        self.connection
+            .execute(
+                "INSERT INTO session_deletions (session_id) VALUES (?1) ON CONFLICT DO NOTHING",
+                [id.to_string()],
+            )
+            .map_err(Failure::storage)?;
+        Ok(())
+    }
+
+    pub fn mark_provider_deleted(&self, id: Uuid, provider: &str) -> Result<(), Failure> {
+        self.connection
+            .execute(
+                "DELETE FROM provider_sessions WHERE session_id = ?1 AND provider_id = ?2",
+                params![id.to_string(), provider],
+            )
+            .map_err(Failure::storage)?;
+        Ok(())
+    }
+
+    pub fn finish_deletion(&self, id: Uuid) -> Result<(), Failure> {
+        self.validate_deletion_workspace(id)?;
+        match fs::remove_dir_all(self.workspace(id)) {
+            Err(error) if error.kind() != ErrorKind::NotFound => {
+                return Err(Failure::storage(error));
+            }
+            _ => {}
+        }
+        self.connection
+            .execute(
+                "DELETE FROM sessions WHERE session_id = ?1",
+                [id.to_string()],
+            )
+            .map_err(Failure::storage)?;
+        Ok(())
     }
 
     pub fn complete(
