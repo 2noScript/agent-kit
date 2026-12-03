@@ -22,14 +22,12 @@ agkit [cờ chung] [nhóm] <lệnh> [cờ của lệnh] [đối số]
 
 Khi thêm lệnh, cập nhật cú pháp đầy đủ và rút gọn trong tài liệu này. Kiểm tra hai cách gọi cho kết quả tương đương và tên ngắn xuất hiện trong `--help` ở đúng cấp.
 
-## Tích hợp từ các package ngôn ngữ
+## Tích hợp qua CLI
 
-Các package TypeScript và Python gọi binary `agkit` để dùng API CLI. Package đóng gói đầu vào, gọi tiến trình và đọc kết quả. Rust xử lý catalog, adapter, phiên chat và cấu hình MCP.
+Ứng dụng ở bất kỳ ngôn ngữ nào có thể gọi binary `agkit`. Ứng dụng đóng gói đầu vào, gọi tiến trình và đọc kết quả. Rust xử lý adapter, phiên chat, cấu hình MCP và nhúng trực tiếp [catalog duy nhất](../src/catalog.json).
 
 - Gửi một đối tượng JSON của `chat` qua stdin rồi đóng stdin. Với `--json`, đọc từng sự kiện JSONL và kết thúc lượt ở `completed` hoặc `failed`.
 - Với API tra cứu, đọc một đối tượng JSON từ stdout khi dùng `--json`. Với `mcp install --json-input`, gửi một đối tượng cấu hình qua stdin. Dùng mã thoát để nhận biết kết quả thực thi.
-- [ ] Chuyển các package sang gọi `agkit` qua hợp đồng CLI, giữ chữ ký API SDK trong quá trình chuyển đổi.
-- [ ] Sau khi các package đã lấy dữ liệu qua `agkit`, để `specs/catalog.json` là file catalog duy nhất trong mã nguồn. Bản build Rust nhúng trực tiếp file này. Bỏ các bản sao catalog và bước đồng bộ sau khi các package đã chuyển xong.
 
 ## Lệnh
 

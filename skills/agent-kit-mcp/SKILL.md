@@ -1,18 +1,18 @@
 ---
 name: agent-kit-mcp
-description: Discover local AI coding clients and register, check, overwrite, or uninstall MCP servers across 15 supported tools using agent-kit's mcp_agents API.
+description: Discover local AI coding clients and register, check, overwrite, or uninstall MCP servers across 16 supported tools using agent-kit's mcp_agents API.
 ---
 
 # agent-kit MCP Registration Guide
 
-Use `AgentClient`'s MCP helpers to detect local AI IDEs/CLIs and write your app's MCP server configuration in their native format (JSON, JSONC, TOML, or YAML) without hand-rolling config parsers.
+Use `agkit mcp` or the Rust `AgentClient` MCP methods to detect local clients and write their native configuration.
 
 ## 1. Supported Target Client IDs
 
-All canonical MCP agent IDs are defined in `specs/catalog.json`:
-`claude-desktop`, `claude-code`, `cursor`, `vscode`, `zed`, `cline-cli`, `cline`, `codex`, `gemini-cli`, `github-copilot-cli`, `goose`, `antigravity`, `opencode`, `grok-cli`, `mcporter`.
+All canonical MCP agent IDs are defined in `src/catalog.json`:
+`claude-desktop`, `claude-code`, `cursor`, `vscode`, `zed`, `cline-cli`, `cline`, `codex`, `gemini-cli`, `github-copilot-cli`, `goose`, `antigravity`, `agy`, `opencode`, `grok-cli`, `mcporter`.
 
-Never invent aliases—unknown client IDs fail fast (`AgentErrorCode::NotFound` in Rust; descriptive errors in TS/Python).
+Use `agy` for Antigravity CLI and `antigravity` for Antigravity Editor. The CLI rejects unknown IDs.
 
 ## 2. Standard Input Schema (`.mcp.json`)
 
@@ -38,14 +38,23 @@ Pass a single standard JSON object shaped `{ "mcpServers": { "<server-name>": ..
 }
 ```
 
-## 3. Lifecycle Methods on `AgentClient`
+## 3. CLI and Rust Commands
 
-| Action | Rust | TypeScript | Python |
-| --- | --- | --- | --- |
-| List detected clients & connection status | `client.list_mcp_agents()` | `client.listMcpAgents()` | `client.list_mcp_agents()` |
-| Check if a server key is installed | `client.has_mcp_server(agent_id, Some("my-app"))` | `client.hasMcpServer(agentId, 'my-app')` | `client.has_mcp_server(agent_id, "my-app")` |
-| Install or overwrite server entry | `client.install_mcp_server(agent_id, &cfg)` | `client.installMcpServer(agentId, cfg)` | `client.install_mcp_server(agent_id, cfg)` |
-| Remove a server entry | `client.uninstall_mcp_server(agent_id, Some("my-app"))` | `client.uninstallMcpServer(agentId, 'my-app')` | `client.uninstall_mcp_server(agent_id, "my-app")` |
+```sh
+agkit mcp list
+agkit --json mcp status -t codex -n my-app
+agkit mcp install -t codex -f .mcp.json
+agkit mcp remove -t codex -n my-app
+```
+
+Use `--json-input` to read the configuration from stdin and `--replace` to overwrite a conflicting entry.
+
+| Action | Rust |
+| --- | --- |
+| List detected clients & connection status | `client.list_mcp_agents()` |
+| Check if a server key is installed | `client.has_mcp_server(agent_id, Some("my-app"))` |
+| Install or overwrite server entry | `client.install_mcp_server(agent_id, &cfg)` |
+| Remove a server entry | `client.uninstall_mcp_server(agent_id, Some("my-app"))` |
 
 ## 4. Handling Overwrites & Errors
 

@@ -4,27 +4,22 @@ Read [docs/package-structure.md](docs/package-structure.md) before modifying lay
 
 ## Repository Layout
 
-- `specs/catalog.json` — single source of truth for providers, binaries, OS paths, and MCP client targets.
-- `scripts/sync-catalog.sh` — syncs `specs/catalog.json` into all language packages (`--check` verifies parity).
+- `src/catalog.json` — source of truth for providers, binaries, OS paths, and MCP client targets, embedded by the Rust crate.
 - `Cargo.toml`, `src/`, `migrations/` and `tests/` — Rust library and the `agkit` binary.
-- `packages/typescript/` and `packages/python/` — legacy SDKs. New managed chat logic belongs in Rust only.
 - `skills/` — installable `SKILL.md` guides (`agent-kit`, `agent-kit-mcp`, `agent-kit-contributing`).
 
 ## Core Engineering Rules
 
-- **Managed chat through agkit**: implement storage and provider orchestration once in Rust. Clients use the same JSON CLI contract. Preserve the legacy AgentClient contract during migration.
+- **Managed chat through agkit**: implement storage and provider orchestration once in Rust. External integrations use the JSON CLI contract. Preserve the Rust `AgentClient` contract.
 - **Zero aliases, zero fallback**: support only canonical provider IDs (`claude-code`, `codex`, `antigravity`, `opencode`, `gemini-cli`, `grok-cli`, `custom`) and canonical MCP client IDs; fail fast on unknown IDs or invalid payloads.
 - **Session propagation**: use `session_id` / `sessionId` (`X-Session-Id` header on HTTP `custom`, resume flags on CLIs); do not duplicate `session_id` in JSON request bodies.
-- **Structured errors (`AgentError`)**: never drop non-2xx HTTP bodies; parse server error `message` + `code` via `AgentError` and always emit a normalized `failed` / `Failed` / `FailedEvent` on pre-stream or in-stream turn failures.
-- **Catalog changes**: edit `specs/catalog.json` only, then run `./scripts/sync-catalog.sh`.
+- **Structured errors (`AgentError`)**: retain non-2xx HTTP bodies and parse the server's `message` and `code`. Emit `AgentStreamEvent::Failed` in Rust and `failed` in CLI JSON for pre-stream and in-stream turn failures.
+- **Catalog changes**: edit `src/catalog.json` directly. Run the Rust tests to verify the embedded catalog.
 
 ## Verification
 
 Run from `agent-kit/`:
 
 ```bash
-./scripts/sync-catalog.sh --check
-cargo test
-(cd packages/typescript && bun test && bun run build)
-PYTHONPATH=packages/python/src packages/python/.venv/bin/python -m unittest discover -s packages/python/tests -v
+cargo test --locked
 ```
