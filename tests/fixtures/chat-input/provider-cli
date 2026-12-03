@@ -1,0 +1,83 @@
+#!/bin/sh
+set -eu
+
+case "${0##*/}:$*" in
+    'agy:models')
+        printf 'fixture-low\tFixture (Low)\n'
+        ;;
+    'agy:acp')
+        while IFS= read -r request; do
+            id=$(printf '%s' "$request" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+            case "$request" in
+                *'"method":"initialize"'*)
+                    case "$request" in
+                        *'"clientCapabilities":{"elicitation":{"form":{}}}'*) result='{"protocolVersion":1}' ;;
+                        *) exit 2 ;;
+                    esac
+                    ;;
+                *'"method":"session/new"'*) result='{"sessionId":"agy-input-fixture"}' ;;
+                *'"method":"session/set_config_option"'*) result='{"configOptions":[]}' ;;
+                *'"method":"session/prompt"'*)
+                    turn_id="$id"
+                    printf '%s\n' '{"jsonrpc":"2.0","id":"1","method":"elicitation/create","params":{"sessionId":"agy-input-fixture","mode":"form","message":"The agent has a question.","requestedSchema":{"type":"object","properties":{"q1":{"type":"string","title":"Tree","oneOf":[{"const":"1","title":"Cedar"},{"const":"2","title":"Oak"}]},"q2":{"type":"string","title":"Nickname","oneOf":[{"const":"1","title":"Alex"},{"const":"2","title":"Sam"}]},"q2_other":{"type":"string","title":"Other"}}}}}'
+                    continue
+                    ;;
+                *'"id":"1"'*)
+                    case "$request" in
+                        *'"result":{"action":"accept","content":{"q1":"2","q2_other":"Mai Anh"}}'*) ;;
+                        *) exit 2 ;;
+                    esac
+                    printf '%s\n' '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"agy-input-fixture","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Oak, Mai Anh"}}}}'
+                    printf '{"jsonrpc":"2.0","id":%s,"result":{"stopReason":"end_turn","usage":{}}}\n' "$turn_id"
+                    exit 0
+                    ;;
+                *) exit 2 ;;
+            esac
+            printf '{"jsonrpc":"2.0","id":%s,"result":%s}\n' "$id" "$result"
+        done
+        exit 1
+        ;;
+    'opencode:serve --hostname 127.0.0.1 --port 0')
+        printf 'server listening on %s\n' "$AGKIT_TEST_OPENCODE_URL"
+        exec sleep 25
+        ;;
+    'codex:app-server --listen stdio:// --enable default_mode_request_user_input')
+        while IFS= read -r request; do
+            case "$request" in
+                *'"method":"initialize"'*)
+                    case "$request" in
+                        *'"experimentalApi":true'*) printf '%s\n' '{"id":1,"result":{}}' ;;
+                        *) exit 2 ;;
+                    esac
+                    ;;
+                *'"method":"thread/start"'*)
+                    printf '%s\n' '{"id":2,"result":{"thread":{"id":"thread-fixture"}}}'
+                    ;;
+                *'"method":"turn/start"'*)
+                    question='{"id":"tree","header":"Tree","question":"Pick a tree","options":[{"label":"Cedar","description":"Choose Cedar"},{"label":"Oak","description":"Choose Oak"}]}'
+                    if [ "$AGKIT_TEST_QUESTIONS" = two ]; then
+                        question="$question,"'{"id":"nickname","header":"Nickname","question":"What should I call you?","options":null}'
+                    fi
+                    if [ "$AGKIT_TEST_QUESTIONS" = secret ]; then
+                        question='{"id":"token","header":"Token","question":"Enter your token","isSecret":true}'
+                    fi
+                    # A native server request can arrive before the turn/start response.
+                    printf '{"id":"native-input","method":"item/tool/requestUserInput","params":{"threadId":"thread-fixture","turnId":"turn-fixture","questions":[%s]}}\n' "$question"
+                    printf '%s\n' '{"id":3,"result":{"turn":{"id":"turn-fixture"}}}'
+                    ;;
+                *'"id":"native-input"'*)
+                    case "$AGKIT_TEST_QUESTIONS:$request" in
+                        'one:{"id":"native-input","result":{"answers":{"tree":{"answers":["Cedar"]}}}}') ;;
+                        'two:{"id":"native-input","result":{"answers":{"nickname":{"answers":["Mai Anh"]},"tree":{"answers":["Oak"]}}}}') ;;
+                        *) exit 2 ;;
+                    esac
+                    printf '%s\n' '{"method":"item/agentMessage/delta","params":{"threadId":"thread-fixture","turnId":"turn-fixture","itemId":"item-fixture","delta":"received"}}'
+                    printf '%s\n' '{"method":"turn/completed","params":{"threadId":"thread-fixture","turn":{"id":"turn-fixture","status":"completed"}}}'
+                    exit 0
+                    ;;
+            esac
+        done
+        exit 1
+        ;;
+    *) exit 2 ;;
+esac

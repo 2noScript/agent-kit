@@ -7,8 +7,10 @@ use std::{
 
 use agent_kit::providers::types::ProviderAuthState;
 use clap::{Arg, ArgAction, Args, Parser, Subcommand};
+use serde::de::DeserializeOwned;
+use uuid::Uuid;
 
-use crate::protocol::{ChatRequest, Failure, Provider};
+use crate::protocol::{ChatRequest, Failure, InputAnswerRequest, InputReply, Provider};
 
 pub(crate) const MAX_REQUEST_BYTES: u64 = 1024 * 1024;
 
@@ -64,7 +66,7 @@ pub enum Command {
     /// Run one turn. With no arguments, read the request as JSON from stdin.
     #[command(
         visible_alias = "c",
-        override_usage = "agkit chat [OPTIONS] --provider <PROVIDER> --model <MODEL> <PROMPT>\n       agkit chat [OPTIONS] < request.json\n       agkit chat steer --session-id <ID> [--turn-id <ID>] <PROMPT>"
+        override_usage = "agkit chat [OPTIONS] --provider <PROVIDER> --model <MODEL> <PROMPT>\n       agkit chat [OPTIONS] < request.json\n       agkit chat steer --session-id <ID> [--turn-id <ID>] <PROMPT>\n       agkit chat answer --request-id <ID> <ANSWER>\n       agkit chat answer [--request-id <ID>] --stdin"
     )]
     Chat(ChatArgs),
     /// Discover providers supported by chat.
@@ -293,6 +295,9 @@ pub struct ChatArgs {
     /// Stream and allow steering from another agkit process.
     #[arg(long)]
     pub steerable: bool,
+    /// Stream and allow the provider to ask for user input.
+    #[arg(long)]
+    interactive: bool,
     #[arg(requires = "provider")]
     prompt: Option<String>,
     #[command(subcommand)]
@@ -311,6 +316,22 @@ pub enum ChatCommand {
         turn_id: Option<String>,
         prompt: String,
     },
+    /// Answer a pending input request from an interactive turn.
+    #[command(
+        visible_alias = "a",
+        override_usage = "agkit chat answer [OPTIONS] --request-id <ID> <ANSWER>\n       agkit chat answer [OPTIONS] [--request-id <ID>] --stdin"
+    )]
+    Answer {
+        /// Request ID from input_required. May be supplied in JSON with --stdin.
+        #[arg(long, required_unless_present = "stdin")]
+        request_id: Option<String>,
+        /// Read a JSON object with requestId and answers from stdin.
+        #[arg(long, conflicts_with = "answer")]
+        stdin: bool,
+        /// Answer to a single question.
+        #[arg(required_unless_present = "stdin")]
+        answer: Option<String>,
+    },
 }
 
 impl ChatArgs {
@@ -324,37 +345,61 @@ impl ChatArgs {
                 model: Some(model),
                 effort: self.effort,
                 prompt,
+                interactive: self.interactive,
             });
         }
-        if io::stdin().is_terminal() {
-            return Err(Failure::new(
-                "invalid_request",
-                "Send a JSON request through stdin or pass --provider, --model and a prompt",
-            ));
-        }
-        let mut request = Vec::new();
-        io::stdin()
-            .lock()
-            .take(MAX_REQUEST_BYTES + 1)
-            .read_to_end(&mut request)
-            .map_err(|_| Failure::new("invalid_request", "Could not read JSON from stdin"))?;
-        if request.len() as u64 > MAX_REQUEST_BYTES {
-            return Err(Failure::new(
-                "invalid_request",
-                "JSON request exceeds 1 MiB",
-            ));
-        }
-        serde_json::from_slice(&request).map_err(|err| {
-            Failure::new(
-                "invalid_request",
-                format!(
-                    "Invalid chat request at line {}, column {}",
-                    err.line(),
-                    err.column()
-                ),
-            )
-        })
+        let mut request: ChatRequest = read_json(
+            "chat request",
+            "Send a JSON request through stdin or pass --provider, --model and a prompt",
+        )?;
+        request.interactive |= self.interactive;
+        Ok(request)
     }
+}
+
+pub fn answer_request(
+    request_id: Option<String>,
+    answer: Option<String>,
+) -> Result<(Uuid, InputReply), Failure> {
+    let (id, reply) = match answer {
+        Some(answer) => (request_id, InputReply::Text(answer)),
+        None => {
+            let request: InputAnswerRequest = read_json("chat answer", "Pipe the JSON answer to --stdin")?;
+            if request_id.is_some() && request.request_id.is_some() {
+                return Err(Failure::new(
+                    "invalid_request",
+                    "Supply the request ID in either --request-id or JSON requestId",
+                ));
+            }
+            (request_id.or(request.request_id), InputReply::Answers(request.answers))
+        }
+    };
+    let id = id
+        .as_deref()
+        .and_then(|id| Uuid::parse_str(id).ok())
+        .ok_or_else(|| Failure::new("invalid_request", "Expected a request ID from input_required"))?;
+    Ok((id, reply))
+}
+
+fn read_json<T: DeserializeOwned>(label: &str, terminal_message: &str) -> Result<T, Failure> {
+    if io::stdin().is_terminal() {
+        return Err(Failure::new("invalid_request", terminal_message));
+    }
+    let mut request = Vec::new();
+    io::stdin()
+        .lock()
+        .take(MAX_REQUEST_BYTES + 1)
+        .read_to_end(&mut request)
+        .map_err(|_| Failure::new("invalid_request", "Could not read JSON from stdin"))?;
+    if request.len() as u64 > MAX_REQUEST_BYTES {
+        return Err(Failure::new("invalid_request", "JSON request exceeds 1 MiB"));
+    }
+    serde_json::from_slice(&request).map_err(|err| {
+        Failure::new(
+            "invalid_request",
+            format!("Invalid {label} at line {}, column {}", err.line(), err.column()),
+        )
+    })
 }
 
 pub fn data_dir(explicit: Option<PathBuf>) -> Result<PathBuf, Failure> {

@@ -152,7 +152,7 @@ fn open_existing(root: &Path) -> Result<Option<Connection>, Failure> {
             "unsupported_schema",
             "The database does not have an agkit schema version",
         )),
-        (1 | 2 | SCHEMA_VERSION, _) => Ok(Some(connection)),
+        (1..=SCHEMA_VERSION, _) => Ok(Some(connection)),
         _ => Err(unsupported_schema()),
     }
 }

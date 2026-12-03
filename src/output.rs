@@ -7,7 +7,7 @@ use chrono::{DateTime, Local, Utc};
 use serde::Serialize;
 
 use crate::protocol::{
-    write_json_line, Event, Failure, HistoryPage, LoginResult, ModelList, ProviderList,
+    write_json_line, Event, Failure, HistoryPage, InputResult, LoginResult, ModelList, ProviderList,
     ProviderStatuses, QuotaReport, SessionDeletion, SessionPage, SteerResult,
 };
 
@@ -30,6 +30,10 @@ impl<W: Write> Output<W> {
         if !self.json {
             self.streamed_text = Some(String::new());
         }
+    }
+
+    pub fn is_json(&self) -> bool {
+        self.json
     }
 
     pub fn login_stdout(&self) -> Result<Stdio, Failure> {
@@ -77,7 +81,7 @@ impl<W: Write> Output<W> {
                         .and_then(|()| self.writer.flush())
                         .map_err(Failure::output)?;
                 }
-                Event::Failed { .. } | Event::Started { .. } => {}
+                Event::Failed { .. } | Event::Started { .. } | Event::InputRequired { .. } => {}
             }
         }
 
@@ -92,6 +96,9 @@ impl<W: Write> Output<W> {
                 )
             }
             Event::AnswerDelta { .. } => Ok(()),
+            Event::InputRequired { request_id, .. } => {
+                writeln!(io::stderr().lock(), "\nInput request {request_id}")
+            }
             Event::Completed { session_id, answer } => writeln!(
                 self.writer,
                 "{}\n\nSession ID: {session_id}",
@@ -108,6 +115,12 @@ impl<W: Write> Output<W> {
 
 pub trait WriteText {
     fn write_text(&self, output: &mut impl Write) -> io::Result<()>;
+}
+
+impl WriteText for InputResult {
+    fn write_text(&self, output: &mut impl Write) -> io::Result<()> {
+        writeln!(output, "Answer submitted for request {}", self.request_id)
+    }
 }
 
 impl WriteText for SteerResult {

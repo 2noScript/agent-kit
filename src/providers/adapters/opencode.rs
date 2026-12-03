@@ -463,7 +463,7 @@ impl AgentProvider for OpenCodeProvider {
         events: mpsc::UnboundedSender<AgentStreamEvent>,
         cancel: watch::Receiver<bool>,
     ) -> BoxFuture<'a, Result<(), AgentError>> {
-        self.run_managed_stream(req, events, cancel, None)
+        self.run_managed_stream(req, events, cancel, None, None)
     }
 
     fn steerable_managed_turn<'a>(
@@ -473,7 +473,18 @@ impl AgentProvider for OpenCodeProvider {
         cancel: watch::Receiver<bool>,
         steering: crate::providers::provider::TurnSteering,
     ) -> BoxFuture<'a, Result<(), AgentError>> {
-        self.run_managed_stream(req, events, cancel, Some(steering))
+        self.run_managed_stream(req, events, cancel, Some(steering), None)
+    }
+
+    fn interactive_managed_turn<'a>(
+        &'a self,
+        req: AgentTurnRequest,
+        events: mpsc::UnboundedSender<AgentStreamEvent>,
+        cancel: watch::Receiver<bool>,
+        steering: Option<crate::providers::provider::TurnSteering>,
+        input: mpsc::Sender<crate::providers::input::InputRequest>,
+    ) -> BoxFuture<'a, Result<(), AgentError>> {
+        self.run_managed_stream(req, events, cancel, steering, Some(input))
     }
 
     fn execute_turn<'a>(
@@ -496,13 +507,14 @@ impl OpenCodeProvider {
         events: mpsc::UnboundedSender<AgentStreamEvent>,
         cancel: watch::Receiver<bool>,
         steering: Option<crate::providers::provider::TurnSteering>,
+        input: Option<mpsc::Sender<crate::providers::input::InputRequest>>,
     ) -> BoxFuture<'_, Result<(), AgentError>> {
         Box::pin(async move {
             let binary = require_cli_binary_for_turn("opencode", "OpenCode CLI", &events)?;
             let steerable = steering.is_some();
             let run = async {
                 self.prepare_managed_model(&mut req).await;
-                server_stream::stream_turn(&binary, req, &events, cancel.clone(), steering).await
+                server_stream::stream_turn(&binary, req, &events, cancel.clone(), steering, input).await
             };
             let mut stop = cancel.clone();
             let result = tokio::select! {

@@ -10,7 +10,7 @@ use crate::protocol::{ChatRequest, Failure};
 
 pub struct Turn {
     pub id: String,
-    session_id: String,
+    pub(crate) session_id: String,
     sequence: i64,
 }
 

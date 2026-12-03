@@ -1,6 +1,7 @@
 use std::io::{self, Write};
 
 use agent_kit::{
+    providers::input::InputAnswers,
     providers::types::{AgentQuotaReading, ProviderAuthState, REASONING_EFFORTS},
     AgentError, AgentErrorCode,
 };
@@ -49,6 +50,20 @@ pub struct ChatRequest {
     pub model: Option<String>,
     pub effort: Option<String>,
     pub prompt: String,
+    #[serde(default)]
+    pub interactive: bool,
+}
+
+pub enum InputReply {
+    Text(String),
+    Answers(InputAnswers),
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct InputAnswerRequest {
+    pub request_id: Option<String>,
+    pub answers: InputAnswers,
 }
 
 #[derive(Serialize)]
@@ -301,6 +316,13 @@ pub enum Event<'a> {
     AnswerDelta {
         text: &'a str,
     },
+    InputRequired {
+        session_id: &'a str,
+        turn_id: &'a str,
+        request_id: &'a str,
+        questions: &'a [agent_kit::providers::input::InputQuestion],
+        expires_at_ms: i64,
+    },
     Completed {
         session_id: &'a str,
         answer: &'a str,
@@ -317,6 +339,13 @@ pub struct SteerResult {
     pub session_id: String,
     pub turn_id: String,
     pub accepted: bool,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InputResult {
+    pub request_id: String,
+    pub submitted: bool,
 }
 
 pub fn write_json_line(output: &mut impl Write, value: &impl Serialize) -> io::Result<()> {

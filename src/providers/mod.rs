@@ -1,5 +1,6 @@
 pub(crate) mod adapters;
 pub(crate) mod cli_common;
+pub mod input;
 pub mod provider;
 pub mod types;
 

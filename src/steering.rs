@@ -47,7 +47,7 @@ pub async fn send(
             "A different turn is active",
         ));
     }
-    if !is_running(&store, session)? {
+    if !store.session_is_locked(session)? {
         return Err(no_active_turn());
     }
     let request = Uuid::new_v4().to_string();
@@ -55,7 +55,7 @@ pub async fn send(
     let wait = async {
         loop {
             let mut status = store.steering_status(&request)?;
-            if matches!(status, SteerStatus::Waiting) && !is_running(&store, session)? {
+            if matches!(status, SteerStatus::Waiting) && !store.session_is_locked(session)? {
                 // The turn can save the acknowledgment before releasing its lock.
                 status = store.steering_status(&request)?;
                 if matches!(status, SteerStatus::Waiting) {
@@ -97,14 +97,6 @@ fn no_active_turn() -> Failure {
         "no_active_turn",
         "There is no active steerable turn in this session",
     )
-}
-
-fn is_running(store: &Store, session: Uuid) -> Result<bool, Failure> {
-    match store.try_lock_session(session) {
-        Ok(_) => Ok(false),
-        Err(error) if error.code == "session_busy" => Ok(true),
-        Err(error) => Err(error),
-    }
 }
 
 pub async fn bridge(

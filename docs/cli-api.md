@@ -26,7 +26,8 @@ Khi thêm lệnh, cập nhật cú pháp đầy đủ và rút gọn trong tài 
 
 Ứng dụng ở bất kỳ ngôn ngữ nào có thể gọi binary `agkit`. Ứng dụng đóng gói đầu vào, gọi tiến trình và đọc kết quả. Rust xử lý adapter, phiên chat, cấu hình MCP và nhúng trực tiếp [catalog duy nhất](../src/catalog.json).
 
-- Gửi một đối tượng JSON của `chat` qua stdin rồi đóng stdin. Với `--json`, đọc từng sự kiện JSONL và kết thúc lượt ở `completed` hoặc `failed`.
+- Gửi một đối tượng JSON của `chat` qua stdin rồi đóng stdin. Với `--json`, đọc từng sự kiện JSONL trên stdout đến `completed` hoặc `failed`.
+- Dùng `"interactive": true` trong yêu cầu chat để nhận `input_required`. Từ tiến trình khác, gửi `requestId` và `answers` qua stdin cho `chat answer --stdin` với cùng thư mục dữ liệu.
 - Với API tra cứu, đọc một đối tượng JSON từ stdout khi dùng `--json`. Với `mcp install --json-input`, gửi một đối tượng cấu hình qua stdin. Dùng mã thoát để nhận biết kết quả thực thi.
 
 ## Lệnh
@@ -35,8 +36,9 @@ Khi thêm lệnh, cập nhật cú pháp đầy đủ và rút gọn trong tài 
 
 | Trạng thái | Lệnh đầy đủ | Dạng ngắn | Kết quả hoặc hành vi |
 | --- | --- | --- | --- |
-| ☑ | `agkit chat --provider <provider> --model <model> [--stream] <prompt>` | `agkit c -p <provider> -m <model> [--stream] <prompt>` | Chạy một lượt. `--stream` nhận từng đoạn văn bản từ provider. `--json` xuất sự kiện JSONL. Cả hai tên lệnh cũng nhận JSON qua stdin. |
+| ☑ | `agkit chat --provider <provider> --model <model> [--stream] [--interactive] <prompt>` | `agkit c -p <provider> -m <model> [--stream] [--interactive] <prompt>` | Chạy một lượt. `--stream` nhận văn bản từ provider theo từng đoạn. `--interactive` cho phép provider hỏi người dùng. `--json` xuất sự kiện JSONL. Cả hai tên lệnh cũng nhận JSON qua stdin. |
 | ☑ | `agkit chat steer --session-id <id> [--turn-id <id>] <prompt>` | `agkit c st --session-id <id> [--turn-id <id>] <prompt>` | Gửi chỉ dẫn vào lượt đang chạy với `--steerable`. Thành công trả `{ sessionId, turnId, accepted }`. |
+| ☑ | `agkit chat answer --request-id <id> <answer>` hoặc `agkit chat answer [--request-id <id>] --stdin` | `agkit c a --request-id <id> <answer>` hoặc `agkit c a [--request-id <id>] --stdin` | Gửi câu trả lời cho yêu cầu `input_required` của lượt đang chạy. Trả `{ requestId, submitted }`. |
 | ☑ | `agkit providers list` | `agkit p l` | `{ providers }`. Mỗi provider có `providerId` và `name`. |
 | ☑ | `agkit models list --provider <provider>` | `agkit m l -p <provider>` | `{ providerId, models }`. Mỗi model có `id`, `name` và `effortLevels`. |
 | ☑ | `agkit sessions list [--limit <n>] [--cursor <cursor>]` | `agkit s l` | `{ sessions, nextCursor }`. Mỗi phiên có `sessionId`, `createdAtMs` và `updatedAtMs`. |
@@ -57,7 +59,7 @@ Khi thêm lệnh, cập nhật cú pháp đầy đủ và rút gọn trong tài 
 
 - Mặc định, các danh sách provider, trạng thái, model, quota và phiên in bảng có tiêu đề cột. `sessions history` hiển thị nội dung theo từng lượt. `chat` in câu trả lời khi hoàn tất hoặc in từng đoạn khi có `--stream`. Cả hai chế độ text in `Session ID` khi lượt hoàn tất. Lỗi khi thực thi được in trên stderr.
 - Với `--json`, các lệnh tra cứu in một đối tượng JSON trên một dòng. `chat` in một sự kiện JSON trên mỗi dòng. Lỗi khi thực thi trả `{"type":"failed","code":"…","message":"…"}` trên stdout. Log chẩn đoán vẫn đi qua stderr.
-- Định dạng do `--json` quyết định cho cả đầu vào bằng cờ lẫn stdin. `--help` và `--version` in văn bản. Lỗi cú pháp luôn ghi trên stderr và trả mã `2`.
+- `--json` chọn định dạng đầu ra cho cả hai cách nhập bằng cờ và stdin. `--help` và `--version` in văn bản. Lỗi cú pháp luôn ghi trên stderr và trả mã `2`.
 
 ```sh
 agkit models list -p codex
@@ -75,6 +77,7 @@ agkit --json models list -p codex
 | `--effort <effort>` | `effort` | Tùy chọn | Mức suy luận cho lượt này. |
 | `--stream` | | Tùy chọn | Nhận và hiển thị từng đoạn khi provider gửi về. Cờ này dùng được cả khi truyền yêu cầu qua stdin. |
 | `--steerable` | | Tùy chọn | Bật streaming và nhận chỉ dẫn bổ sung qua `chat steer`. Cờ này dùng được cả khi truyền yêu cầu qua stdin. |
+| `--interactive` | `interactive` | Tùy chọn | Gửi `true` để bật streaming và cho phép Codex, OpenCode hoặc Antigravity hỏi người dùng. Mặc định là `false`. Cờ `--interactive` luôn bật chế độ này, kể cả khi đọc JSON qua stdin. |
 | `--data-dir <path>` | | Tùy chọn ở cả hai chế độ | Thư mục dữ liệu của `agkit`. Truyền qua cờ kể cả khi dùng JSON. |
 
 Các giá trị `effort` được CLI chấp nhận gồm `default`, `none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max` và `ultra`. Khả năng áp dụng tùy provider và model.
@@ -89,7 +92,7 @@ agkit chat --stream -p opencode -m mimo-v2.6-flash-free "Kể về cách pha tr�
 printf '%s\n' '{"providerId":"codex","prompt":"Ghi nhớ từ cedar"}' | agkit --json chat
 ```
 
-Ứng dụng gửi một đối tượng JSON tối đa 1 MiB rồi đóng stdin. Các trường JSON có kiểu chuỗi. Trường tùy chọn có thể được bỏ qua hoặc đặt thành `null`. Tên trường ngoài hợp đồng bị từ chối.
+Ứng dụng gửi một đối tượng JSON tối đa 1 MiB rồi đóng stdin. `interactive` có kiểu boolean. Các trường còn lại có kiểu chuỗi và các trường chuỗi tùy chọn nhận `null`. Tên trường ngoài hợp đồng bị từ chối.
 
 ## Sự kiện JSONL của `chat`
 
@@ -101,6 +104,7 @@ Dùng `--json chat --stream` để nhận delta gốc qua JSONL. Codex dùng App
 | --- | --- |
 | `started` | `sessionId` và `turnId` của lượt đã sẵn sàng nhận steer. Chỉ có khi dùng `--steerable`. |
 | `answer_delta` | `text` là toàn bộ câu trả lời tích lũy đến thời điểm đó. |
+| `input_required` | `sessionId`, `turnId`, `requestId`, `questions` và hạn trả lời `expiresAtMs` theo Unix milliseconds. Chỉ phát khi bật chế độ tương tác và provider thực sự hỏi. |
 | `completed` | `sessionId` là ID để tiếp tục phiên, `answer` là câu trả lời cuối. |
 | `failed` | `code` là mã lỗi, `message` là thông báo lỗi. |
 
@@ -133,6 +137,36 @@ SQLite tạm và provider giả lập. Chạy riêng trên macOS hoặc Linux b�
 `cargo test --locked --test chat_steering`. OpenCode dùng một HTTP server
 loopback để kiểm tra phản hồi và sự kiện giao chỉ dẫn. Antigravity kiểm tra
 cả hai thứ tự phản hồi ACP, gồm trường hợp stream chuyển sang RPC mới.
+
+### Trả lời câu hỏi của agent
+
+Dùng `--interactive` với Codex, OpenCode 2 hoặc Antigravity (`agy`). Khi agent yêu cầu người dùng chọn hoặc nhập văn bản, `agkit` giữ mở lượt đang chạy. Ở terminal, nhập số thứ tự của lựa chọn hoặc nhập văn bản khi câu hỏi cho phép. Luồng hỏi đáp hỗ trợ văn bản thường và lựa chọn. Yêu cầu nhập bí mật bị từ chối.
+
+```sh
+./agkit.sh chat --interactive -p codex -m gpt-6.2-sol 'Hãy hỏi tôi chọn Cedar hoặc Oak, rồi chờ tôi trả lời.'
+./agkit.sh chat --interactive -p opencode -m mimo-v2.6-flash-free 'Dùng công cụ question để hỏi tôi chọn Cedar hoặc Oak.'
+./agkit.sh chat --interactive -p agy -m gemini-4-hydrogen 'Dùng công cụ ask_question để hỏi tôi chọn Cedar hoặc Oak.'
+```
+
+Với `--json` hoặc khi stdin của lượt chat được chuyển hướng, ứng dụng đọc `input_required` để hiện câu hỏi. Mỗi câu hỏi có `id`, `header`, `question`, `options`, `allowOther` và `multiple`. Các lựa chọn có `value`, `label` và `description`. Gửi `value` khi chọn một mục. Nếu có `maxSelections`, số mục chọn phải nằm trong giới hạn đó.
+
+```sh
+# Tiến trình chat. Đọc JSONL trên stdout và giữ tiến trình mở.
+printf '%s\n' '{"providerId":"agy","model":"gemini-4-hydrogen","prompt":"Dùng ask_question để hỏi tôi chọn Cedar hoặc Oak.","interactive":true}' |
+  ./agkit.sh --json chat
+
+# Tiến trình trả lời. Lấy requestId, ID câu hỏi và value từ input_required.
+printf '%s\n' '{"requestId":"<request-id>","answers":{"q1":["2"]}}' |
+  ./agkit.sh --json chat answer --stdin
+```
+
+Dùng cùng `--data-dir` cho hai tiến trình. Mỗi khóa trong `answers` là ID của câu hỏi từ sự kiện, với giá trị là một mảng chuỗi. Gửi đủ tất cả ID. Dùng `--stdin` cho cả câu trả lời đơn lẻ, nhiều câu hỏi và câu hỏi cho phép chọn nhiều mục. Nếu đã dùng `--request-id`, đối tượng JSON chỉ cần `answers`. Với một câu hỏi nhận một giá trị, terminal cũng hỗ trợ `chat answer --request-id <id> <answer>`.
+
+Antigravity dùng form qua ACP. Với câu hỏi có mục nhập riêng, gửi văn bản theo ID của câu hỏi chính. Adapter chuyển văn bản vào trường `_other` của form gốc. [Tài liệu Antigravity ACP](https://antigravity.google/docs/ide/extensions/acp/)
+
+`submitted: true` xác nhận `agkit` đã nhận câu trả lời. Theo dõi luồng ban đầu để nhận kết quả của provider. Yêu cầu đã trả lời, hết hạn hoặc thuộc lượt đã đóng trả `input_not_pending`. Lượt chờ trả lời tối đa 120 giây và phát `input_timeout` nếu hết thời gian chờ. Giới hạn thời gian của cả lượt vẫn áp dụng.
+
+Chạy bộ [test hỏi đáp](../tests/chat_input.rs) bằng `cargo test --locked --test chat_input`.
 
 ## Mã thoát
 

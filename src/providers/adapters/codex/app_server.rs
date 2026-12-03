@@ -1,5 +1,7 @@
 use std::{collections::VecDeque, io, path::Path, process::Stdio, time::Duration};
 
+use futures_util::future::BoxFuture;
+use serde::Deserialize;
 use serde_json::{json, Value};
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines},
@@ -8,9 +10,13 @@ use tokio::{
 };
 
 use super::{augmented_path_env, AgentError, AgentStreamEvent, AgentTurnRequest};
-use crate::providers::provider::{SteerRequest, TurnSteering};
+use crate::providers::{
+    input::{self, InputAnswers, InputOption, InputQuestion, InputRequest},
+    provider::{SteerRequest, TurnSteering},
+};
 
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(25);
+const REQUEST_USER_INPUT: &str = "item/tool/requestUserInput";
 
 pub(super) fn command(binary: &Path) -> Command {
     let mut cmd = Command::new(binary);
@@ -28,11 +34,16 @@ struct AppServer {
     input: ChildStdin,
     output: Lines<BufReader<ChildStdout>>,
     queued: VecDeque<Value>,
+    interactive: bool,
 }
 
 impl AppServer {
-    fn start(binary: &Path, cwd: &Path) -> Result<Self, AgentError> {
-        let mut child = command(binary).current_dir(cwd).spawn().map_err(io_error)?;
+    fn start(binary: &Path, cwd: &Path, interactive: bool) -> Result<Self, AgentError> {
+        let mut cmd = command(binary);
+        if interactive {
+            cmd.args(["--enable", "default_mode_request_user_input"]);
+        }
+        let mut child = cmd.current_dir(cwd).spawn().map_err(io_error)?;
         let input = child
             .stdin
             .take()
@@ -46,6 +57,7 @@ impl AppServer {
             input,
             output: BufReader::new(output).lines(),
             queued: VecDeque::new(),
+            interactive,
         })
     }
 
@@ -58,9 +70,13 @@ impl AppServer {
     }
 
     async fn initialize(&mut self) -> Result<(), AgentError> {
-        self.call(1, "initialize", json!({"clientInfo": {
+        let mut params = json!({"clientInfo": {
             "name": env!("CARGO_PKG_NAME"), "title":"Agent Kit", "version": env!("CARGO_PKG_VERSION")
-        }})).await?;
+        }});
+        if self.interactive {
+            params["capabilities"] = json!({"experimentalApi": true});
+        }
+        self.call(1, "initialize", params).await?;
         self.send(json!({"method":"initialized"})).await
     }
 
@@ -96,6 +112,12 @@ impl AppServer {
             .await?;
         loop {
             let mut frame = self.read_frame().await?;
+            if self.interactive && method == "turn/start"
+                && frame.get("method").and_then(Value::as_str) == Some(REQUEST_USER_INPUT)
+            {
+                self.queued.push_back(frame);
+                continue;
+            }
             if self.handle_server_request(&frame).await? {
                 continue;
             }
@@ -123,7 +145,7 @@ impl AppServer {
 }
 
 pub(super) async fn delete_thread(binary: &Path, cwd: &Path, id: &str) -> Result<(), AgentError> {
-    let mut server = AppServer::start(binary, cwd)?;
+    let mut server = AppServer::start(binary, cwd, false)?;
     tokio::time::timeout(STARTUP_TIMEOUT, async {
         server.initialize().await?;
         server
@@ -140,8 +162,9 @@ pub(super) async fn stream_turn(
     req: AgentTurnRequest,
     events: &mpsc::UnboundedSender<AgentStreamEvent>,
     steering: Option<TurnSteering>,
+    input: Option<mpsc::Sender<InputRequest>>,
 ) -> Result<(), AgentError> {
-    let mut server = AppServer::start(binary, &req.working_dir)?;
+    let mut server = AppServer::start(binary, &req.working_dir, input.is_some())?;
     let (thread_id, turn_id) =
         tokio::time::timeout(STARTUP_TIMEOUT, start_turn(&mut server, &req, events))
             .await
@@ -155,11 +178,19 @@ pub(super) async fn stream_turn(
         steering.requests
     });
     let mut pending = None;
+    let mut pending_input: Option<(Value, BoxFuture<'_, Result<InputAnswers, AgentError>>)> = None;
     let mut request_id = 3;
     loop {
         let event = tokio::select! {
             biased;
             event = server.next_event() => event?,
+            answers = async { pending_input.as_mut().unwrap().1.as_mut().await }, if pending_input.is_some() => {
+                let (id, _) = pending_input.take().unwrap();
+                let answers = answers?.into_iter().map(|(id, answers)| (id, json!({"answers": answers})))
+                    .collect::<serde_json::Map<_, _>>();
+                server.send(json!({"id": id, "result": {"answers": answers}})).await?;
+                continue;
+            }
             request = receive(&mut requests), if pending.is_none() => {
                 if let Some(request) = request {
                     request_id += 1;
@@ -179,6 +210,21 @@ pub(super) async fn stream_turn(
                 continue;
             }
         };
+        if let Some(input) = input.as_ref().filter(|_| {
+            event.get("method").and_then(Value::as_str) == Some(REQUEST_USER_INPUT)
+        }) {
+            let id = event.get("id").filter(|id| id.is_string() || id.is_i64() || id.is_u64())
+                .ok_or_else(|| upstream("Codex did not send an input request ID"))?;
+            if event.pointer("/params/threadId").and_then(Value::as_str) != Some(thread_id.as_str())
+                || event.pointer("/params/turnId").and_then(Value::as_str) != Some(turn_id.as_str())
+                || pending_input.is_some()
+            {
+                return Err(upstream("Codex sent an input request outside the active turn"));
+            }
+            let questions = input_questions(&event)?;
+            pending_input = Some((id.clone(), Box::pin(input::request(input, questions))));
+            continue;
+        }
         if server.handle_server_request(&event).await? {
             continue;
         }
@@ -263,6 +309,50 @@ pub(super) async fn stream_turn(
             _ => {}
         }
     }
+}
+
+fn input_questions(event: &Value) -> Result<Vec<InputQuestion>, AgentError> {
+    #[derive(Deserialize)]
+    struct OptionLabel {
+        label: String,
+        description: String,
+    }
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Question {
+        id: String,
+        header: String,
+        question: String,
+        options: Option<Vec<OptionLabel>>,
+        #[serde(default)]
+        is_other: bool,
+        #[serde(default)]
+        is_secret: bool,
+    }
+
+    let questions = event.pointer("/params/questions")
+        .ok_or_else(|| upstream("Codex did not send input questions"))?;
+    let questions: Vec<Question> = serde_json::from_value(questions.clone())
+        .map_err(|_| upstream("Codex returned invalid input questions"))?;
+    questions.into_iter().map(|question| {
+        if question.is_secret {
+            return Err(AgentError::invalid_request("Secret input is unavailable in agkit chat"));
+        }
+        let options: Vec<_> = question.options.unwrap_or_default().into_iter().map(|option| InputOption {
+            value: option.label.clone(),
+            label: option.label,
+            description: option.description,
+        }).collect();
+        Ok(InputQuestion {
+            id: question.id,
+            header: question.header,
+            question: question.question,
+            allow_other: question.is_other || options.is_empty(),
+            options,
+            multiple: false,
+            max_selections: None,
+        })
+    }).collect()
 }
 
 async fn receive(requests: &mut Option<mpsc::Receiver<SteerRequest>>) -> Option<SteerRequest> {

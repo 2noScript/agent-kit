@@ -1,4 +1,5 @@
 mod chat;
+mod chat_input;
 mod cli;
 mod discovery;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -28,22 +29,34 @@ async fn main() -> ExitCode {
         match args.command {
             Command::Chat(mut chat) => {
                 let directory = cli::data_dir(args.data_dir)?;
-                if let Some(ChatCommand::Steer { session_id, turn_id, prompt }) = chat.command.take() {
-                    let result = steering::send(&directory, &session_id, turn_id.as_deref(), prompt).await?;
-                    return output.query(&result);
+                match chat.command.take() {
+                    Some(ChatCommand::Steer { session_id, turn_id, prompt }) => {
+                        let result = steering::send(&directory, &session_id, turn_id.as_deref(), prompt).await?;
+                        return output.query(&result);
+                    }
+                    Some(ChatCommand::Answer { request_id, answer, .. }) => {
+                        let (id, reply) = cli::answer_request(request_id, answer)?;
+                        let result = chat_input::submit(&directory, id, reply)?;
+                        return output.query(&result);
+                    }
+                    None => {}
                 }
-                let steerable = chat.steerable;
-                let stream = chat.stream || steerable;
-                if stream {
+                let (stream, steerable) = (chat.stream, chat.steerable);
+                let request = chat.request()?;
+                let mode = chat::Mode {
+                    stream: stream || steerable || request.interactive,
+                    steerable,
+                    interactive: request.interactive,
+                };
+                if mode.stream {
                     output.enable_text_stream();
                 }
-                let request = chat.request()?;
                 let (stop, cancelled) = watch::channel(false);
                 let signals = tokio::spawn(async move {
                     stop_signal().await;
                     let _ = stop.send(true);
                 });
-                let result = chat::run(&directory, request, &mut output, stream, steerable, cancelled).await;
+                let result = chat::run(&directory, request, &mut output, mode, cancelled).await;
                 signals.abort();
                 result
             }

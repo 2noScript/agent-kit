@@ -12,6 +12,7 @@ use tokio::sync::{mpsc, oneshot, watch};
 use uuid::Uuid;
 
 use crate::{
+    chat_input,
     output::Output,
     protocol::{parse_session_id, supported_effort, ChatRequest, Event, Failure},
     sessions::profile_key,
@@ -22,12 +23,18 @@ use crate::{
 const MAX_PROMPT_BYTES: usize = 24 * 1024;
 const TURN_TIMEOUT: Duration = Duration::from_secs(300);
 
+#[derive(Clone, Copy)]
+pub struct Mode {
+    pub stream: bool,
+    pub steerable: bool,
+    pub interactive: bool,
+}
+
 pub async fn run(
     data_dir: &Path,
     mut request: ChatRequest,
     output: &mut Output<impl Write>,
-    stream: bool,
-    steerable: bool,
+    mode: Mode,
     cancel: watch::Receiver<bool>,
 ) -> Result<(), Failure> {
     validate(&mut request)?;
@@ -77,8 +84,9 @@ pub async fn run(
             req,
             expected,
             output,
-            stream,
-            steerable.then_some((&store, &turn, id)),
+            mode,
+            &store,
+            &turn,
             cancel,
         )
         .await?;
@@ -194,8 +202,9 @@ async fn execute(
     req: AgentTurnRequest,
     expected: Option<&str>,
     output: &mut Output<impl Write>,
-    stream: bool,
-    steering: Option<(&Store, &Turn, Uuid)>,
+    mode: Mode,
+    store: &Store,
+    turn: &Turn,
     mut cancel: watch::Receiver<bool>,
 ) -> Result<(String, String), Failure> {
     let check_cancel = cancel.clone();
@@ -203,31 +212,29 @@ async fn execute(
         let (tx, mut rx) = mpsc::unbounded_channel();
         let (requests, inbox) = mpsc::channel(1);
         let (ready, mut readiness) = oneshot::channel();
-        let process = if steering.is_some() {
-            adapter.steerable_managed_turn(
-                req,
-                tx,
-                check_cancel,
-                TurnSteering {
-                    ready,
-                    requests: inbox,
-                },
-            )
-        } else if stream {
+        let (input, mut input_rx) = mpsc::channel(1);
+        let steering = mode.steerable.then_some(TurnSteering { ready, requests: inbox });
+        let process = if mode.interactive {
+            adapter.interactive_managed_turn(req, tx, check_cancel, steering, input)
+        } else if let Some(steering) = steering {
+            adapter.steerable_managed_turn(req, tx, check_cancel, steering)
+        } else if mode.stream {
             adapter.stream_managed_turn(req, tx, check_cancel)
         } else {
             adapter.execute_managed_turn(req, tx, check_cancel)
         };
         tokio::pin!(process);
         let bridge = async {
-            if let Some((store, turn, _)) = steering {
+            if mode.steerable {
                 steering::bridge(store, turn, requests).await?;
             }
             Ok::<(), Failure>(())
         };
         tokio::pin!(bridge);
-        let mut ready_pending = steering.is_some();
-        let mut bridge_pending = steering.is_some();
+        let mut ready_pending = mode.steerable;
+        let mut bridge_pending = mode.steerable;
+        let mut input_open = mode.interactive;
+        let mut waiting: Option<futures_util::future::LocalBoxFuture<'_, Result<(), Failure>>> = None;
         let mut observed = None;
         let mut completed = None;
         let result = loop {
@@ -239,9 +246,9 @@ async fn execute(
                 }
                 result = &mut readiness, if ready_pending => {
                     ready_pending = false;
-                    if let (Ok(()), Some((store, turn, id))) = (result, steering) {
+                    if result.is_ok() {
                         store.enable_steering(turn)?;
-                        output.event(Event::Started { session_id: &id.to_string(), turn_id: &turn.id })?;
+                        output.event(Event::Started { session_id: &turn.session_id, turn_id: &turn.id })?;
                     }
                 }
                 result = &mut process => break result,
@@ -249,6 +256,16 @@ async fn execute(
                     Some(event) => relay(event, &mut observed, &mut completed, output)?,
                     None => break process.as_mut().await,
                 },
+                request = input_rx.recv(), if input_open && waiting.is_none() => {
+                    match request {
+                        Some(request) => waiting = Some(Box::pin(chat_input::begin(store, turn, output, request)?)),
+                        None => input_open = false,
+                    }
+                }
+                result = async { waiting.as_mut().unwrap().as_mut().await }, if waiting.is_some() => {
+                    result?;
+                    waiting = None;
+                }
             }
         };
         if bridge_pending {
@@ -278,7 +295,7 @@ async fn execute(
     };
     tokio::select! {
         biased;
-        _ = cancel.wait_for(|stopped| *stopped), if steering.is_none() =>
+        _ = cancel.wait_for(|stopped| *stopped), if !mode.steerable =>
             Err(Failure::new("cancelled", "The turn was cancelled")),
         result = tokio::time::timeout(TURN_TIMEOUT, run) =>
             result.map_err(|_| Failure::new("timeout", "The provider turn timed out"))?,

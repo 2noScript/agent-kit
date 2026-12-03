@@ -1,4 +1,5 @@
 pub mod queries;
+mod input;
 mod sessions;
 mod steering;
 
@@ -15,10 +16,11 @@ use uuid::Uuid;
 use crate::protocol::Failure;
 
 pub use sessions::{HistoryTurn, ProviderSession, Turn};
+pub use input::{input_closed, PendingInput};
 pub use steering::SteerStatus;
 
 const DATABASE_FILE: &str = "agkit.sqlite3";
-const SCHEMA_VERSION: i64 = 3;
+const SCHEMA_VERSION: i64 = 4;
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 
 fn unsupported_schema() -> Failure {
@@ -73,15 +75,22 @@ impl Store {
                     "../../migrations/002_create_session_deletions.sql"
                 ))
                 .map_err(Failure::storage)?;
-            transaction
-                .pragma_update(None, "user_version", SCHEMA_VERSION)
-                .map_err(Failure::storage)?;
         }
         if version < 3 {
             transaction
                 .execute_batch(include_str!(
                     "../../migrations/003_create_turn_steering.sql"
                 ))
+                .map_err(Failure::storage)?;
+        }
+        if version < 4 {
+            transaction
+                .execute_batch(include_str!("../../migrations/004_create_turn_input.sql"))
+                .map_err(Failure::storage)?;
+        }
+        if version < SCHEMA_VERSION {
+            transaction
+                .pragma_update(None, "user_version", SCHEMA_VERSION)
                 .map_err(Failure::storage)?;
         }
         transaction.commit().map_err(Failure::storage)?;
@@ -124,6 +133,14 @@ impl Store {
                 Err(Failure::new("session_busy", "The session is in use"))
             }
             Err(TryLockError::Error(error)) => Err(Failure::storage(error)),
+        }
+    }
+
+    pub fn session_is_locked(&self, id: Uuid) -> Result<bool, Failure> {
+        match self.try_lock_session(id) {
+            Ok(_) => Ok(false),
+            Err(error) if error.code == "session_busy" => Ok(true),
+            Err(error) => Err(error),
         }
     }
 

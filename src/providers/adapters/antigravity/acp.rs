@@ -1,5 +1,6 @@
 use std::{io, path::Path, process::Stdio, time::Duration};
 
+use futures_util::future::BoxFuture;
 use serde_json::{json, Value};
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines},
@@ -12,6 +13,10 @@ use super::{
     AgentError, AgentStreamEvent, AgentTurnRequest, TurnSteering,
 };
 use crate::providers::cli_common::augmented_path_env;
+use crate::providers::input::InputRequest;
+use crate::providers::provider::SteerRequest;
+
+mod elicitation;
 
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(25);
 const PROVIDER: &str = "antigravity";
@@ -132,15 +137,24 @@ pub(super) async fn run(
     binary: &Path,
     request: AgentTurnRequest,
     events: &mpsc::UnboundedSender<AgentStreamEvent>,
-    steering: TurnSteering,
+    steering: Option<TurnSteering>,
+    input: Option<mpsc::Sender<InputRequest>>,
 ) -> Result<(), AgentError> {
     let cwd = request.working_dir.canonicalize().map_err(io_error)?;
     let mut acp = Acp::start(binary, &cwd)?;
     let session = tokio::time::timeout(STARTUP_TIMEOUT, async {
+        let capabilities = if input.is_some() {
+            json!({"elicitation": {"form": {}}})
+        } else {
+            json!({})
+        };
         let init = acp
             .call(
                 "initialize",
-                json!({"protocolVersion":1,"clientCapabilities":{}}),
+                json!({
+                    "protocolVersion": 1,
+                    "clientCapabilities": capabilities,
+                }),
             )
             .await?;
         if init.get("protocolVersion").and_then(Value::as_u64) != Some(1) {
@@ -203,20 +217,47 @@ pub(super) async fn run(
         )
     };
     let mut active_id = acp.prompt(&session, prompt).await?;
-    let mut ready = Some(steering.ready);
-    let mut requests = steering.requests;
+    let (mut ready, mut requests) = match steering {
+        Some(steering) => (Some(steering.ready), Some(steering.requests)),
+        None => (None, None),
+    };
     let mut answer = String::new();
     let mut pending: Option<(u64, oneshot::Sender<Result<(), AgentError>>)> = None;
+    let mut form_reply: Option<(Value, BoxFuture<'_, Result<Value, AgentError>>)> = None;
     loop {
         let frame = tokio::select! {
             biased;
             frame = acp.read() => frame?,
-            Some(request) = requests.recv(), if ready.is_none() && pending.is_none() => {
-                let id = acp.prompt(&session, request.prompt).await?;
-                pending = Some((id, request.reply));
+            result = async { form_reply.as_mut().unwrap().1.as_mut().await }, if form_reply.is_some() => {
+                let (id, _) = form_reply.take().unwrap();
+                acp.write(json!({"jsonrpc": "2.0", "id": id, "result": result?})).await?;
+                continue;
+            }
+            request = receive_steering(&mut requests), if ready.is_none() && pending.is_none() && requests.is_some() => {
+                if let Some(request) = request {
+                    let id = acp.prompt(&session, request.prompt).await?;
+                    pending = Some((id, request.reply));
+                } else {
+                    requests = None;
+                }
                 continue;
             }
         };
+        if let Some(input) = input
+            .as_ref()
+            .filter(|_| frame.get("method").and_then(Value::as_str) == Some("elicitation/create"))
+        {
+            let id = frame
+                .get("id")
+                .filter(|id| id.is_string() || id.is_i64() || id.is_u64())
+                .ok_or_else(|| upstream("Antigravity did not provide an elicitation request ID"))?;
+            if form_reply.is_some() {
+                return Err(upstream("Antigravity sent overlapping input requests"));
+            }
+            let form = elicitation::Form::parse(&frame, &session)?;
+            form_reply = Some((id.clone(), Box::pin(form.reply(input))));
+            continue;
+        }
         if acp.handle_server_request(&frame).await? {
             continue;
         }
@@ -263,6 +304,11 @@ pub(super) async fn run(
                 continue;
             }
             check_stop(result)?;
+            if form_reply.is_some() {
+                return Err(upstream(
+                    "Antigravity finished while an input request was pending",
+                ));
+            }
             let _ = events.send(AgentStreamEvent::Completed {
                 answer,
                 session_id: Some(session),
@@ -274,6 +320,12 @@ pub(super) async fn run(
             let _ = reply.send(response(frame).and_then(check_stop));
         }
     }
+}
+
+async fn receive_steering(
+    requests: &mut Option<mpsc::Receiver<SteerRequest>>,
+) -> Option<SteerRequest> {
+    requests.as_mut()?.recv().await
 }
 
 fn response(mut frame: Value) -> Result<Value, AgentError> {

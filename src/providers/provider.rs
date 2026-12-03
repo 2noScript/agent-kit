@@ -4,6 +4,7 @@ use std::process::Stdio;
 use futures_util::future::BoxFuture;
 use tokio::sync::{mpsc, oneshot, watch};
 
+use super::input::InputRequest;
 use crate::providers::types::{
     AgentError, AgentModelOption, AgentProviderCapabilities, AgentProviderConfig,
     AgentProviderDescriptor, AgentProviderReadiness, AgentQuotaReading, AgentQuotaSnapshot,
@@ -151,6 +152,26 @@ pub trait AgentProvider: Send + Sync {
     ) -> BoxFuture<'a, Result<(), AgentError>> {
         Box::pin(async move {
             let error = AgentError::invalid_request("This provider does not support chat steering");
+            let _ = events.send(AgentStreamEvent::failed(&error));
+            Err(error)
+        })
+    }
+
+    /// Stream a managed turn that can ask the user for input.
+    fn interactive_managed_turn<'a>(
+        &'a self,
+        _req: AgentTurnRequest,
+        events: mpsc::UnboundedSender<AgentStreamEvent>,
+        _cancel: watch::Receiver<bool>,
+        _steering: Option<TurnSteering>,
+        _input: mpsc::Sender<InputRequest>,
+    ) -> BoxFuture<'a, Result<(), AgentError>> {
+        Box::pin(async move {
+            let error = AgentError::invalid_request(format!(
+                "{} does not support interactive chat",
+                self.display_name()
+            ))
+            .with_provider(self.id());
             let _ = events.send(AgentStreamEvent::failed(&error));
             Err(error)
         })

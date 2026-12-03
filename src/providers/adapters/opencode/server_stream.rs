@@ -1,5 +1,6 @@
 use std::{collections::VecDeque, env, path::Path, process::Stdio, time::Duration};
 
+use futures_util::future::BoxFuture;
 use reqwest::{Client, Method, Response, Url};
 use serde_json::{json, Value};
 use tokio::{
@@ -14,7 +15,10 @@ use super::{
     AgentTurnRequest, OpenCodeProvider,
 };
 use crate::providers::adapters::http::sse::SseDecoder;
+use crate::providers::input::InputRequest;
 use crate::providers::provider::TurnSteering;
+
+mod input;
 
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(15);
 const USERNAME: &str = "opencode";
@@ -185,6 +189,22 @@ impl Server {
         Ok(())
     }
 
+    async fn reject_permission(&self, session: &str, request: &Value) -> Result<(), AgentError> {
+        let id = request
+            .get("id")
+            .and_then(Value::as_str)
+            .ok_or_else(|| upstream("OpenCode permission request is missing an ID"))?;
+        validate_session_id(id)?;
+        self.request(
+            Method::POST,
+            &format!("/api/session/{session}/permission/{id}/reply"),
+            "application/json",
+            Some(json!({"decision": "reject"})),
+        )
+        .await?;
+        Ok(())
+    }
+
     async fn verify_session(&self, id: &str) -> Result<(), AgentError> {
         validate_session_id(id)?;
         let response = self
@@ -253,33 +273,43 @@ pub(super) async fn stream_turn(
     events: &mpsc::UnboundedSender<AgentStreamEvent>,
     cancel: watch::Receiver<bool>,
     steering: Option<TurnSteering>,
+    input: Option<mpsc::Sender<InputRequest>>,
 ) -> Result<(), AgentError> {
     req.working_dir = req
         .working_dir
         .canonicalize()
         .map_err(|error| upstream(error.to_string()))?;
-    let (server, mut stream) = tokio::time::timeout(STARTUP_TIMEOUT, async {
+    let (server, mut stream, mut session) = tokio::time::timeout(STARTUP_TIMEOUT, async {
         let server = Server::start(binary, &req.working_dir).await?;
         if let Some(session) = &req.session_id {
             server.verify_session(session).await?;
         }
         let stream = EventStream::connect(&server).await?;
-        Ok::<_, AgentError>((server, stream))
+        let session = if input.is_some() {
+            let session = input::start(&server, &req).await?;
+            let _ = events.send(AgentStreamEvent::SessionStarted { session_id: session.clone() });
+            Some(session)
+        } else {
+            req.session_id.clone()
+        };
+        Ok::<_, AgentError>((server, stream, session))
     })
     .await
     .map_err(|_| AgentError::timeout("opencode", "OpenCode Server stream startup timed out"))??;
 
     let cwd = req.working_dir.clone();
-    let mut session = req.session_id.clone();
     let mut stop = cancel.clone();
     let run = OpenCodeProvider::run_turn(binary, req, events, cancel, Some(&server));
     tokio::pin!(run);
     let mut text = String::new();
+    let mut text_start = 0;
     let (mut ready, mut requests) = match steering {
         Some(steering) => (Some(steering.ready), Some(steering.requests)),
         None => (None, None),
     };
     let mut pending: Option<(String, oneshot::Sender<Result<(), AgentError>>)> = None;
+    let mut form_reply: Option<(String, BoxFuture<'_, Result<(), AgentError>>)> = None;
+    let mut form_acknowledged = false;
     let mut active = false;
     let result = loop {
         tokio::select! {
@@ -294,6 +324,36 @@ pub(super) async fn stream_turn(
                 };
                 let kind = event.get("type").and_then(Value::as_str);
                 let Some(data) = event.get("data") else { continue };
+                if let Some(input) = input.as_ref().filter(|_| active) {
+                    let session = session.as_deref().unwrap_or_default();
+                    if kind == Some("form.created") {
+                        let Some(form) = data.get("form").filter(|form| {
+                            form.get("sessionID").and_then(Value::as_str) == Some(session)
+                        }) else { continue };
+                        if form_reply.is_some() && !form_acknowledged {
+                            break Err(upstream("OpenCode sent overlapping input requests"));
+                        }
+                        let form = match input::Form::parse(form) {
+                            Ok(form) => form,
+                            Err(error) => break Err(error),
+                        };
+                        let id = form.id.clone();
+                        let session = session.to_owned();
+                        let server = &server;
+                        form_acknowledged = false;
+                        form_reply = Some((id, Box::pin(async move { form.reply(input, server, &session).await })));
+                        continue;
+                    }
+                    if kind == Some("permission.asked") {
+                        if data.get("sessionID").and_then(Value::as_str) != Some(session) {
+                            continue;
+                        }
+                        if let Err(error) = server.reject_permission(session, data).await {
+                            break Err(error);
+                        }
+                        continue;
+                    }
+                }
                 let Some(id) = data.get("sessionID").and_then(Value::as_str) else { continue };
                 if session.is_none() && kind == Some("session.created")
                     && data.pointer("/location/directory").or_else(|| event.pointer("/location/directory"))
@@ -323,6 +383,39 @@ pub(super) async fn stream_turn(
                     }
                     Some("session.execution.succeeded" | "session.execution.failed" | "session.execution.interrupted") => {
                         active = false;
+                        if input.is_some() {
+                            match kind {
+                                Some("session.execution.succeeded") if form_reply.is_some() && !form_acknowledged =>
+                                    break Err(upstream("OpenCode finished while an input request was pending")),
+                                Some("session.execution.succeeded") => {
+                                    let _ = events.send(AgentStreamEvent::Completed {
+                                        answer: text,
+                                        session_id: Some(id.to_owned()),
+                                    });
+                                    break Ok(());
+                                }
+                                Some("session.execution.interrupted") => break Err(AgentError::cancelled("OpenCode turn was interrupted")),
+                                _ => break Err(AgentError::from_cli_message("opencode",
+                                    data.pointer("/error/message").and_then(Value::as_str)
+                                        .unwrap_or("OpenCode turn did not complete successfully"))),
+                            }
+                        }
+                    }
+                    Some("form.cancelled") if form_reply.as_ref().is_some_and(|(form_id, _)| {
+                        data.get("id").and_then(Value::as_str) == Some(form_id)
+                    }) => break Err(upstream("OpenCode cancelled its input request")),
+                    Some("form.replied") if form_reply.as_ref().is_some_and(|(form_id, _)| {
+                        data.get("id").and_then(Value::as_str) == Some(form_id)
+                    }) => form_acknowledged = true,
+                    Some("session.text.started") if input.is_some() => text_start = text.len(),
+                    Some("session.text.ended") if input.is_some() => {
+                        if let Some(final_text) = data.get("text").and_then(Value::as_str) {
+                            if text[text_start..] != *final_text {
+                                text.truncate(text_start);
+                                text.push_str(final_text);
+                                let _ = events.send(AgentStreamEvent::AnswerDelta { text: text.clone() });
+                            }
+                        }
                     }
                     _ => {}
                 }
@@ -333,7 +426,13 @@ pub(super) async fn stream_turn(
                     }
                 }
             }
-            result = &mut run => break result,
+            result = async { form_reply.as_mut().unwrap().1.as_mut().await }, if form_reply.is_some() => {
+                form_reply = None;
+                if let Err(error) = result {
+                    break Err(error);
+                }
+            }
+            result = &mut run, if input.is_none() => break result,
             request = async { requests.as_mut().unwrap().recv().await }, if requests.is_some() && ready.is_none() && pending.is_none() => {
                 let Some(request) = request else { requests = None; continue };
                 let Some(session) = session.as_deref().filter(|_| active) else {
