@@ -14,15 +14,15 @@ Tham khảo [Homebrew tap](https://docs.brew.sh/How-to-Create-and-Maintain-a-Tap
 
 ## Build và tạo bản nháp
 
-1. Merge thay đổi phát hành vào `main`. Workflow [Build and release agkit](../.github/workflows/release.yml) chạy trên PR, khi push `main` và khi chạy thủ công từ tab Actions.
-2. Kiểm tra năm job build. macOS có Apple Silicon và Intel. Linux có x64 và ARM64, build và smoke test trên Ubuntu 22.04. Windows có x64. CI chạy `cargo test --locked`, build release rồi chạy `--version`, `--help`, `--json p l` và lệnh liệt kê phiên với kho SQLite tạm trên binary vừa giải nén.
-3. Push tag khớp phiên bản trong `Cargo.toml`. Ví dụ với phiên bản `0.1.0` đã merge trên `main`:
+1. Cập nhật phiên bản trong `Cargo.toml` và `Cargo.lock`, rồi merge thay đổi phát hành vào `main`.
+2. Push tag `v*` khớp phiên bản trong `Cargo.toml` để kích hoạt workflow [Build and release agkit](../.github/workflows/release.yml). Ví dụ với phiên bản `0.1.1` đã merge trên `main`.
 
    ```sh
-   git tag v0.1.0
-   git push origin v0.1.0
+   git tag v0.1.1
+   git push origin v0.1.1
    ```
 
+3. Kiểm tra năm job build. macOS có Apple Silicon và Intel. Linux có x64 và ARM64, build và smoke test trên Ubuntu 22.04. Windows có x64. CI chạy `cargo test --locked`, build release rồi chạy `--version`, `--help`, `--json p l` và lệnh liệt kê phiên với kho SQLite tạm trên binary vừa giải nén.
 4. Workflow từ tag tạo `SHA256SUMS`, GitHub Artifact Attestations và bản nháp GitHub Release. Bản nháp chứa `.tar.gz` cho macOS và Linux, `.zip` cho Windows và checksum chung. Mỗi gói kèm `LICENSE`. Release notes tự liệt kê các PR và commit từ tag phiên bản trước. Kiểm tra bản nháp trước khi bấm **Publish release**. [GitHub Releases](https://docs.github.com/en/repositories/releasing-projects-on-github/managing-releases-in-a-repository)
 
 ## Đưa bản phát hành lên từng kênh
