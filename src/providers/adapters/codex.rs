@@ -31,6 +31,29 @@ mod app_server;
 pub struct CodexProvider;
 
 impl CodexProvider {
+    fn run_managed_stream(
+        mut req: AgentTurnRequest,
+        events: mpsc::UnboundedSender<AgentStreamEvent>,
+        mut cancel: watch::Receiver<bool>,
+        steering: Option<crate::providers::provider::TurnSteering>,
+    ) -> BoxFuture<'static, Result<(), AgentError>> {
+        Box::pin(async move {
+            let binary = require_cli_binary_for_turn("codex", "Codex CLI", &events)?;
+            let run = async {
+                apply_managed_effort(&mut req).await;
+                app_server::stream_turn(&binary, req, &events, steering).await
+            };
+            let result = tokio::select! {
+                biased;
+                _ = cancel.wait_for(|value| *value) => Err(AgentError::cancelled("Codex turn was cancelled")),
+                result = run => result,
+            };
+            result.inspect_err(|error| {
+                let _ = events.send(AgentStreamEvent::failed(error));
+            })
+        })
+    }
+
     pub const fn new() -> Self {
         Self
     }
@@ -709,25 +732,21 @@ impl AgentProvider for CodexProvider {
 
     fn stream_managed_turn<'a>(
         &'a self,
-        mut req: AgentTurnRequest,
+        req: AgentTurnRequest,
         events: mpsc::UnboundedSender<AgentStreamEvent>,
-        mut cancel: watch::Receiver<bool>,
+        cancel: watch::Receiver<bool>,
     ) -> BoxFuture<'a, Result<(), AgentError>> {
-        Box::pin(async move {
-            let binary = require_cli_binary_for_turn("codex", "Codex CLI", &events)?;
-            let run = async {
-                apply_managed_effort(&mut req).await;
-                app_server::stream_turn(&binary, req, &events).await
-            };
-            let result = tokio::select! {
-                biased;
-                _ = cancel.wait_for(|value| *value) => Err(AgentError::cancelled("Codex turn was cancelled")),
-                result = run => result,
-            };
-            result.inspect_err(|error| {
-                let _ = events.send(AgentStreamEvent::failed(error));
-            })
-        })
+        Self::run_managed_stream(req, events, cancel, None)
+    }
+
+    fn steerable_managed_turn<'a>(
+        &'a self,
+        req: AgentTurnRequest,
+        events: mpsc::UnboundedSender<AgentStreamEvent>,
+        cancel: watch::Receiver<bool>,
+        steering: crate::providers::provider::TurnSteering,
+    ) -> BoxFuture<'a, Result<(), AgentError>> {
+        Self::run_managed_stream(req, events, cancel, Some(steering))
     }
 
     fn execute_turn<'a>(

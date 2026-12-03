@@ -8,7 +8,7 @@ use serde::Serialize;
 
 use crate::protocol::{
     write_json_line, Event, Failure, HistoryPage, LoginResult, ModelList, ProviderList,
-    ProviderStatuses, QuotaReport, SessionDeletion, SessionPage,
+    ProviderStatuses, QuotaReport, SessionDeletion, SessionPage, SteerResult,
 };
 
 pub struct Output<W> {
@@ -77,11 +77,20 @@ impl<W: Write> Output<W> {
                         .and_then(|()| self.writer.flush())
                         .map_err(Failure::output)?;
                 }
-                Event::Failed { .. } => {}
+                Event::Failed { .. } | Event::Started { .. } => {}
             }
         }
 
         match event {
+            Event::Started {
+                session_id,
+                turn_id,
+            } => {
+                writeln!(
+                    io::stderr().lock(),
+                    "Session ID: {session_id}\nTurn ID: {turn_id}"
+                )
+            }
             Event::AnswerDelta { .. } => Ok(()),
             Event::Completed { session_id, answer } => writeln!(
                 self.writer,
@@ -99,6 +108,12 @@ impl<W: Write> Output<W> {
 
 pub trait WriteText {
     fn write_text(&self, output: &mut impl Write) -> io::Result<()>;
+}
+
+impl WriteText for SteerResult {
+    fn write_text(&self, output: &mut impl Write) -> io::Result<()> {
+        writeln!(output, "Steering accepted for turn {}", self.turn_id)
+    }
 }
 
 fn write_stream_text(writer: &mut impl Write, shown: &mut String, text: &str) -> io::Result<()> {

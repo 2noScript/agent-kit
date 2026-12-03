@@ -18,6 +18,7 @@ use crate::providers::cli_common::{
     run_cli_login, run_probe_command, run_streaming_cli,
 };
 use crate::providers::provider::AgentProvider;
+use crate::providers::provider::TurnSteering;
 use crate::providers::types::{
     compute_tokens_per_sec, lowest_reasoning_effort, quota_snapshot_from_rate_limit_info,
     quota_status_for_percent, AgentError, AgentModelOption, AgentProviderCapabilities,
@@ -29,6 +30,8 @@ use crate::providers::types::{
 const AGY_CACHE_TTL: Duration = Duration::from_secs(300);
 const AGY_QUOTA_CACHE_TTL: Duration = Duration::from_secs(15);
 const EFFORT_ORDER: &[&str] = &["low", "medium", "high", "xhigh", "max"];
+
+mod acp;
 
 #[derive(Clone, Default)]
 pub(crate) struct AgyModelCatalog {
@@ -972,6 +975,29 @@ impl AgentProvider for AntigravityProvider {
         cancel: watch::Receiver<bool>,
     ) -> BoxFuture<'a, Result<(), AgentError>> {
         Self::run_turn(req, events, cancel, true)
+    }
+
+    fn steerable_managed_turn<'a>(
+        &'a self,
+        req: AgentTurnRequest,
+        events: mpsc::UnboundedSender<AgentStreamEvent>,
+        mut cancel: watch::Receiver<bool>,
+        steering: TurnSteering,
+    ) -> BoxFuture<'a, Result<(), AgentError>> {
+        Box::pin(async move {
+            let binary =
+                require_cli_binary_for_turn("antigravity", "Antigravity CLI (`agy`)", &events)?;
+            let run = acp::run(&binary, req, &events, steering);
+            let result = tokio::select! {
+                biased;
+                _ = cancel.wait_for(|value| *value) => Err(AgentError::cancelled("Antigravity turn was cancelled")),
+                result = run => result,
+            };
+            invalidate_agy_quota_cache().await;
+            result.inspect_err(|error| {
+                let _ = events.send(AgentStreamEvent::failed(error));
+            })
+        })
     }
 }
 

@@ -459,26 +459,21 @@ impl AgentProvider for OpenCodeProvider {
 
     fn stream_managed_turn<'a>(
         &'a self,
-        mut req: AgentTurnRequest,
+        req: AgentTurnRequest,
         events: mpsc::UnboundedSender<AgentStreamEvent>,
         cancel: watch::Receiver<bool>,
     ) -> BoxFuture<'a, Result<(), AgentError>> {
-        Box::pin(async move {
-            let binary = require_cli_binary_for_turn("opencode", "OpenCode CLI", &events)?;
-            let run = async {
-                self.prepare_managed_model(&mut req).await;
-                server_stream::stream_turn(&binary, req, &events, cancel.clone()).await
-            };
-            let mut stop = cancel.clone();
-            let result = tokio::select! {
-                biased;
-                _ = stop.wait_for(|value| *value) => Err(AgentError::cancelled("OpenCode turn was cancelled")),
-                result = run => result,
-            };
-            result.inspect_err(|error| {
-                let _ = events.send(AgentStreamEvent::failed(error));
-            })
-        })
+        self.run_managed_stream(req, events, cancel, None)
+    }
+
+    fn steerable_managed_turn<'a>(
+        &'a self,
+        req: AgentTurnRequest,
+        events: mpsc::UnboundedSender<AgentStreamEvent>,
+        cancel: watch::Receiver<bool>,
+        steering: crate::providers::provider::TurnSteering,
+    ) -> BoxFuture<'a, Result<(), AgentError>> {
+        self.run_managed_stream(req, events, cancel, Some(steering))
     }
 
     fn execute_turn<'a>(
@@ -495,6 +490,32 @@ impl AgentProvider for OpenCodeProvider {
 }
 
 impl OpenCodeProvider {
+    fn run_managed_stream(
+        &self,
+        mut req: AgentTurnRequest,
+        events: mpsc::UnboundedSender<AgentStreamEvent>,
+        cancel: watch::Receiver<bool>,
+        steering: Option<crate::providers::provider::TurnSteering>,
+    ) -> BoxFuture<'_, Result<(), AgentError>> {
+        Box::pin(async move {
+            let binary = require_cli_binary_for_turn("opencode", "OpenCode CLI", &events)?;
+            let steerable = steering.is_some();
+            let run = async {
+                self.prepare_managed_model(&mut req).await;
+                server_stream::stream_turn(&binary, req, &events, cancel.clone(), steering).await
+            };
+            let mut stop = cancel.clone();
+            let result = tokio::select! {
+                biased;
+                _ = stop.wait_for(|value| *value), if !steerable => Err(AgentError::cancelled("OpenCode turn was cancelled")),
+                result = run => result,
+            };
+            result.inspect_err(|error| {
+                let _ = events.send(AgentStreamEvent::failed(error));
+            })
+        })
+    }
+
     async fn prepare_managed_model(&self, req: &mut AgentTurnRequest) {
         req.model = req.model.take().map(|model| {
             if model.contains('/') {

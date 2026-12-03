@@ -9,6 +9,7 @@ use super::Store;
 use crate::protocol::{ChatRequest, Failure};
 
 pub struct Turn {
+    pub id: String,
     session_id: String,
     sequence: i64,
 }
@@ -29,6 +30,8 @@ pub struct PendingProviderDeletion {
 pub struct HistoryTurn {
     pub sequence: i64,
     pub prompt: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub steering: Vec<String>,
     pub answer: String,
 }
 
@@ -64,7 +67,7 @@ impl Store {
         let mut stmt = self
             .connection
             .prepare(
-                "SELECT sequence, prompt, answer FROM turns
+                "SELECT sequence, prompt, answer, turn_id FROM turns
              WHERE session_id = ?1 AND status = 'completed' AND sequence > ?2 AND sequence < ?3
              ORDER BY sequence",
             )
@@ -77,9 +80,12 @@ impl Store {
         while let Some(row) = rows.next().map_err(Failure::storage)? {
             let prompt: String = row.get(1).map_err(Failure::storage)?;
             let answer: String = row.get(2).map_err(Failure::storage)?;
+            let turn_id: String = row.get(3).map_err(Failure::storage)?;
+            let steering = self.accepted_steering(&turn_id)?;
             bytes = bytes
                 .saturating_add(prompt.len())
-                .saturating_add(answer.len());
+                .saturating_add(answer.len())
+                .saturating_add(steering.iter().map(String::len).sum::<usize>());
             if bytes > byte_limit {
                 return Err(Failure::new(
                     "context_too_large",
@@ -89,6 +95,7 @@ impl Store {
             history.push(HistoryTurn {
                 sequence: row.get(0).map_err(Failure::storage)?,
                 prompt,
+                steering,
                 answer,
             });
         }
@@ -142,14 +149,16 @@ impl Store {
             params![session_id, now],
         )
         .map_err(Failure::storage)?;
+        let turn_id = Uuid::new_v4().to_string();
         tx.execute(
             "INSERT INTO turns (session_id, sequence, turn_id, provider_id, model_id, effort, prompt, status, started_at_ms)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'running', ?8)",
-            params![session_id, sequence, Uuid::new_v4().to_string(), request.provider_id.adapter_id(),
+            params![session_id, sequence, turn_id, request.provider_id.adapter_id(),
                 request.model, request.effort, request.prompt, now],
         ).map_err(Failure::storage)?;
         tx.commit().map_err(Failure::storage)?;
         Ok(Turn {
+            id: turn_id,
             session_id,
             sequence,
         })

@@ -1,5 +1,6 @@
 pub mod queries;
 mod sessions;
+mod steering;
 
 use std::{
     fs::{self, File, OpenOptions, TryLockError},
@@ -14,9 +15,10 @@ use uuid::Uuid;
 use crate::protocol::Failure;
 
 pub use sessions::{HistoryTurn, ProviderSession, Turn};
+pub use steering::SteerStatus;
 
 const DATABASE_FILE: &str = "agkit.sqlite3";
-const SCHEMA_VERSION: i64 = 2;
+const SCHEMA_VERSION: i64 = 3;
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 
 fn unsupported_schema() -> Failure {
@@ -73,6 +75,13 @@ impl Store {
                 .map_err(Failure::storage)?;
             transaction
                 .pragma_update(None, "user_version", SCHEMA_VERSION)
+                .map_err(Failure::storage)?;
+        }
+        if version < 3 {
+            transaction
+                .execute_batch(include_str!(
+                    "../../migrations/003_create_turn_steering.sql"
+                ))
                 .map_err(Failure::storage)?;
         }
         transaction.commit().map_err(Failure::storage)?;

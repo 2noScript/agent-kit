@@ -8,6 +8,7 @@ use tokio::{
 };
 
 use super::{augmented_path_env, AgentError, AgentStreamEvent, AgentTurnRequest};
+use crate::providers::provider::{SteerRequest, TurnSteering};
 
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(25);
 
@@ -63,33 +64,41 @@ impl AppServer {
         self.send(json!({"method":"initialized"})).await
     }
 
-    async fn next_frame(&mut self) -> Result<Value, AgentError> {
+    async fn read_frame(&mut self) -> Result<Value, AgentError> {
         while let Some(line) = self.output.next_line().await.map_err(io_error)? {
             if let Ok(frame) = serde_json::from_str::<Value>(&line) {
-                if let (Some(id), Some(method)) =
-                    (frame.get("id"), frame.get("method").and_then(Value::as_str))
-                {
-                    let reply = if method == "item/permissions/requestApproval" {
-                        json!({"id": id, "result": {"permissions":{}, "scope":"turn"}})
-                    } else if method.ends_with("/requestApproval") {
-                        json!({"id": id, "result": {"decision": "decline"}})
-                    } else {
-                        json!({"id": id, "error": {"code": -32601, "message": "Interactive requests are unavailable in agkit chat"}})
-                    };
-                    self.send(reply).await?;
-                    continue;
-                }
                 return Ok(frame);
             }
         }
         Err(upstream("App Server closed before the operation finished"))
     }
 
+    async fn handle_server_request(&mut self, frame: &Value) -> Result<bool, AgentError> {
+        let Some((id, method)) = frame
+            .get("id")
+            .zip(frame.get("method").and_then(Value::as_str))
+        else {
+            return Ok(false);
+        };
+        let reply = if method == "item/permissions/requestApproval" {
+            json!({"id": id, "result": {"permissions":{}, "scope":"turn"}})
+        } else if method.ends_with("/requestApproval") {
+            json!({"id": id, "result": {"decision": "decline"}})
+        } else {
+            json!({"id": id, "error": {"code": -32601, "message": "Interactive requests are unavailable in agkit chat"}})
+        };
+        self.send(reply).await?;
+        Ok(true)
+    }
+
     async fn call(&mut self, id: u64, method: &str, params: Value) -> Result<Value, AgentError> {
         self.send(json!({"id": id, "method": method, "params": params}))
             .await?;
         loop {
-            let mut frame = self.next_frame().await?;
+            let mut frame = self.read_frame().await?;
+            if self.handle_server_request(&frame).await? {
+                continue;
+            }
             if frame.get("id").and_then(Value::as_u64) == Some(id) {
                 if let Some(error) = frame.pointer("/error/message").and_then(Value::as_str) {
                     return Err(AgentError::from_cli_message("codex", error));
@@ -108,7 +117,7 @@ impl AppServer {
     async fn next_event(&mut self) -> Result<Value, AgentError> {
         match self.queued.pop_front() {
             Some(event) => Ok(event),
-            None => self.next_frame().await,
+            None => self.read_frame().await,
         }
     }
 }
@@ -130,6 +139,7 @@ pub(super) async fn stream_turn(
     binary: &Path,
     req: AgentTurnRequest,
     events: &mpsc::UnboundedSender<AgentStreamEvent>,
+    steering: Option<TurnSteering>,
 ) -> Result<(), AgentError> {
     let mut server = AppServer::start(binary, &req.working_dir)?;
     let (thread_id, turn_id) =
@@ -140,8 +150,53 @@ pub(super) async fn stream_turn(
             })??;
     let mut answer = String::new();
     let mut item_id = None;
+    let mut requests = steering.map(|steering| {
+        let _ = steering.ready.send(());
+        steering.requests
+    });
+    let mut pending = None;
+    let mut request_id = 3;
     loop {
-        let event = server.next_event().await?;
+        let event = tokio::select! {
+            biased;
+            event = server.next_event() => event?,
+            request = receive(&mut requests), if pending.is_none() => {
+                if let Some(request) = request {
+                    request_id += 1;
+                    server.send(json!({
+                        "id": request_id,
+                        "method": "turn/steer",
+                        "params": {
+                            "threadId": thread_id,
+                            "expectedTurnId": turn_id,
+                            "input": [{"type": "text", "text": request.prompt}]
+                        }
+                    })).await?;
+                    pending = Some(request.reply);
+                } else {
+                    requests = None;
+                }
+                continue;
+            }
+        };
+        if server.handle_server_request(&event).await? {
+            continue;
+        }
+        if event.get("id").and_then(Value::as_u64) == Some(request_id) {
+            if let Some(reply) = pending.take() {
+                let result = match event.pointer("/error/message").and_then(Value::as_str) {
+                    Some(message) => Err(AgentError::from_cli_message("codex", message)),
+                    None if event.pointer("/result/turnId").and_then(Value::as_str)
+                        == Some(&turn_id) =>
+                    {
+                        Ok(())
+                    }
+                    None => Err(upstream("Codex did not confirm the expected steered turn")),
+                };
+                let _ = reply.send(result);
+            }
+            continue;
+        }
         let Some(params) = event.get("params") else {
             continue;
         };
@@ -207,6 +262,13 @@ pub(super) async fn stream_turn(
             }
             _ => {}
         }
+    }
+}
+
+async fn receive(requests: &mut Option<mpsc::Receiver<SteerRequest>>) -> Option<SteerRequest> {
+    match requests {
+        Some(requests) => requests.recv().await,
+        None => std::future::pending().await,
     }
 }
 

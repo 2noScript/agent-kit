@@ -36,6 +36,7 @@ Khi thêm lệnh, cập nhật cú pháp đầy đủ và rút gọn trong tài 
 | Trạng thái | Lệnh đầy đủ | Dạng ngắn | Kết quả hoặc hành vi |
 | --- | --- | --- | --- |
 | ☑ | `agkit chat --provider <provider> --model <model> [--stream] <prompt>` | `agkit c -p <provider> -m <model> [--stream] <prompt>` | Chạy một lượt. `--stream` nhận từng đoạn văn bản từ provider. `--json` xuất sự kiện JSONL. Cả hai tên lệnh cũng nhận JSON qua stdin. |
+| ☑ | `agkit chat steer --session-id <id> [--turn-id <id>] <prompt>` | `agkit c st --session-id <id> [--turn-id <id>] <prompt>` | Gửi chỉ dẫn vào lượt đang chạy với `--steerable`. Thành công trả `{ sessionId, turnId, accepted }`. |
 | ☑ | `agkit providers list` | `agkit p l` | `{ providers }`. Mỗi provider có `providerId` và `name`. |
 | ☑ | `agkit models list --provider <provider>` | `agkit m l -p <provider>` | `{ providerId, models }`. Mỗi model có `id`, `name` và `effortLevels`. |
 | ☑ | `agkit sessions list [--limit <n>] [--cursor <cursor>]` | `agkit s l` | `{ sessions, nextCursor }`. Mỗi phiên có `sessionId`, `createdAtMs` và `updatedAtMs`. |
@@ -73,6 +74,7 @@ agkit --json models list -p codex
 | `--session-id <id>` | `sessionId` | Tùy chọn | ID từ sự kiện `completed` của một lượt trước. |
 | `--effort <effort>` | `effort` | Tùy chọn | Mức suy luận cho lượt này. |
 | `--stream` | | Tùy chọn | Nhận và hiển thị từng đoạn khi provider gửi về. Cờ này dùng được cả khi truyền yêu cầu qua stdin. |
+| `--steerable` | | Tùy chọn | Bật streaming và nhận chỉ dẫn bổ sung qua `chat steer`. Cờ này dùng được cả khi truyền yêu cầu qua stdin. |
 | `--data-dir <path>` | | Tùy chọn ở cả hai chế độ | Thư mục dữ liệu của `agkit`. Truyền qua cờ kể cả khi dùng JSON. |
 
 Các giá trị `effort` được CLI chấp nhận gồm `default`, `none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max` và `ultra`. Khả năng áp dụng tùy provider và model.
@@ -97,9 +99,40 @@ Dùng `--json chat --stream` để nhận delta gốc qua JSONL. Codex dùng App
 
 | `type` | Trường dữ liệu |
 | --- | --- |
+| `started` | `sessionId` và `turnId` của lượt đã sẵn sàng nhận steer. Chỉ có khi dùng `--steerable`. |
 | `answer_delta` | `text` là toàn bộ câu trả lời tích lũy đến thời điểm đó. |
 | `completed` | `sessionId` là ID để tiếp tục phiên, `answer` là câu trả lời cuối. |
 | `failed` | `code` là mã lỗi, `message` là thông báo lỗi. |
+
+### Điều hướng lượt đang chạy
+
+Bật `--steerable` khi bắt đầu lượt. Khi adapter sẵn sàng nhận chỉ dẫn, đầu ra
+JSONL có sự kiện `{"type":"started","sessionId":"…","turnId":"…"}`. Ở chế độ
+text, hai ID hiển thị trên stderr trước khi người dùng gửi chỉ dẫn.
+
+```sh
+agkit chat --steerable -p codex -m "<model-id>" "Analyze this repository."
+# Từ terminal thứ hai, dùng ID vừa nhận.
+agkit --json c st --session-id "<session-id>" --turn-id "<turn-id>" "Focus on storage."
+```
+
+Dùng cùng `--data-dir` ở hai terminal. `--turn-id` ghim yêu cầu vào đúng lượt,
+phù hợp khi tích hợp từ ứng dụng. Nếu bỏ cờ này, lệnh chọn lượt hiện tại của
+phiên tại thời điểm đọc. Lệnh báo `no_active_turn` nếu phiên đang rảnh hoặc
+lượt chưa bật steering, và `turn_id_mismatch` nếu ID đã thay đổi.
+
+`accepted: true` xác nhận adapter đã nhận phản hồi thành công từ provider cho
+chỉ dẫn đó. Lượt chat tiếp tục stream trên tiến trình ban đầu. Các chỉ dẫn đã
+xác nhận được lưu cùng lượt để làm ngữ cảnh khi đổi provider. Antigravity dùng
+`agy acp` với cờ `--steerable`. OpenCode dùng chế độ giao chỉ dẫn `steer`.
+Provider có thể áp dụng chỉ dẫn tại bước xử lý tiếp theo. Nếu chưa có xác nhận,
+lệnh có thể trả `timeout` và báo rằng trạng thái giao chỉ dẫn chưa chắc chắn.
+
+Bộ [test steering](../tests/chat_steering.rs) dùng hai tiến trình `agkit`, kho
+SQLite tạm và provider giả lập. Chạy riêng trên macOS hoặc Linux bằng
+`cargo test --locked --test chat_steering`. OpenCode dùng một HTTP server
+loopback để kiểm tra phản hồi và sự kiện giao chỉ dẫn. Antigravity kiểm tra
+cả hai thứ tự phản hồi ACP, gồm trường hợp stream chuyển sang RPC mới.
 
 ## Mã thoát
 

@@ -45,10 +45,9 @@ fn command_shortcuts() -> String {
             continue;
         };
         let name = command.get_name();
-        if !command.has_subcommands() {
+        if !command.has_subcommands() || command.get_positionals().next().is_some() {
             let full = format!("agkit {name}");
             writeln!(help, "  {full:<24} agkit {short}").unwrap();
-            continue;
         }
         for subcommand in command.get_subcommands() {
             if let Some(sub_short) = subcommand.get_visible_aliases().next() {
@@ -65,7 +64,7 @@ pub enum Command {
     /// Run one turn. With no arguments, read the request as JSON from stdin.
     #[command(
         visible_alias = "c",
-        override_usage = "agkit chat [OPTIONS] --provider <PROVIDER> --model <MODEL> <PROMPT>\n       agkit chat [--data-dir <PATH>] [--json] [--stream] < request.json"
+        override_usage = "agkit chat [OPTIONS] --provider <PROVIDER> --model <MODEL> <PROMPT>\n       agkit chat [OPTIONS] < request.json\n       agkit chat steer --session-id <ID> [--turn-id <ID>] <PROMPT>"
     )]
     Chat(ChatArgs),
     /// Discover providers supported by chat.
@@ -291,8 +290,27 @@ pub struct ChatArgs {
     /// Stream answer text as it arrives from the provider.
     #[arg(long)]
     pub stream: bool,
+    /// Stream and allow steering from another agkit process.
+    #[arg(long)]
+    pub steerable: bool,
     #[arg(requires = "provider")]
     prompt: Option<String>,
+    #[command(subcommand)]
+    pub command: Option<ChatCommand>,
+}
+
+#[derive(Subcommand)]
+pub enum ChatCommand {
+    /// Send an instruction to the active turn.
+    #[command(visible_alias = "st")]
+    Steer {
+        #[arg(long)]
+        session_id: String,
+        /// Require this exact active turn ID from the started event.
+        #[arg(long)]
+        turn_id: Option<String>,
+        prompt: String,
+    },
 }
 
 impl ChatArgs {

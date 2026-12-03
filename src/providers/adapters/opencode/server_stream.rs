@@ -1,11 +1,11 @@
 use std::{collections::VecDeque, env, path::Path, process::Stdio, time::Duration};
 
-use reqwest::{Client, Response, Url};
-use serde_json::Value;
+use reqwest::{Client, Method, Response, Url};
+use serde_json::{json, Value};
 use tokio::{
     io::{AsyncBufReadExt, BufReader},
     process::{Child, Command},
-    sync::{mpsc, watch},
+    sync::{mpsc, oneshot, watch},
 };
 use uuid::Uuid;
 
@@ -14,6 +14,7 @@ use super::{
     AgentTurnRequest, OpenCodeProvider,
 };
 use crate::providers::adapters::http::sse::SseDecoder;
+use crate::providers::provider::TurnSteering;
 
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(15);
 const USERNAME: &str = "opencode";
@@ -103,20 +104,37 @@ impl Server {
     }
 
     async fn get(&self, path: &str, accepts: &str) -> Result<Response, AgentError> {
+        self.request(Method::GET, path, accepts, None).await
+    }
+
+    async fn request(
+        &self,
+        method: Method,
+        path: &str,
+        accepts: &str,
+        body: Option<Value>,
+    ) -> Result<Response, AgentError> {
         let url = self
             .base
             .join(path)
             .map_err(|_| upstream("Invalid OpenCode Server API path"))?;
-        let response = self
+        let request = self
             .client
-            .get(url)
+            .request(method.clone(), url)
             .basic_auth(USERNAME, Some(&self.password))
-            .header(reqwest::header::ACCEPT, accepts)
-            .send()
-            .await
-            .map_err(|error| {
-                AgentError::from_reqwest("opencode", "OpenCode Server request", &error)
-            })?;
+            .header(reqwest::header::ACCEPT, accepts);
+        let request = if method == Method::GET {
+            request
+        } else {
+            request.timeout(Duration::from_secs(5))
+        };
+        let response = match body {
+            Some(body) => request.json(&body),
+            None => request,
+        }
+        .send()
+        .await
+        .map_err(|error| AgentError::from_reqwest("opencode", "OpenCode Server request", &error))?;
         if !response.status().is_success() {
             let status = response.status().as_u16();
             let body = response.text().await.map_err(|error| {
@@ -130,6 +148,41 @@ impl Server {
             ));
         }
         Ok(response)
+    }
+
+    async fn steer(&self, session: &str, message: &str, prompt: String) -> Result<(), AgentError> {
+        let result = self
+            .request(
+                Method::POST,
+                &format!("/api/session/{session}/prompt"),
+                "application/json",
+                Some(json!({"id": message, "text": prompt, "delivery": "steer", "resume": false})),
+            )
+            .await?
+            .json::<Value>()
+            .await
+            .map_err(|err| {
+                AgentError::from_reqwest("opencode", "OpenCode steering response", &err)
+            })?;
+        if result.pointer("/data/id").and_then(Value::as_str) != Some(message)
+            || result.pointer("/data/sessionID").and_then(Value::as_str) != Some(session)
+        {
+            return Err(upstream(
+                "OpenCode did not confirm the requested steering message ID",
+            ));
+        }
+        Ok(())
+    }
+
+    async fn remove_pending_steer(&self, session: &str, message: &str) -> Result<(), AgentError> {
+        self.request(
+            Method::DELETE,
+            &format!("/api/session/{session}/inbox/{message}"),
+            "application/json",
+            None,
+        )
+        .await?;
+        Ok(())
     }
 
     async fn verify_session(&self, id: &str) -> Result<(), AgentError> {
@@ -199,6 +252,7 @@ pub(super) async fn stream_turn(
     mut req: AgentTurnRequest,
     events: &mpsc::UnboundedSender<AgentStreamEvent>,
     cancel: watch::Receiver<bool>,
+    steering: Option<TurnSteering>,
 ) -> Result<(), AgentError> {
     req.working_dir = req
         .working_dir
@@ -217,14 +271,27 @@ pub(super) async fn stream_turn(
 
     let cwd = req.working_dir.clone();
     let mut session = req.session_id.clone();
+    let mut stop = cancel.clone();
     let run = OpenCodeProvider::run_turn(binary, req, events, cancel, Some(&server));
     tokio::pin!(run);
     let mut text = String::new();
-    loop {
+    let (mut ready, mut requests) = match steering {
+        Some(steering) => (Some(steering.ready), Some(steering.requests)),
+        None => (None, None),
+    };
+    let mut pending: Option<(String, oneshot::Sender<Result<(), AgentError>>)> = None;
+    let mut active = false;
+    let result = loop {
         tokio::select! {
-            result = &mut run => return result,
+            biased;
+            _ = async { let _ = stop.wait_for(|value| *value).await; }, if requests.is_some() => {
+                break Err(AgentError::cancelled("OpenCode turn was cancelled"));
+            }
             event = stream.next() => {
-                let event = event?;
+                let event = match event {
+                    Ok(event) => event,
+                    Err(error) => break Err(error),
+                };
                 let kind = event.get("type").and_then(Value::as_str);
                 let Some(data) = event.get("data") else { continue };
                 let Some(id) = data.get("sessionID").and_then(Value::as_str) else { continue };
@@ -237,15 +304,59 @@ pub(super) async fn stream_turn(
                     session = Some(id.to_owned());
                     let _ = events.send(AgentStreamEvent::SessionStarted { session_id: id.to_owned() });
                 }
-                if kind == Some("session.text.delta") && session.as_deref() == Some(id) {
+                if session.as_deref() != Some(id) {
+                    continue;
+                }
+                match kind {
+                    Some("session.execution.started") => {
+                        active = true;
+                        if let Some(ready) = ready.take() {
+                            let _ = ready.send(());
+                        }
+                    }
+                    Some("session.inbox.delivered") => {
+                        if let Some((_, reply)) = pending.take_if(|(message, _)| {
+                            data.get("inboxID").and_then(Value::as_str) == Some(message)
+                        }) {
+                            let _ = reply.send(Ok(()));
+                        }
+                    }
+                    Some("session.execution.succeeded" | "session.execution.failed" | "session.execution.interrupted") => {
+                        active = false;
+                    }
+                    _ => {}
+                }
+                if kind == Some("session.text.delta") {
                     if let Some(delta) = data.get("delta").and_then(Value::as_str) {
                         text.push_str(delta);
                         let _ = events.send(AgentStreamEvent::AnswerDelta { text: text.clone() });
                     }
                 }
             }
+            result = &mut run => break result,
+            request = async { requests.as_mut().unwrap().recv().await }, if requests.is_some() && ready.is_none() && pending.is_none() => {
+                let Some(request) = request else { requests = None; continue };
+                let Some(session) = session.as_deref().filter(|_| active) else {
+                    let _ = request.reply.send(Err(AgentError::invalid_request("There is no active OpenCode turn")));
+                    continue;
+                };
+                let message = format!("msg_{}", Uuid::new_v4().simple());
+                match server.steer(session, &message, request.prompt).await {
+                    Ok(()) => pending = Some((message, request.reply)),
+                    Err(error) => {
+                        let _ = server.remove_pending_steer(session, &message).await;
+                        let _ = request.reply.send(Err(error));
+                    }
+                }
+            }
+        }
+    };
+    if let (Some((message, reply)), Some(session)) = (pending, session.as_deref()) {
+        if let Err(error) = server.remove_pending_steer(session, &message).await {
+            let _ = reply.send(Err(error));
         }
     }
+    result
 }
 
 fn upstream(message: impl Into<String>) -> AgentError {

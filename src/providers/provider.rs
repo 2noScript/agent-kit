@@ -2,13 +2,24 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 
 use futures_util::future::BoxFuture;
-use tokio::sync::{mpsc, watch};
+use tokio::sync::{mpsc, oneshot, watch};
 
 use crate::providers::types::{
     AgentError, AgentModelOption, AgentProviderCapabilities, AgentProviderConfig,
     AgentProviderDescriptor, AgentProviderReadiness, AgentQuotaReading, AgentQuotaSnapshot,
     AgentStreamEvent, AgentTurnRequest, ProviderKind,
 };
+
+/// Control channel for an opt-in managed turn.
+pub struct TurnSteering {
+    pub ready: oneshot::Sender<()>,
+    pub requests: mpsc::Receiver<SteerRequest>,
+}
+
+pub struct SteerRequest {
+    pub prompt: String,
+    pub reply: oneshot::Sender<Result<(), AgentError>>,
+}
 
 /// Single interface implemented by every agent platform (`claude.rs`, `codex.rs`, `antigravity.rs`, ...).
 ///
@@ -128,5 +139,20 @@ pub trait AgentProvider: Send + Sync {
         cancel: watch::Receiver<bool>,
     ) -> BoxFuture<'a, Result<(), AgentError>> {
         self.execute_managed_turn(req, events, cancel)
+    }
+
+    /// Start a managed streaming turn that can receive native steering input.
+    fn steerable_managed_turn<'a>(
+        &'a self,
+        _req: AgentTurnRequest,
+        events: mpsc::UnboundedSender<AgentStreamEvent>,
+        _cancel: watch::Receiver<bool>,
+        _steering: TurnSteering,
+    ) -> BoxFuture<'a, Result<(), AgentError>> {
+        Box::pin(async move {
+            let error = AgentError::invalid_request("This provider does not support chat steering");
+            let _ = events.send(AgentStreamEvent::failed(&error));
+            Err(error)
+        })
     }
 }

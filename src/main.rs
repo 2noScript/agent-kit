@@ -6,6 +6,7 @@ mod mcp;
 mod output;
 mod protocol;
 mod sessions;
+mod steering;
 mod storage;
 
 use std::{io, process::ExitCode};
@@ -13,7 +14,9 @@ use std::{io, process::ExitCode};
 use clap::Parser;
 use tokio::sync::watch;
 
-use cli::{Cli, Command, ModelsCommand, ProvidersCommand, QuotaCommand, SessionsCommand};
+use cli::{
+    ChatCommand, Cli, Command, ModelsCommand, ProvidersCommand, QuotaCommand, SessionsCommand,
+};
 use output::Output;
 use protocol::{Event, Failure, LoginResult};
 
@@ -23,19 +26,24 @@ async fn main() -> ExitCode {
     let mut output = Output::new(io::stdout().lock(), args.json);
     let result = async {
         match args.command {
-            Command::Chat(chat) => {
-                let stream = chat.stream;
+            Command::Chat(mut chat) => {
+                let directory = cli::data_dir(args.data_dir)?;
+                if let Some(ChatCommand::Steer { session_id, turn_id, prompt }) = chat.command.take() {
+                    let result = steering::send(&directory, &session_id, turn_id.as_deref(), prompt).await?;
+                    return output.query(&result);
+                }
+                let steerable = chat.steerable;
+                let stream = chat.stream || steerable;
                 if stream {
                     output.enable_text_stream();
                 }
                 let request = chat.request()?;
-                let directory = cli::data_dir(args.data_dir)?;
                 let (stop, cancelled) = watch::channel(false);
                 let signals = tokio::spawn(async move {
                     stop_signal().await;
                     let _ = stop.send(true);
                 });
-                let result = chat::run(&directory, request, &mut output, stream, cancelled).await;
+                let result = chat::run(&directory, request, &mut output, stream, steerable, cancelled).await;
                 signals.abort();
                 result
             }

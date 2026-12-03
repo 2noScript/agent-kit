@@ -294,6 +294,10 @@ impl Failure {
     rename_all_fields = "camelCase"
 )]
 pub enum Event<'a> {
+    Started {
+        session_id: &'a str,
+        turn_id: &'a str,
+    },
     AnswerDelta {
         text: &'a str,
     },
@@ -305,6 +309,14 @@ pub enum Event<'a> {
         code: &'a str,
         message: &'a str,
     },
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SteerResult {
+    pub session_id: String,
+    pub turn_id: String,
+    pub accepted: bool,
 }
 
 pub fn write_json_line(output: &mut impl Write, value: &impl Serialize) -> io::Result<()> {

@@ -1,0 +1,90 @@
+#!/bin/sh
+set -eu
+
+case "${0##*/}:$*" in
+    'codex:app-server --listen stdio://')
+        while IFS= read -r request; do
+            case "$request" in
+                *'"method":"initialize"'*)
+                    printf '%s\n' '{"id":1,"result":{}}'
+                    ;;
+                *'"method":"thread/start"'*)
+                    printf '%s\n' '{"id":2,"result":{"thread":{"id":"thread-fixture"}}}'
+                    ;;
+                *'"method":"turn/start"'*)
+                    printf '%s\n' '{"id":3,"result":{"turn":{"id":"turn-fixture"}}}'
+                    ;;
+                *'"method":"turn/steer"'*)
+                    case "$request" in
+                        *'"threadId":"thread-fixture"'*'"expectedTurnId":"turn-fixture"'*'"text":"Say cedar"'*) ;;
+                        *) exit 2 ;;
+                    esac
+                    printf '%s\n' '{"id":4,"result":{"turnId":"turn-fixture"}}'
+                    printf '%s\n' '{"method":"item/agentMessage/delta","params":{"threadId":"thread-fixture","turnId":"turn-fixture","itemId":"item-fixture","delta":"cedar"}}'
+                    printf '%s\n' '{"method":"turn/completed","params":{"threadId":"thread-fixture","turn":{"id":"turn-fixture","status":"completed"}}}'
+                    exit 0
+                    ;;
+            esac
+        done
+        exit 1
+        ;;
+    'agy:models')
+        printf 'model-a-low\tModel A (Low)\n'
+        ;;
+    'agy:acp')
+        primary=
+        while IFS= read -r request; do
+            id=$(printf '%s' "$request" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+            case "$request" in
+                *'"method":"initialize"'*) result='{"protocolVersion":1}' ;;
+                *'"method":"session/new"'*) result='{"sessionId":"conv-steer-fixture"}' ;;
+                *'"method":"session/set_config_option"'*) result='{"configOptions":[]}' ;;
+                *'"method":"session/prompt"'*)
+                    if [ -z "$primary" ]; then
+                        primary="$id"
+                        printf '%s\n' '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"conv-steer-fixture","update":{"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":"Thinking"}}}}'
+                        continue
+                    fi
+                    case "$request" in
+                        *'"text":"Say cedar"'*) ;;
+                        *) exit 2 ;;
+                    esac
+                    if [ "$AGKIT_TEST_ACP_HANDOFF" = 1 ]; then
+                        # agy closes the old prompt RPC and reports completion on the new one.
+                        printf '{"jsonrpc":"2.0","id":%s,"result":{"stopReason":"end_turn"}}\n' "$primary"
+                        primary="$id"
+                    else
+                        # agy acknowledges the steer on its own RPC and keeps the original open.
+                        printf '{"jsonrpc":"2.0","id":%s,"result":{"stopReason":"end_turn"}}\n' "$id"
+                    fi
+                    printf '%s\n' '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"conv-steer-fixture","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"cedar"}}}}'
+                    printf '{"jsonrpc":"2.0","id":%s,"result":{"stopReason":"end_turn","usage":{}}}\n' "$primary"
+                    exit 0
+                    ;;
+                *) exit 2 ;;
+            esac
+            printf '{"jsonrpc":"2.0","id":%s,"result":%s}\n' "$id" "$result"
+        done
+        exit 1
+        ;;
+    'opencode:serve --hostname 127.0.0.1 --port 0')
+        printf 'server listening on %s\n' "$AGKIT_TEST_OPENCODE_URL"
+        exec sleep 25
+        ;;
+    'opencode:run '*)
+        case "$*" in
+            *"--server $AGKIT_TEST_OPENCODE_URL/"*) ;;
+            *) exit 2 ;;
+        esac
+        pwd -P > "$AGKIT_TEST_ROOT/run-dir.tmp"
+        mv "$AGKIT_TEST_ROOT/run-dir.tmp" "$AGKIT_TEST_ROOT/run-dir"
+        remaining=500
+        while [ ! -f "$AGKIT_TEST_ROOT/finish-turn" ] && [ "$remaining" -gt 0 ]; do
+            sleep 0.02
+            remaining=$((remaining - 1))
+        done
+        [ -f "$AGKIT_TEST_ROOT/finish-turn" ]
+        printf '{"type":"text","sessionID":"ses_steer_fixture","text":"%s"}\n' "$(cat "$AGKIT_TEST_ROOT/finish-turn")"
+        ;;
+    *) exit 2 ;;
+esac
