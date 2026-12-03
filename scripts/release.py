@@ -21,7 +21,7 @@ TARGETS = (
     "x86_64-pc-windows-msvc",
 )
 WINDOWS = "x86_64-pc-windows-msvc"
-WINGET_SCHEMA = "1.12.0"
+WINGET_SCHEMA = "1.28.0"
 
 
 def package_name(version, target):

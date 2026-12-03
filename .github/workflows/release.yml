@@ -116,6 +116,10 @@ jobs:
       attestations: write
       artifact-metadata: write
     steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: agkit-release
@@ -139,5 +143,12 @@ jobs:
             fi
             gh release upload "$GITHUB_REF_NAME" dist/assets/* --clobber
           else
-            gh release create "$GITHUB_REF_NAME" dist/assets/* --draft --verify-tag --generate-notes
+            previous_tag=$(git describe --tags --match 'v[0-9]*' --exclude "$GITHUB_REF_NAME" --abbrev=0 "$GITHUB_SHA" 2>/dev/null || true)
+            range="$GITHUB_SHA"
+            if [[ -n "$previous_tag" ]]; then
+              range="$previous_tag..$GITHUB_SHA"
+            fi
+            commits=$(git log --no-merges --format='- %s (`%h`)' "$range")
+            notes=$(printf '<details>\n<summary>Commit log</summary>\n\n%s\n\n</details>\n' "$commits")
+            gh release create "$GITHUB_REF_NAME" dist/assets/* --draft --verify-tag --title "agkit $GITHUB_REF_NAME" --generate-notes --notes "$notes"
           fi

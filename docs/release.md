@@ -23,7 +23,7 @@ Tham khảo [Homebrew tap](https://docs.brew.sh/How-to-Create-and-Maintain-a-Tap
    git push origin v0.1.0
    ```
 
-4. Workflow từ tag tạo `SHA256SUMS`, GitHub Artifact Attestations và bản nháp GitHub Release. Bản nháp chứa `.tar.gz` cho macOS và Linux, `.zip` cho Windows và checksum chung. Mỗi gói kèm `LICENSE`. Kiểm tra bản nháp trước khi bấm **Publish release**. [GitHub Releases](https://docs.github.com/en/repositories/releasing-projects-on-github/managing-releases-in-a-repository)
+4. Workflow từ tag tạo `SHA256SUMS`, GitHub Artifact Attestations và bản nháp GitHub Release. Bản nháp chứa `.tar.gz` cho macOS và Linux, `.zip` cho Windows và checksum chung. Mỗi gói kèm `LICENSE`. Release notes tự liệt kê các PR và commit từ tag phiên bản trước. Kiểm tra bản nháp trước khi bấm **Publish release**. [GitHub Releases](https://docs.github.com/en/repositories/releasing-projects-on-github/managing-releases-in-a-repository)
 
 ## Đưa bản phát hành lên từng kênh
 
