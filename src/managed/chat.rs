@@ -1,6 +1,6 @@
-use std::{io::Write, path::Path, time::Duration};
+use std::{path::Path, time::Duration};
 
-use agent_kit::{
+use crate::{
     providers::{
         provider::{AgentProvider, TurnSteering},
         types::{AgentStreamEvent, AgentTurnRequest},
@@ -11,30 +11,21 @@ use serde::Serialize;
 use tokio::sync::{mpsc, oneshot, watch};
 use uuid::Uuid;
 
-use crate::{
-    chat_input,
-    output::Output,
-    protocol::{parse_session_id, supported_effort, ChatRequest, Event, Failure},
+use super::{
+    input,
     sessions::profile_key,
     steering,
     storage::{HistoryTurn, ProviderSession, Store, Turn},
+    types::{parse_session_id, supported_effort, ChatEvent, ChatRequest, Failure},
 };
 
 const MAX_PROMPT_BYTES: usize = 24 * 1024;
 const TURN_TIMEOUT: Duration = Duration::from_secs(300);
 
-#[derive(Clone, Copy)]
-pub struct Mode {
-    pub stream: bool,
-    pub steerable: bool,
-    pub interactive: bool,
-}
-
 pub async fn run(
     data_dir: &Path,
     mut request: ChatRequest,
-    output: &mut Output<impl Write>,
-    mode: Mode,
+    events: &mpsc::UnboundedSender<ChatEvent>,
     cancel: watch::Receiver<bool>,
 ) -> Result<(), Failure> {
     validate(&mut request)?;
@@ -50,7 +41,7 @@ pub async fn run(
     }
     let _lock = store.lock_session(id, cancel.clone()).await?;
     let turn = store.begin(id, requested.is_none(), &request)?;
-    let provider = request.provider_id.adapter_id();
+    let provider = request.provider_id.id();
     let result = async {
         let client = AgentClient::new("agkit");
         let adapter = client
@@ -73,21 +64,14 @@ pub async fn run(
 
         let req = AgentTurnRequest {
             session_id: expected.map(str::to_owned),
-            model: request.model,
-            effort: request.effort,
+            model: request.model.clone(),
+            effort: request.effort.clone(),
             working_dir,
             // Keep each provider's normal restrictions.
             ..AgentTurnRequest::new(prompt)
         };
         let (provider_session_id, answer) = execute(
-            adapter,
-            req,
-            expected,
-            output,
-            mode,
-            &store,
-            &turn,
-            cancel,
+            adapter, req, expected, events, &request, &store, &turn, cancel,
         )
         .await?;
         store.complete(&turn, provider, &profile, &provider_session_id, &answer)?;
@@ -96,10 +80,17 @@ pub async fn run(
     .await;
 
     match result {
-        Ok(answer) => output.event(Event::Completed {
-            session_id: &id.to_string(),
-            answer: &answer,
-        }),
+        Ok(answer) => {
+            drop(store);
+            drop(_lock);
+            emit(
+                events,
+                ChatEvent::Completed {
+                    session_id: id.to_string(),
+                    answer,
+                },
+            )
+        }
         Err(error) => {
             store.fail(&turn, &error)?;
             Err(error)
@@ -201,8 +192,8 @@ async fn execute(
     adapter: &dyn AgentProvider,
     req: AgentTurnRequest,
     expected: Option<&str>,
-    output: &mut Output<impl Write>,
-    mode: Mode,
+    events: &mpsc::UnboundedSender<ChatEvent>,
+    mode: &ChatRequest,
     store: &Store,
     turn: &Turn,
     mut cancel: watch::Receiver<bool>,
@@ -212,10 +203,13 @@ async fn execute(
         let (tx, mut rx) = mpsc::unbounded_channel();
         let (requests, inbox) = mpsc::channel(1);
         let (ready, mut readiness) = oneshot::channel();
-        let (input, mut input_rx) = mpsc::channel(1);
-        let steering = mode.steerable.then_some(TurnSteering { ready, requests: inbox });
+        let (input_sender, mut input_rx) = mpsc::channel(1);
+        let steering = mode.steerable.then_some(TurnSteering {
+            ready,
+            requests: inbox,
+        });
         let process = if mode.interactive {
-            adapter.interactive_managed_turn(req, tx, check_cancel, steering, input)
+            adapter.interactive_managed_turn(req, tx, check_cancel, steering, input_sender)
         } else if let Some(steering) = steering {
             adapter.steerable_managed_turn(req, tx, check_cancel, steering)
         } else if mode.stream {
@@ -234,7 +228,8 @@ async fn execute(
         let mut ready_pending = mode.steerable;
         let mut bridge_pending = mode.steerable;
         let mut input_open = mode.interactive;
-        let mut waiting: Option<futures_util::future::LocalBoxFuture<'_, Result<(), Failure>>> = None;
+        let mut waiting: Option<futures_util::future::LocalBoxFuture<'_, Result<(), Failure>>> =
+            None;
         let mut observed = None;
         let mut completed = None;
         let result = loop {
@@ -248,17 +243,17 @@ async fn execute(
                     ready_pending = false;
                     if result.is_ok() {
                         store.enable_steering(turn)?;
-                        output.event(Event::Started { session_id: &turn.session_id, turn_id: &turn.id })?;
+                        emit(events, ChatEvent::Started { session_id: turn.session_id.clone(), turn_id: turn.id.clone() })?;
                     }
                 }
                 result = &mut process => break result,
                 event = rx.recv() => match event {
-                    Some(event) => relay(event, &mut observed, &mut completed, output)?,
+                    Some(event) => relay(event, &mut observed, &mut completed, events)?,
                     None => break process.as_mut().await,
                 },
                 request = input_rx.recv(), if input_open && waiting.is_none() => {
                     match request {
-                        Some(request) => waiting = Some(Box::pin(chat_input::begin(store, turn, output, request)?)),
+                        Some(request) => waiting = Some(Box::pin(input::begin(store, turn, events, request)?)),
                         None => input_open = false,
                     }
                 }
@@ -272,7 +267,7 @@ async fn execute(
             bridge.await?;
         }
         while let Ok(event) = rx.try_recv() {
-            relay(event, &mut observed, &mut completed, output)?;
+            relay(event, &mut observed, &mut completed, events)?;
         }
         result.map_err(|error| Failure::provider(error, expected.is_some()))?;
         let (answer, reported) = completed
@@ -306,7 +301,7 @@ fn relay(
     event: AgentStreamEvent,
     observed: &mut Option<String>,
     completed: &mut Option<(String, Option<String>)>,
-    output: &mut Output<impl Write>,
+    events: &mpsc::UnboundedSender<ChatEvent>,
 ) -> Result<(), Failure> {
     match event {
         AgentStreamEvent::SessionStarted { session_id } => {
@@ -321,13 +316,20 @@ fn relay(
             }
             *observed = Some(session_id);
         }
-        AgentStreamEvent::AnswerDelta { text } => {
-            output.event(Event::AnswerDelta { text: &text })?
-        }
+        AgentStreamEvent::AnswerDelta { text } => emit(events, ChatEvent::AnswerDelta { text })?,
         AgentStreamEvent::Completed { answer, session_id } => {
             *completed = Some((answer, session_id))
         }
         _ => {}
     }
     Ok(())
+}
+
+pub(super) fn emit(
+    events: &mpsc::UnboundedSender<ChatEvent>,
+    event: ChatEvent,
+) -> Result<(), Failure> {
+    events
+        .send(event)
+        .map_err(|_| Failure::new("output_closed", "The client closed the chat stream"))
 }

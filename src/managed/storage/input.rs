@@ -1,9 +1,9 @@
-use agent_kit::providers::input::{InputAnswers, InputQuestion};
+use crate::providers::input::{InputAnswers, InputQuestion};
 use chrono::Utc;
 use rusqlite::{params, OptionalExtension};
 
 use super::{Store, Turn};
-use crate::protocol::Failure;
+use crate::managed::types::Failure;
 
 pub struct PendingInput<'a> {
     store: &'a Store,

@@ -1,4 +1,3 @@
-mod chat;
 mod chat_input;
 mod cli;
 mod discovery;
@@ -6,14 +5,11 @@ mod discovery;
 mod mcp;
 mod output;
 mod protocol;
-mod sessions;
-mod steering;
-mod storage;
 
 use std::{io, process::ExitCode};
 
+use agent_kit::managed::{self, ManagedClient};
 use clap::Parser;
-use tokio::sync::watch;
 
 use cli::{
     ChatCommand, Cli, Command, ModelsCommand, ProvidersCommand, QuotaCommand, SessionsCommand,
@@ -31,33 +27,33 @@ async fn main() -> ExitCode {
                 let directory = cli::data_dir(args.data_dir)?;
                 match chat.command.take() {
                     Some(ChatCommand::Steer { session_id, turn_id, prompt }) => {
-                        let result = steering::send(&directory, &session_id, turn_id.as_deref(), prompt).await?;
+                        let result = managed::steer(&directory, &session_id, turn_id.as_deref(), prompt).await?;
                         return output.query(&result);
                     }
                     Some(ChatCommand::Answer { request_id, answer, .. }) => {
                         let (id, reply) = cli::answer_request(request_id, answer)?;
-                        let result = chat_input::submit(&directory, id, reply)?;
+                        let result = managed::submit(&directory, id, reply)?;
                         return output.query(&result);
                     }
                     None => {}
                 }
-                let (stream, steerable) = (chat.stream, chat.steerable);
                 let request = chat.request()?;
-                let mode = chat::Mode {
-                    stream: stream || steerable || request.interactive,
-                    steerable,
-                    interactive: request.interactive,
-                };
-                if mode.stream {
+                if request.stream || request.steerable || request.interactive {
                     output.enable_text_stream();
                 }
-                let (stop, cancelled) = watch::channel(false);
+                let client = ManagedClient::from_path(directory.clone())?;
+                let turn = client.start_chat(request)?;
+                let stop_turn = turn.clone();
                 let signals = tokio::spawn(async move {
                     stop_signal().await;
-                    let _ = stop.send(true);
+                    stop_turn.cancel();
                 });
-                let result = chat::run(&directory, request, &mut output, mode, cancelled).await;
+                let result = chat_input::consume(&directory, &turn, &mut output).await;
                 signals.abort();
+                if result.is_err() {
+                    turn.cancel();
+                    while turn.next_event().await.is_some() {}
+                }
                 result
             }
             Command::Providers {
@@ -99,7 +95,7 @@ async fn main() -> ExitCode {
                 let directory = cli::data_dir(args.data_dir)?;
                 match command {
                     SessionsCommand::List { page, cursor } => {
-                        let result = storage::queries::list_sessions(
+                        let result = managed::list_sessions(
                             &directory,
                             page.limit,
                             cursor.as_deref(),
@@ -111,7 +107,7 @@ async fn main() -> ExitCode {
                         page,
                         before_sequence,
                     } => {
-                        let result = storage::queries::session_history(
+                        let result = managed::session_history(
                             &directory,
                             &session_id,
                             page.limit,
@@ -121,7 +117,7 @@ async fn main() -> ExitCode {
                     }
                     SessionsCommand::Delete { session_id, yes } => {
                         let id = protocol::parse_session_id(&session_id)?;
-                        if !storage::queries::has_session(&directory, id)? {
+                        if !managed::has_session(&directory, id)? {
                             return Err(Failure::unknown_session());
                         }
                         let confirmed = yes || cli::confirm(
@@ -132,7 +128,7 @@ async fn main() -> ExitCode {
                             tokio::select! {
                                 biased;
                                 _ = stop_signal() => return Err(Failure::new("cancelled", "Session deletion was cancelled")),
-                                result = sessions::delete(&directory, id) => result?,
+                                result = managed::delete_session(&directory, id) => result?,
                             }
                         }
                         output.query(&protocol::SessionDeletion { session_id: id.to_string(), deleted: confirmed })
@@ -145,9 +141,9 @@ async fn main() -> ExitCode {
     match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            let _ = output.event(Event::Failed {
-                code: error.code,
-                message: &error.message,
+            let _ = output.event(&Event::Failed {
+                code: error.code.clone(),
+                message: error.message,
             });
             ExitCode::from(if error.code == "cancelled" { 130 } else { 1 })
         }

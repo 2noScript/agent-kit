@@ -27,6 +27,8 @@ Tham khảo [Homebrew tap](https://docs.brew.sh/How-to-Create-and-Maintain-a-Tap
 
 ## Đưa bản phát hành lên từng kênh
 
+[Workflow SDK](../.github/workflows/sdk.yml) được mô tả trong [hướng dẫn build thư viện](library-bindings.md).
+
 Sau khi bản GitHub Release công khai, tải artifact `agkit-distribution` từ đúng lần chạy của tag. Artifact này chứa formula Homebrew và manifest WinGet được tạo từ URL theo phiên bản và SHA-256 của đúng file phát hành.
 
 - **Homebrew** — Đưa `Formula/agkit.rb` vào repo `2noScript/homebrew-agent-kit`. Kiểm tra `brew install 2noScript/agent-kit/agkit` và `brew test 2noScript/agent-kit/agkit`. Cú pháp đầy đủ cấp quyền tin cậy cho riêng formula đó. [Homebrew Tap Trust](https://docs.brew.sh/Tap-Trust)

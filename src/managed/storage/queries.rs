@@ -6,9 +6,9 @@ use uuid::Uuid;
 use super::{
     sessions::session_exists, unsupported_schema, BUSY_TIMEOUT, DATABASE_FILE, SCHEMA_VERSION,
 };
-use crate::protocol::{
-    parse_session_id, Failure, FinishedTurn, HistoryPage, Provider, SessionPage, SessionSummary,
-    TurnError,
+use crate::managed::types::{
+    parse_session_id, ChatProvider, Failure, FinishedTurn, HistoryPage, SessionPage,
+    SessionSummary, TurnError,
 };
 
 pub fn list_sessions(
@@ -85,7 +85,7 @@ pub fn session_history(
             params![session_id, last_sequence, i64::from(limit) + 1],
             |row| {
                 let adapter_id: String = row.get(1)?;
-                let provider_id = Provider::from_adapter_id(&adapter_id).ok_or_else(|| {
+                let provider_id = ChatProvider::from_id(&adapter_id).ok_or_else(|| {
                     rusqlite::Error::FromSqlConversionFailure(
                         1,
                         Type::Text,

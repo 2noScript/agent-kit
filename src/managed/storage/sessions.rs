@@ -6,7 +6,7 @@ use serde::Serialize;
 use uuid::Uuid;
 
 use super::Store;
-use crate::protocol::{ChatRequest, Failure};
+use crate::managed::types::{ChatRequest, Failure};
 
 pub struct Turn {
     pub id: String,
@@ -153,7 +153,7 @@ impl Store {
         tx.execute(
             "INSERT INTO turns (session_id, sequence, turn_id, provider_id, model_id, effort, prompt, status, started_at_ms)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'running', ?8)",
-            params![session_id, sequence, turn_id, request.provider_id.adapter_id(),
+            params![session_id, sequence, turn_id, request.provider_id.id(),
                 request.model, request.effort, request.prompt, now],
         ).map_err(Failure::storage)?;
         tx.commit().map_err(Failure::storage)?;

@@ -30,7 +30,7 @@ pub async fn providers_status(provider: Option<Provider>) -> Result<ProviderStat
     let providers = try_join_all(providers.iter().copied().map(|provider| async move {
         let adapter = adapter_for(provider)?;
         let readiness = adapter.inspect_readiness().await;
-        Ok(ProviderStatus {
+        Ok::<_, Failure>(ProviderStatus {
             provider_id: provider,
             name: adapter.display_name(),
             installed: readiness.binary_path.is_some(),

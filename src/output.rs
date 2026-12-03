@@ -60,9 +60,9 @@ impl<W: Write> Output<W> {
         .map_err(Failure::output)
     }
 
-    pub fn event(&mut self, event: Event<'_>) -> Result<(), Failure> {
+    pub fn event(&mut self, event: &Event) -> Result<(), Failure> {
         if self.json {
-            return write_json_line(&mut self.writer, &event).map_err(Failure::output);
+            return write_json_line(&mut self.writer, event).map_err(Failure::output);
         }
 
         if let Some(shown) = &mut self.streamed_text {
@@ -386,7 +386,7 @@ impl WriteText for HistoryPage {
                 output,
                 "\nTurn {}  {}",
                 turn.sequence,
-                turn.provider_id.id()
+                turn.provider_id.cli_id()
             )?;
             if let Some(model) = &turn.model {
                 write!(output, "  Model: {model}")?;

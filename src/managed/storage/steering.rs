@@ -1,9 +1,9 @@
-use agent_kit::AgentError;
+use crate::AgentError;
 use rusqlite::{params, OptionalExtension};
 use uuid::Uuid;
 
 use super::{Store, Turn};
-use crate::protocol::Failure;
+use crate::managed::types::Failure;
 
 pub enum SteerStatus {
     Waiting,

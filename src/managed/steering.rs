@@ -1,12 +1,12 @@
 use std::{path::Path, time::Duration};
 
-use agent_kit::providers::provider::SteerRequest;
+use crate::providers::provider::SteerRequest;
 use tokio::sync::{mpsc, oneshot};
 use uuid::Uuid;
 
-use crate::{
-    protocol::{parse_session_id, Failure, SteerResult},
+use super::{
     storage::{SteerStatus, Store, Turn},
+    types::{parse_session_id, Failure, SteerResult},
 };
 
 const POLL: Duration = Duration::from_millis(100);
@@ -31,7 +31,7 @@ pub async fn send(
             "Steering text must be nonempty, contain no NUL, and be at most 8 KiB",
         ));
     }
-    if !crate::storage::queries::has_session(directory, session)? {
+    if !super::storage::queries::has_session(directory, session)? {
         return Err(Failure::unknown_session());
     }
     let store = Store::open(directory)?;

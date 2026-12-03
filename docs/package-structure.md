@@ -1,6 +1,8 @@
 # Package Directory Standard
 
-The root Rust crate provides the `agkit` CLI and the Rust `AgentClient` library. External applications use the [CLI contract](cli-api.md) to integrate with `agkit`.
+The root Rust crate provides `AgentClient` and the managed chat API. External applications can use the generated SDKs or the [CLI contract](cli-api.md).
+
+See the [library build guide](library-bindings.md) for the Rust-only source layout and generated Python and TypeScript packages.
 
 ## 1. Repository Layout
 
@@ -13,13 +15,14 @@ agent-kit/
 │   ├── lib.rs                 # Rust library exports
 │   ├── main.rs                # CLI entry point
 │   ├── cli.rs                 # Argument parsing
-│   ├── chat.rs                # Managed chat orchestration
+│   ├── managed/               # Shared chat, SDK types, steering and SQLite sessions
 │   ├── protocol.rs            # CLI requests, results, and events
 │   ├── output.rs              # Text and JSON output
-│   ├── storage/               # SQLite sessions and turns
 │   ├── mcp_agents.rs          # MCP client configuration
 │   └── providers/             # Provider registry, shared types, and adapters
 ├── migrations/                # SQLite schema migrations
+├── bindings/typescript/       # npm configuration for generated bindings
+├── xtask/                     # SDK build and smoke-test commands
 ├── tests/                     # Rust and CLI integration tests
 ├── scripts/test-fixtures/     # Provider CLI fixtures used by Rust tests
 └── docs/                      # CLI contract and Rust library documentation

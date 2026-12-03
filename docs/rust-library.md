@@ -20,6 +20,12 @@ agent-kit = { path = "../agent-kit" }
 
 ## Examples
 
+### Managed chat
+
+Use `agent_kit::managed::ManagedClient` when the application needs the same persistent sessions and interactive input as the CLI. Create a `ChatRequest` and call `start_chat`. Read `ChatTurn::next_event().await` until `Completed` or `Failed`. On `InputRequired`, collect a value for each question ID and call `client.answer(request_id, answers).await`. Use the `session_id` from `Completed` to continue the session.
+
+The same API is exported as `agent_kit.ManagedClient` in Python and `ManagedClient` from `@2noscript/agent-kit` on Node.js. [Build and install the generated packages](library-bindings.md).
+
 ### 1. Inspect a provider & run a local CLI turn
 
 ```rust

@@ -5,7 +5,7 @@ use std::{
     path::PathBuf,
 };
 
-use agent_kit::providers::types::ProviderAuthState;
+use agent_kit::{managed, providers::types::ProviderAuthState};
 use clap::{Arg, ArgAction, Args, Parser, Subcommand};
 use serde::de::DeserializeOwned;
 use uuid::Uuid;
@@ -335,25 +335,34 @@ pub enum ChatCommand {
 }
 
 impl ChatArgs {
-    pub fn request(self) -> Result<ChatRequest, Failure> {
-        if let (Some(provider_id), Some(model), Some(prompt)) =
+    pub fn request(self) -> Result<managed::ChatRequest, Failure> {
+        let request = if let (Some(provider_id), Some(model), Some(prompt)) =
             (self.provider, self.model, self.prompt)
         {
-            return Ok(ChatRequest {
+            ChatRequest {
                 session_id: self.session_id,
                 provider_id,
                 model: Some(model),
                 effort: self.effort,
                 prompt,
                 interactive: self.interactive,
-            });
-        }
-        let mut request: ChatRequest = read_json(
-            "chat request",
-            "Send a JSON request through stdin or pass --provider, --model and a prompt",
-        )?;
-        request.interactive |= self.interactive;
-        Ok(request)
+            }
+        } else {
+            read_json(
+                "chat request",
+                "Send a JSON request through stdin or pass --provider, --model and a prompt",
+            )?
+        };
+        Ok(managed::ChatRequest {
+            session_id: request.session_id,
+            provider_id: request.provider_id.managed(),
+            model: request.model,
+            effort: request.effort,
+            prompt: request.prompt,
+            stream: self.stream,
+            steerable: self.steerable,
+            interactive: request.interactive || self.interactive,
+        })
     }
 }
 

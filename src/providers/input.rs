@@ -8,6 +8,7 @@ use super::types::AgentError;
 pub type InputAnswers = BTreeMap<String, Vec<String>>;
 
 #[derive(Clone, Deserialize, Serialize)]
+#[cfg_attr(feature = "uniffi-bindings", derive(uniffi::Record))]
 #[serde(rename_all = "camelCase")]
 pub struct InputQuestion {
     pub id: String,
@@ -17,10 +18,11 @@ pub struct InputQuestion {
     pub allow_other: bool,
     pub multiple: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub max_selections: Option<usize>,
+    pub max_selections: Option<u32>,
 }
 
 #[derive(Clone, Deserialize, Serialize)]
+#[cfg_attr(feature = "uniffi-bindings", derive(uniffi::Record))]
 pub struct InputOption {
     pub value: String,
     pub label: String,

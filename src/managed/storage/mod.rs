@@ -1,5 +1,5 @@
-pub mod queries;
 mod input;
+pub mod queries;
 mod sessions;
 mod steering;
 
@@ -13,10 +13,10 @@ use rusqlite::{Connection, TransactionBehavior};
 use tokio::sync::watch;
 use uuid::Uuid;
 
-use crate::protocol::Failure;
+use crate::managed::types::Failure;
 
-pub use sessions::{HistoryTurn, ProviderSession, Turn};
 pub use input::{input_closed, PendingInput};
+pub use sessions::{HistoryTurn, ProviderSession, Turn};
 pub use steering::SteerStatus;
 
 const DATABASE_FILE: &str = "agkit.sqlite3";
@@ -65,27 +65,29 @@ impl Store {
         if version == 0 {
             transaction
                 .execute_batch(include_str!(
-                    "../../migrations/001_create_session_tables.sql"
+                    "../../../migrations/001_create_session_tables.sql"
                 ))
                 .map_err(Failure::storage)?;
         }
         if version < 2 {
             transaction
                 .execute_batch(include_str!(
-                    "../../migrations/002_create_session_deletions.sql"
+                    "../../../migrations/002_create_session_deletions.sql"
                 ))
                 .map_err(Failure::storage)?;
         }
         if version < 3 {
             transaction
                 .execute_batch(include_str!(
-                    "../../migrations/003_create_turn_steering.sql"
+                    "../../../migrations/003_create_turn_steering.sql"
                 ))
                 .map_err(Failure::storage)?;
         }
         if version < 4 {
             transaction
-                .execute_batch(include_str!("../../migrations/004_create_turn_input.sql"))
+                .execute_batch(include_str!(
+                    "../../../migrations/004_create_turn_input.sql"
+                ))
                 .map_err(Failure::storage)?;
         }
         if version < SCHEMA_VERSION {

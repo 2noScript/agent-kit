@@ -1,0 +1,15 @@
+[build-system]
+requires = ["maturin==1.16.0"]
+build-backend = "maturin"
+
+[project]
+name = "agent-kit"
+dynamic = ["version"]
+description = "Managed Agent Kit chat and provider orchestration"
+requires-python = ">=3.10"
+readme = "docs/rust-library.md"
+
+[tool.maturin]
+bindings = "uniffi"
+features = ["uniffi-cli"]
+module-name = "agent_kit"

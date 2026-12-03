@@ -1,18 +1,21 @@
 use std::path::Path;
 
-use agent_kit::providers::provider::AgentProvider;
+use crate::providers::provider::AgentProvider;
 use uuid::Uuid;
 
-use crate::{
-    cli::env_path,
-    discovery,
-    protocol::{Failure, Provider},
+use super::{
     storage::Store,
+    types::{ChatProvider, Failure},
 };
 
 pub fn profile_key(adapter: &dyn AgentProvider) -> Result<String, Failure> {
-    let home = env_path("HOME")
-        .or_else(|| env_path("USERPROFILE"))
+    let home = ["HOME", "USERPROFILE"]
+        .into_iter()
+        .find_map(|name| {
+            std::env::var_os(name)
+                .filter(|path| !path.is_empty())
+                .map(std::path::PathBuf::from)
+        })
         .ok_or_else(|| {
             Failure::new(
                 "profile_unavailable",
@@ -44,13 +47,14 @@ pub async fn delete(root: &Path, id: Uuid) -> Result<(), Failure> {
     let pending = store.providers_pending_deletion(id)?;
     let mut targets = Vec::with_capacity(pending.len());
     for link in pending {
-        let provider = Provider::from_adapter_id(&link.provider_id).ok_or_else(|| {
+        let provider = ChatProvider::from_id(&link.provider_id).ok_or_else(|| {
             Failure::new(
                 "storage_error",
                 "Unknown provider in the agkit session store",
             )
         })?;
-        let adapter = discovery::adapter_for(provider)?;
+        let adapter = crate::providers::get_provider(provider.id())
+            .map_err(|error| Failure::provider(error, false))?;
         if profile_key(adapter).map_err(|error| provider_failure(provider, error))?
             != link.profile_key
         {
@@ -67,22 +71,22 @@ pub async fn delete(root: &Path, id: Uuid) -> Result<(), Failure> {
 
     store.begin_deletion(id)?;
     for (provider, adapter, provider_session_id) in targets {
-        let cwd = store.working_dir(id, provider.adapter_id())?;
+        let cwd = store.working_dir(id, provider.id())?;
         adapter
             .delete_managed_session(&provider_session_id, &cwd)
             .await
             .map_err(|error| provider_failure(provider, Failure::provider(error, false)))?;
-        store.mark_provider_deleted(id, provider.adapter_id())?;
+        store.mark_provider_deleted(id, provider.id())?;
     }
     store.finish_deletion(id)
 }
 
-fn provider_failure(provider: Provider, error: Failure) -> Failure {
+fn provider_failure(provider: ChatProvider, error: Failure) -> Failure {
     Failure::new(
         error.code,
         format!(
             "Could not delete the {} session. {}",
-            provider.id(),
+            provider.cli_id(),
             error.message
         ),
     )

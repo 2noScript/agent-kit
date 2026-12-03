@@ -114,7 +114,7 @@ struct Field {
     options: Vec<InputOption>,
     #[serde(default)]
     custom: bool,
-    max_items: Option<usize>,
+    max_items: Option<u32>,
 }
 
 #[derive(Clone, Copy, Deserialize)]
