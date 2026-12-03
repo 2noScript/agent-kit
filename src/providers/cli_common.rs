@@ -157,6 +157,45 @@ pub async fn run_probe_command(
         .map_err(|e| format!("Failed to run {}: {e}", binary.display()))
 }
 
+/// Let the native provider own the login exchange and its credential store.
+pub(super) async fn run_cli_login(
+    provider_id: &str,
+    args: &[&str],
+    stdout: Stdio,
+) -> Result<(), crate::AgentError> {
+    use crate::AgentError;
+
+    let binary = resolve_cli_binary(provider_id)
+        .ok_or_else(|| AgentError::not_installed(provider_id, "The provider CLI is not installed"))?;
+    let status = Command::new(binary)
+        .args(args)
+        .env("PATH", augmented_path_env())
+        .stdin(Stdio::inherit())
+        .stdout(stdout)
+        .stderr(Stdio::inherit())
+        .kill_on_drop(true)
+        .status()
+        .await
+        .map_err(|error| AgentError::from_cli_message(provider_id, &error.to_string()))?;
+    if status.success() {
+        return Ok(());
+    }
+
+    let code = status.code();
+    #[cfg(unix)]
+    let code = {
+        use std::os::unix::process::ExitStatusExt;
+        code.or_else(|| status.signal().map(|signal| 128 + signal))
+    };
+    if code == Some(130) {
+        return Err(AgentError::cancelled("Login was cancelled").with_provider(provider_id));
+    }
+    Err(AgentError::authentication(
+        provider_id,
+        format!("Provider login exited with {status}"),
+    ))
+}
+
 /// Spawn a streaming CLI process, invoke `on_line` for each line of stdout, and terminate
 /// the child process promptly when `cancel` turns true.
 pub async fn run_streaming_cli<F>(

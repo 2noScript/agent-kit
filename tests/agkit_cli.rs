@@ -261,7 +261,7 @@ fn lists_supported_providers_with_short_and_mixed_commands() {
 #[test]
 fn lists_selectable_models_and_preserves_provider_errors() {
     let f = Fixture::new();
-    let expected = json!({"providerId":"opencode","models":[{"id":"opencode/model-x","label":"Model X","effortLevels":["medium"]}]});
+    let expected = json!({"providerId":"opencode","models":[{"id":"opencode/model-x","name":"Model X","effortLevels":["medium"]}]});
     for args in [
         ["models", "list", "--provider", "opencode"],
         ["m", "l", "-p", "opencode"],
@@ -276,13 +276,13 @@ fn lists_selectable_models_and_preserves_provider_errors() {
     for (provider, models) in [
         (
             "codex",
-            json!([{"id":"model-a","label":"Model A","effortLevels":["low"]}]),
+            json!([{"id":"model-a","name":"Model A","effortLevels":["low"]}]),
         ),
         (
             "agy",
             json!([
-                {"id":"model-a","label":"Model A","effortLevels":[]},
-                {"id":"model-b","label":"Model B","effortLevels":[]}
+                {"id":"model-a","name":"Model A","effortLevels":[]},
+                {"id":"model-b","name":"Model B","effortLevels":[]}
             ]),
         ),
     ] {
@@ -337,6 +337,282 @@ fn lists_selectable_models_and_preserves_provider_errors() {
 }
 
 #[test]
+fn agy_models_list_calls_only_the_native_model_catalog() {
+    let f = Fixture::new();
+    let calls = f.root.join("agy-calls.txt");
+    for args in [
+        &["models", "list", "-p", "agy"][..],
+        &["--json", "m", "l", "-p", "agy"][..],
+    ] {
+        let output = f
+            .command()
+            .args(args)
+            .env("AGKIT_AGY_CALLS", &calls)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        assert!(String::from_utf8(output.stdout)
+            .unwrap()
+            .contains("model-a"));
+    }
+    assert_eq!(fs::read_to_string(calls).unwrap(), "models\nmodels\n");
+}
+
+#[test]
+fn provider_status_reports_readiness_without_loading_models_or_quota() {
+    let f = Fixture::new();
+    let calls = f.root.join("provider-calls.txt");
+    let output = f
+        .json_command()
+        .args(["providers", "status"])
+        .env("AGKIT_PROVIDER_CALLS", &calls)
+        .output()
+        .unwrap();
+    let status = read_json(output, 0);
+    let providers = status["providers"].as_array().unwrap();
+    assert_eq!(providers.len(), 3);
+    for (entry, (id, name, auth_state)) in providers.iter().zip([
+        ("codex", "Codex", json!("ready")),
+        ("opencode", "OpenCode", Value::Null),
+        ("agy", "Antigravity", json!("not_authenticated")),
+    ]) {
+        assert_eq!(
+            entry,
+            &json!({
+                "providerId":id,"name":name,"installed":true,"authState":auth_state,
+                "binaryPath":f.root.join("bin").join(id).to_str().unwrap()
+            })
+        );
+    }
+    fs::create_dir_all(f.root.join(".gemini/antigravity-cli")).unwrap();
+    let output = f
+        .json_command()
+        .args(["p", "s", "-p", "agy"])
+        .env("AGKIT_PROVIDER_CALLS", &calls)
+        .output()
+        .unwrap();
+    let status = read_json(output, 0);
+    assert_eq!(status["providers"].as_array().unwrap().len(), 1);
+    assert_eq!(status["providers"][0]["providerId"], "agy");
+    assert_eq!(status["providers"][0]["authState"], "ready");
+
+    let output = f
+        .command()
+        .args(["p", "s", "-p", "codex"])
+        .env("AGKIT_PROVIDER_CALLS", &calls)
+        .env("AGKIT_FIXTURE_MODE", "signed_out")
+        .env_remove("OPENAI_API_KEY")
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    assert!(stdout.contains("PROVIDER ID"));
+    assert!(stdout.contains("sign-in required"));
+    assert_eq!(
+        fs::read_to_string(calls).unwrap(),
+        "codex login status\ncodex login status\n"
+    );
+    assert!(!f.root.join("data").exists());
+}
+
+#[test]
+fn providers_login_forwards_input_and_keeps_json_separate_from_prompts() {
+    let f = Fixture::new();
+    let calls = f.root.join("provider-calls.txt");
+    let mut codex = f
+        .command()
+        .args(["providers", "login", "--provider", "codex", "--yes"])
+        .env("AGKIT_PROVIDER_CALLS", &calls)
+        .env("AGKIT_FIXTURE_MODE", "login_input")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    codex
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(b"fixture response\n")
+        .unwrap();
+    let output = codex.wait_with_output().unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(
+        String::from_utf8(output.stdout).unwrap(),
+        "Follow the codex sign-in prompt\nLogin flow completed for Codex.\n"
+    );
+    assert!(output.stderr.is_empty());
+
+    for (provider, name, flags) in [
+        ("opencode", "OpenCode", &["-y"][..]),
+        ("agy", "Antigravity", &[][..]),
+    ] {
+        let output = f
+            .command()
+            .args(["p", "log", "-p", provider, "--json"])
+            .args(flags)
+            .env("AGKIT_PROVIDER_CALLS", &calls)
+            .output()
+            .unwrap();
+        assert_eq!(
+            String::from_utf8_lossy(&output.stderr),
+            format!("Follow the {provider} sign-in prompt\n")
+        );
+        assert_eq!(
+            read_json(output, 0),
+            json!({"providerId":provider,"name":name,"completed":true})
+        );
+    }
+    for args in [&["p", "log"][..], &["p", "log", "-p", "antigravity"][..]] {
+        let output = f
+            .json_command()
+            .args(args)
+            .env("AGKIT_PROVIDER_CALLS", &calls)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(2));
+        assert!(output.stdout.is_empty());
+    }
+    assert_eq!(
+        fs::read_to_string(calls).unwrap(),
+        "codex login\nopencode auth login\nagy acp --login\n"
+    );
+    assert!(!f.root.join("data").exists());
+}
+
+#[test]
+fn providers_login_requires_confirmation_for_existing_or_unverified_auth() {
+    let f = Fixture::new();
+    let calls = f.root.join("provider-calls.txt");
+    for (provider, detail) in [
+        ("codex", "already has credentials"),
+        ("opencode", "sign-in state is unverified"),
+    ] {
+        let output = f
+            .json_command()
+            .args(["p", "log", "-p", provider])
+            .env("AGKIT_PROVIDER_CALLS", &calls)
+            .output()
+            .unwrap();
+        let failure = read_json(output, 1);
+        assert_eq!(failure["type"], "failed");
+        assert_eq!(failure["code"], "confirmation_required");
+        let message = failure["message"].as_str().unwrap();
+        assert!(message.contains(detail));
+        assert!(message.contains("--yes"));
+    }
+    assert_eq!(fs::read_to_string(&calls).unwrap(), "codex login status\n");
+
+    let output = f
+        .json_command()
+        .args(["p", "log", "-p", "codex"])
+        .env("AGKIT_PROVIDER_CALLS", &calls)
+        .env("AGKIT_FIXTURE_MODE", "signed_out")
+        .env_remove("OPENAI_API_KEY")
+        .output()
+        .unwrap();
+    assert_eq!(read_json(output, 0)["completed"], true);
+    assert_eq!(
+        fs::read_to_string(calls).unwrap(),
+        "codex login status\ncodex login status\ncodex login\n"
+    );
+}
+
+#[test]
+fn providers_login_reports_native_failure_and_cancellation() {
+    let f = Fixture::new();
+    for (mode, exit, code, message) in [
+        ("login_error", 1, "authentication", "Provider login failed"),
+        ("login_cancel", 130, "cancelled", "Login was cancelled"),
+    ] {
+        let output = f
+            .json_command()
+            .args(["p", "log", "-p", "agy"])
+            .env("AGKIT_FIXTURE_MODE", mode)
+            .output()
+            .unwrap();
+        assert!(String::from_utf8_lossy(&output.stderr).contains("Follow the agy sign-in prompt"));
+        assert_eq!(
+            read_json(output, exit),
+            json!({"type":"failed","code":code,"message":message})
+        );
+    }
+}
+
+#[test]
+fn quota_show_reads_only_native_quota_or_usage() {
+    let f = Fixture::new();
+    let calls = f.root.join("provider-calls.txt");
+    let read = |args: &[&str], mode: &str, code| {
+        let output = f
+            .json_command()
+            .args(args)
+            .env("AGKIT_PROVIDER_CALLS", &calls)
+            .env("AGKIT_FIXTURE_MODE", mode)
+            .output()
+            .unwrap();
+        read_json(output, code)
+    };
+
+    let agy = read(&["quota", "show", "--provider", "agy"], "", 0);
+    assert_eq!(agy["providerId"], "agy");
+    assert_eq!(agy["available"], true);
+    let groups = agy["quotas"].as_array().unwrap();
+    assert_eq!(groups.len(), 2);
+    assert_eq!(groups[0]["name"], "Gemini");
+    assert_eq!(groups[0]["windows"][0]["name"], "5h");
+    assert_eq!(groups[0]["windows"][0]["remainingPercent"], 42.0);
+    assert_eq!(groups[1]["name"], "Other models");
+    assert_eq!(groups[1]["remainingPercent"], 75.0);
+
+    let text = f
+        .command()
+        .args(["q", "s", "-p", "agy"])
+        .env("AGKIT_PROVIDER_CALLS", &calls)
+        .output()
+        .unwrap();
+    assert!(text.status.success(), "{text:?}");
+    let text = String::from_utf8(text.stdout).unwrap();
+    assert!(text.contains("Gemini"));
+    assert!(text.contains("WINDOW ID"));
+    assert!(text.contains("42.0%"));
+
+    let codex = read(&["q", "s", "-p", "codex"], "", 0);
+    assert_eq!(codex["providerId"], "codex");
+    assert_eq!(codex["quotas"][0]["source"], "provider_api");
+    assert_eq!(codex["quotas"][0]["remainingPercent"], 80.0);
+
+    let opencode = read(&["q", "s", "-p", "opencode"], "", 0);
+    assert_eq!(opencode["providerId"], "opencode");
+    assert_eq!(opencode["available"], true);
+    assert_eq!(opencode["quotas"][0]["source"], "local_usage");
+    assert_eq!(opencode["quotas"][0]["usage"]["usedTokens"], 200);
+    assert!(opencode["quotas"][0]["remainingPercent"].is_null());
+
+    let empty = read(&["q", "s", "-p", "agy"], "quota_empty", 0);
+    assert_eq!(
+        empty,
+        json!({"providerId":"agy","available":false,"quotas":[]})
+    );
+    let error = read(&["q", "s", "-p", "agy"], "quota_error", 1);
+    assert_eq!(error["type"], "failed");
+    assert_eq!(error["code"], "authentication");
+
+    assert_eq!(
+        fs::read_to_string(calls).unwrap(),
+        concat!(
+            "agy -p /quota --output-format json\n",
+            "agy -p /quota --output-format json\n",
+            "codex app-server --listen stdio://\n",
+            "opencode stats --json --models --days 1\n",
+            "agy -p /quota --output-format json\n",
+            "agy -p /quota --output-format json\n",
+        )
+    );
+    assert!(!f.root.join("data").exists());
+}
+
+#[test]
 fn advertises_short_commands_at_each_level() {
     let f = Fixture::new();
     for args in [["--help"], ["help"]] {
@@ -347,7 +623,10 @@ fn advertises_short_commands_at_each_level() {
         for (full, short) in [
             ("agkit chat", "agkit c"),
             ("agkit providers list", "agkit p l"),
+            ("agkit providers status", "agkit p s"),
+            ("agkit providers login", "agkit p log"),
             ("agkit models list", "agkit m l"),
+            ("agkit quota show", "agkit q s"),
             ("agkit sessions list", "agkit s l"),
             ("agkit sessions history", "agkit s hist"),
         ] {
@@ -372,8 +651,19 @@ fn advertises_short_commands_at_each_level() {
                 "[alias: s]",
             ][..],
         ),
-        (&["p", "--help"][..], &["list", "[alias: l]"][..]),
+        (
+            &["p", "--help"][..],
+            &[
+                "list",
+                "[alias: l]",
+                "status",
+                "[alias: s]",
+                "login",
+                "[alias: log]",
+            ][..],
+        ),
         (&["m", "--help"][..], &["list", "[alias: l]"][..]),
+        (&["q", "--help"][..], &["show", "[alias: s]"][..]),
         (
             &["s", "--help"][..],
             &["list", "history", "[alias: l]", "[alias: hist]"][..],

@@ -1,6 +1,9 @@
 use std::io::{self, Write};
 
-use agent_kit::{AgentError, AgentErrorCode};
+use agent_kit::{
+    providers::types::{AgentQuotaUsage, ProviderAuthState},
+    AgentError, AgentErrorCode,
+};
 use clap::ValueEnum;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -60,6 +63,62 @@ pub struct ProviderEntry {
 }
 
 #[derive(Serialize)]
+pub struct ProviderStatuses {
+    pub providers: Vec<ProviderStatus>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProviderStatus {
+    pub provider_id: Provider,
+    pub name: &'static str,
+    pub installed: bool,
+    pub auth_state: Option<ProviderAuthState>,
+    pub binary_path: Option<String>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LoginResult {
+    pub provider_id: Provider,
+    pub name: &'static str,
+    pub completed: bool,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QuotaReport {
+    pub provider_id: Provider,
+    pub available: bool,
+    pub quotas: Vec<QuotaEntry>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QuotaEntry {
+    pub name: Option<String>,
+    pub available: bool,
+    pub source: String,
+    pub status: String,
+    pub remaining_percent: Option<f64>,
+    pub reset_at: Option<String>,
+    pub windows: Vec<QuotaWindow>,
+    pub usage: Option<AgentQuotaUsage>,
+    pub summary: String,
+    pub updated_at: i64,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QuotaWindow {
+    pub id: String,
+    pub name: String,
+    pub remaining_percent: Option<f64>,
+    pub status: String,
+    pub reset_at: Option<String>,
+}
+
+#[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ModelList {
     pub provider_id: Provider,
@@ -72,7 +131,7 @@ pub struct ModelEntry {
     pub id: String,
     #[serde(skip)]
     pub display_id: String,
-    pub label: String,
+    pub name: String,
     pub effort_levels: Vec<String>,
 }
 
@@ -162,6 +221,14 @@ impl Failure {
             "unknown_session",
             "This sessionId does not exist in the selected agkit data directory",
         )
+    }
+
+    pub fn login(error: AgentError) -> Self {
+        match error.code {
+            AgentErrorCode::Authentication => Self::new("authentication", "Provider login failed"),
+            AgentErrorCode::Cancelled => Self::new("cancelled", "Login was cancelled"),
+            _ => Self::provider(error, false),
+        }
     }
 
     pub fn provider(error: AgentError, resuming: bool) -> Self {

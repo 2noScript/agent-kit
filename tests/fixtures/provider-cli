@@ -1,11 +1,62 @@
 #!/bin/sh
 provider=${0##*/}
+if [ -n "${AGKIT_PROVIDER_CALLS:-}" ]; then
+    printf '%s %s\n' "$provider" "$*" >> "$AGKIT_PROVIDER_CALLS"
+fi
+if [ "$provider" = agy ] && [ -n "${AGKIT_AGY_CALLS:-}" ]; then
+    printf '%s\n' "$*" >> "$AGKIT_AGY_CALLS"
+fi
+case "$provider:$*" in
+    'codex:login'|'opencode:auth login'|'agy:acp --login')
+        printf 'Follow the %s sign-in prompt\n' "$provider"
+        case "${AGKIT_FIXTURE_MODE:-}" in
+            login_input)
+                IFS= read -r response
+                [ "$response" = 'fixture response' ] || exit 1
+                ;;
+            login_cancel) exit 130 ;;
+            login_error) printf '%s\n' 'Login denied' >&2; exit 1 ;;
+        esac
+        exit 0
+        ;;
+esac
+if [ "$provider" = codex ] && [ "$*" = 'login status' ]; then
+    if [ "${AGKIT_FIXTURE_MODE:-}" = signed_out ]; then
+        printf '%s\n' 'Not logged in' >&2
+        exit 1
+    fi
+    printf '%s\n' 'Logged in using ChatGPT'
+    exit 0
+fi
+if [ "$provider" = codex ] && [ "$*" = 'app-server --listen stdio://' ]; then
+    while IFS= read -r request; do
+        case "$request" in
+            *'"method":"account/rateLimits/read"'*)
+                printf '%s\n' '{"jsonrpc":"2.0","id":2,"result":{"rateLimits":{"primary":{"usedPercent":20,"windowDurationMins":300}}}}'
+                exit 0
+                ;;
+        esac
+    done
+    exit 1
+fi
 if [ "$provider" = codex ] && [ "$1" = debug ] && [ "$2" = models ]; then
     printf '%s\n' '{"models":[{"slug":"model-a","display_name":"Model A","supported_reasoning_levels":[{"effort":"low"},{"effort":"unsupported"}]},{"slug":"hidden","visibility":"hide"}]}'
     exit 0
 fi
 if [ "$provider" = agy ] && [ "$1" = models ]; then
     printf 'model-a\tModel A\nmodel-b\tModel B\n'
+    exit 0
+fi
+if [ "$provider" = agy ] && [ "$*" = '-p /quota --output-format json' ]; then
+    case "${AGKIT_FIXTURE_MODE:-}" in
+        quota_empty) printf '%s\n' '{"groups":[]}' ;;
+        quota_error) printf '%s\n' '401 Unauthorized' >&2; exit 1 ;;
+        *) printf '%s\n' '{"groups":[{"name":"Gemini","buckets":[{"window":"5h","remaining_fraction":0.42}]},{"name":"Other models","buckets":[{"window":"weekly","remaining_fraction":0.75}]}]}' ;;
+    esac
+    exit 0
+fi
+if [ "$provider" = opencode ] && [ "$*" = 'stats --json --models --days 1' ]; then
+    printf '%s\n' '{"sessions":2,"tokens":{"input":150,"output":50},"cost":0.012}'
     exit 0
 fi
 if [ "$provider" = opencode ] && [ "$1" = api ]; then

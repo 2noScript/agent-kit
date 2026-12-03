@@ -1,10 +1,13 @@
 use std::io::{self, Write};
+use std::process::Stdio;
 
+use agent_kit::providers::types::ProviderAuthState;
 use chrono::{DateTime, Local, Utc};
 use serde::Serialize;
 
 use crate::protocol::{
-    write_json_line, Event, Failure, HistoryPage, ModelList, ProviderList, SessionPage,
+    write_json_line, Event, Failure, HistoryPage, LoginResult, ModelList, ProviderList,
+    ProviderStatuses, QuotaReport, SessionPage,
 };
 
 pub struct Output<W> {
@@ -15,6 +18,19 @@ pub struct Output<W> {
 impl<W: Write> Output<W> {
     pub fn new(writer: W, json: bool) -> Self {
         Self { writer, json }
+    }
+
+    pub fn login_stdout(&self) -> Result<Stdio, Failure> {
+        if self.json {
+            stderr_as_stdio().map_err(|_| {
+                Failure::new(
+                    "output_unavailable",
+                    "Could not attach provider login output",
+                )
+            })
+        } else {
+            Ok(Stdio::inherit())
+        }
     }
 
     pub fn query(&mut self, value: &(impl Serialize + WriteText)) -> Result<(), Failure> {
@@ -53,6 +69,39 @@ pub trait WriteText {
     fn write_text(&self, output: &mut impl Write) -> io::Result<()>;
 }
 
+fn stderr_as_stdio() -> io::Result<Stdio> {
+    #[cfg(unix)]
+    {
+        use std::os::fd::AsFd;
+        io::stderr().as_fd().try_clone_to_owned().map(Stdio::from)
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::AsHandle;
+        io::stderr()
+            .as_handle()
+            .try_clone_to_owned()
+            .map(Stdio::from)
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "Cannot inherit stderr for login",
+        ))
+    }
+}
+
+impl WriteText for LoginResult {
+    fn write_text(&self, output: &mut impl Write) -> io::Result<()> {
+        if self.completed {
+            writeln!(output, "Login flow completed for {}.", self.name)
+        } else {
+            writeln!(output, "Login skipped for {}.", self.name)
+        }
+    }
+}
+
 impl WriteText for ProviderList {
     fn write_text(&self, output: &mut impl Write) -> io::Result<()> {
         let rows: Vec<_> = self
@@ -61,6 +110,75 @@ impl WriteText for ProviderList {
             .map(|provider| [provider.provider_id.id(), provider.name])
             .collect();
         write_table(output, ["PROVIDER ID", "NAME"], &rows)
+    }
+}
+
+impl WriteText for ProviderStatuses {
+    fn write_text(&self, output: &mut impl Write) -> io::Result<()> {
+        let rows: Vec<_> = self
+            .providers
+            .iter()
+            .map(|provider| {
+                let auth = match provider.auth_state {
+                    Some(ProviderAuthState::Ready) => "ready",
+                    Some(ProviderAuthState::NotInstalled) => "not installed",
+                    Some(ProviderAuthState::NotAuthenticated) => "sign-in required",
+                    Some(ProviderAuthState::NeedsApiKey) => "API key required",
+                    Some(ProviderAuthState::Unavailable) => "unavailable",
+                    None => "unverified",
+                };
+                [
+                    provider.provider_id.id(),
+                    provider.name,
+                    if provider.installed { "yes" } else { "no" },
+                    auth,
+                    provider.binary_path.as_deref().unwrap_or("-"),
+                ]
+            })
+            .collect();
+        write_table(
+            output,
+            ["PROVIDER ID", "NAME", "INSTALLED", "AUTH", "BINARY"],
+            &rows,
+        )
+    }
+}
+
+impl WriteText for QuotaReport {
+    fn write_text(&self, output: &mut impl Write) -> io::Result<()> {
+        writeln!(output, "Quota and usage for {}", self.provider_id.id())?;
+        if self.quotas.is_empty() {
+            return writeln!(output, "No quota data available.");
+        }
+        for quota in &self.quotas {
+            if let Some(name) = &quota.name {
+                writeln!(output, "\n{name}")?;
+            }
+            writeln!(output, "{}", quota.summary)?;
+            if !quota.windows.is_empty() {
+                let rows: Vec<_> = quota
+                    .windows
+                    .iter()
+                    .map(|window| {
+                        [
+                            window.id.clone(),
+                            window.name.clone(),
+                            window
+                                .remaining_percent
+                                .map_or_else(|| "-".to_string(), |value| format!("{value:.1}%")),
+                            window.status.clone(),
+                            window.reset_at.clone().unwrap_or_else(|| "-".to_string()),
+                        ]
+                    })
+                    .collect();
+                write_table(
+                    output,
+                    ["WINDOW ID", "NAME", "REMAINING", "STATUS", "RESET AT"],
+                    &rows,
+                )?;
+            }
+        }
+        Ok(())
     }
 }
 
@@ -82,7 +200,7 @@ impl WriteText for ModelList {
             .map(|(model, effort)| {
                 [
                     model.display_id.as_str(),
-                    model.label.as_str(),
+                    model.name.as_str(),
                     if effort.is_empty() {
                         "-"
                     } else {

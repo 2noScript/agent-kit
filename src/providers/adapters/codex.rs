@@ -15,14 +15,14 @@ use crate::catalog::cli_provider;
 use crate::mcp_agents;
 use crate::providers::cli_common::{
     augmented_path_env, compact_summary, fail_cli_turn, require_cli_binary_for_turn,
-    resolve_cli_binary, run_probe_command, run_streaming_cli,
+    resolve_cli_binary, run_cli_login, run_probe_command, run_streaming_cli,
 };
 use crate::providers::provider::AgentProvider;
 use crate::providers::types::{
     compute_tokens_per_sec, quota_status_for_percent, AgentError, AgentModelOption,
-    AgentProviderCapabilities, AgentProviderConfig, AgentProviderDescriptor, AgentQuotaSnapshot,
-    AgentQuotaUsage, AgentQuotaWindow, AgentStreamEvent, AgentTurnRequest, ProviderAuthState,
-    ProviderKind,
+    AgentProviderCapabilities, AgentProviderConfig, AgentProviderDescriptor, AgentProviderReadiness,
+    AgentQuotaSnapshot, AgentQuotaUsage, AgentQuotaWindow, AgentStreamEvent, AgentTurnRequest,
+    ProviderAuthState, ProviderKind,
 };
 
 #[derive(Default)]
@@ -404,36 +404,16 @@ impl AgentProvider for CodexProvider {
         }
     }
 
-    fn inspect_status<'a>(
-        &'a self,
-        _cfg: &'a AgentProviderConfig,
-        mcp_server_name: &'a str,
-    ) -> BoxFuture<'a, AgentProviderDescriptor> {
-        let id = self.id().to_string();
-        let display_name = self.display_name().to_string();
-        let capabilities = self.capabilities();
-        let mcp_attached = mcp_agents::is_agent_id_connected("codex", mcp_server_name);
-        let default_model = read_configured_codex_model().unwrap_or_default();
-        let spec = cli_provider("codex");
-
+    fn inspect_readiness(&self) -> BoxFuture<'_, AgentProviderReadiness> {
         Box::pin(async move {
-            let Some(binary) = resolve_cli_binary("codex") else {
-                return AgentProviderDescriptor {
-                    id,
-                    display_name,
-                    kind: ProviderKind::ExternalCli,
-                    auth_state: ProviderAuthState::NotInstalled,
+            let Some(binary) = resolve_cli_binary(self.id()) else {
+                return AgentProviderReadiness {
                     binary_path: None,
-                    mcp_attached,
-                    status_detail: "Codex CLI not found on this machine".to_string(),
-                    default_model,
-                    install_command: Some(spec.install_command.clone()),
-                    login_command: Some(spec.login_command.clone()),
-                    capabilities,
+                    auth_state: Some(ProviderAuthState::NotInstalled),
+                    detail: "Codex CLI not found on this machine".to_string(),
                 };
             };
 
-            let binary_path = Some(binary.to_string_lossy().into_owned());
             let has_env_key = env::var("OPENAI_API_KEY")
                 .map(|k| !k.trim().is_empty())
                 .unwrap_or(false);
@@ -482,7 +462,33 @@ impl AgentProvider for CodexProvider {
                 Err(err) => (ProviderAuthState::Unavailable, err),
             };
 
-            let resolved_default = if default_model.is_empty() {
+            AgentProviderReadiness {
+                binary_path: Some(binary.to_string_lossy().into_owned()),
+                auth_state: Some(auth_state),
+                detail: status_detail,
+            }
+        })
+    }
+
+    fn login(&self, stdout: Stdio) -> BoxFuture<'_, Result<(), AgentError>> {
+        Box::pin(run_cli_login(self.id(), &["login"], stdout))
+    }
+
+    fn inspect_status<'a>(
+        &'a self,
+        _cfg: &'a AgentProviderConfig,
+        mcp_server_name: &'a str,
+    ) -> BoxFuture<'a, AgentProviderDescriptor> {
+        let id = self.id().to_string();
+        let display_name = self.display_name().to_string();
+        let capabilities = self.capabilities();
+        let mcp_attached = mcp_agents::is_agent_id_connected("codex", mcp_server_name);
+        let default_model = read_configured_codex_model().unwrap_or_default();
+        let spec = cli_provider("codex");
+
+        Box::pin(async move {
+            let readiness = self.inspect_readiness().await;
+            let resolved_default = if readiness.binary_path.is_some() && default_model.is_empty() {
                 load_codex_models_from_cli_or_cache()
                     .await
                     .ok()
@@ -497,10 +503,10 @@ impl AgentProvider for CodexProvider {
                 id,
                 display_name,
                 kind: ProviderKind::ExternalCli,
-                auth_state,
-                binary_path,
+                auth_state: readiness.auth_state.unwrap_or(ProviderAuthState::Unavailable),
+                binary_path: readiness.binary_path,
                 mcp_attached,
-                status_detail,
+                status_detail: readiness.detail,
                 default_model: resolved_default,
                 install_command: Some(spec.install_command.clone()),
                 login_command: Some(spec.login_command.clone()),

@@ -1,10 +1,11 @@
 use std::{
     env,
     fmt::Write as _,
-    io::{self, IsTerminal, Read},
+    io::{self, IsTerminal, Read, Write as _},
     path::PathBuf,
 };
 
+use agent_kit::providers::types::ProviderAuthState;
 use clap::{Arg, ArgAction, Args, Parser, Subcommand};
 
 use crate::protocol::{ChatRequest, Failure, Provider};
@@ -29,7 +30,7 @@ pub struct Cli {
     /// Directory holding the SQLite store, locks and working directories.
     #[arg(long, global = true, value_name = "PATH")]
     pub data_dir: Option<PathBuf>,
-    /// Print JSON for queries or JSONL events for chat.
+    /// Print JSON results or JSONL events for chat.
     #[arg(long, global = true)]
     pub json: bool,
     #[command(subcommand)]
@@ -79,6 +80,12 @@ pub enum Command {
         #[command(subcommand)]
         command: ModelsCommand,
     },
+    /// Read provider quota or usage.
+    #[command(visible_alias = "q")]
+    Quota {
+        #[command(subcommand)]
+        command: QuotaCommand,
+    },
     /// Read sessions and chat history.
     #[command(visible_alias = "s")]
     Sessions {
@@ -92,6 +99,75 @@ pub enum ProvidersCommand {
     /// List the providers supported by this binary.
     #[command(visible_alias = "l")]
     List,
+    /// Check installation and sign-in state.
+    #[command(visible_alias = "s")]
+    Status {
+        /// Restrict the result to one provider.
+        #[arg(short = 'p', long)]
+        provider: Option<Provider>,
+    },
+    /// Start the provider's interactive sign-in.
+    #[command(visible_alias = "log")]
+    Login {
+        /// Provider to sign in to.
+        #[arg(short = 'p', long)]
+        provider: Provider,
+        /// Proceed with sign-in without asking for confirmation.
+        #[arg(short = 'y', long)]
+        yes: bool,
+    },
+}
+
+pub fn confirm_login(name: &str, auth_state: Option<ProviderAuthState>) -> Result<bool, Failure> {
+    let question = match auth_state {
+        Some(ProviderAuthState::Ready) => {
+            format!("{name} already has credentials. Sign in again and possibly replace them?")
+        }
+        Some(ProviderAuthState::Unavailable) | None => {
+            format!("{name} sign-in state is unverified. Sign in and possibly replace existing credentials?")
+        }
+        Some(
+            ProviderAuthState::NotInstalled
+            | ProviderAuthState::NotAuthenticated
+            | ProviderAuthState::NeedsApiKey,
+        ) => return Ok(true),
+    };
+
+    let stdin = io::stdin();
+    if !stdin.is_terminal() {
+        return Err(Failure::new(
+            "confirmation_required",
+            format!("{question} Pass --yes to confirm without a terminal."),
+        ));
+    }
+
+    let mut stderr = io::stderr().lock();
+    let mut response = String::new();
+    loop {
+        write!(stderr, "{question} [y/N] ")
+            .and_then(|()| stderr.flush())
+            .map_err(Failure::output)?;
+        response.clear();
+        stdin
+            .read_line(&mut response)
+            .map_err(|_| Failure::new("input_unavailable", "Could not read login confirmation"))?;
+        match response.trim().to_ascii_lowercase().as_str() {
+            "y" | "yes" => return Ok(true),
+            "" | "n" | "no" => return Ok(false),
+            _ => continue,
+        }
+    }
+}
+
+#[derive(Subcommand)]
+pub enum QuotaCommand {
+    /// Show quota or available usage data for one provider.
+    #[command(visible_alias = "s")]
+    Show {
+        /// Provider whose quota or usage should be read.
+        #[arg(short = 'p', long)]
+        provider: Provider,
+    },
 }
 
 #[derive(Subcommand)]

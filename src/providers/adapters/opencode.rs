@@ -1,6 +1,7 @@
 use std::{
     env,
     path::{Path, PathBuf},
+    process::Stdio,
     time::Duration,
 };
 
@@ -13,13 +14,13 @@ use crate::catalog::cli_provider;
 use crate::mcp_agents;
 use crate::providers::cli_common::{
     augmented_path_env, compact_summary, fail_cli_turn, require_cli_binary_for_turn, resolve_cli_binary,
-    run_probe_command, run_streaming_cli,
+    run_cli_login, run_probe_command, run_streaming_cli,
 };
 use crate::providers::provider::AgentProvider;
 use crate::providers::types::{
     compute_tokens_per_sec, AgentError, AgentModelOption, AgentProviderCapabilities,
-    AgentProviderConfig, AgentProviderDescriptor, AgentQuotaSnapshot, AgentQuotaUsage,
-    AgentStreamEvent, AgentTurnRequest, ProviderAuthState, ProviderKind,
+    AgentProviderConfig, AgentProviderDescriptor, AgentProviderReadiness, AgentQuotaSnapshot,
+    AgentQuotaUsage, AgentStreamEvent, AgentTurnRequest, ProviderAuthState, ProviderKind,
 };
 
 const OPENCODE_MODEL_PREFIX: &str = "opencode/";
@@ -233,45 +234,52 @@ impl AgentProvider for OpenCodeProvider {
         }
     }
 
+    fn inspect_readiness(&self) -> BoxFuture<'_, AgentProviderReadiness> {
+        Box::pin(async move {
+            match resolve_cli_binary(self.id()) {
+                Some(binary) => AgentProviderReadiness {
+                    binary_path: Some(binary.to_string_lossy().into_owned()),
+                    auth_state: None,
+                    detail: "OpenCode CLI installed".to_string(),
+                },
+                None => AgentProviderReadiness {
+                    binary_path: None,
+                    auth_state: Some(ProviderAuthState::NotInstalled),
+                    detail: "OpenCode CLI not found on this machine".to_string(),
+                },
+            }
+        })
+    }
+
+    fn login(&self, stdout: Stdio) -> BoxFuture<'_, Result<(), AgentError>> {
+        Box::pin(run_cli_login(self.id(), &["auth", "login"], stdout))
+    }
+
     fn inspect_status<'a>(
         &'a self,
         _cfg: &'a AgentProviderConfig,
         mcp_server_name: &'a str,
     ) -> BoxFuture<'a, AgentProviderDescriptor> {
-        let id = self.id().to_string();
-        let display_name = self.display_name().to_string();
-        let capabilities = self.capabilities();
-        let mcp_attached = mcp_agents::is_agent_id_connected("opencode", mcp_server_name);
-        let spec = cli_provider("opencode");
-
         Box::pin(async move {
-            match resolve_cli_binary("opencode") {
-                Some(binary) => AgentProviderDescriptor {
-                    id,
-                    display_name,
-                    kind: ProviderKind::ExternalCli,
-                    auth_state: ProviderAuthState::Ready,
-                    binary_path: Some(binary.to_string_lossy().into_owned()),
-                    mcp_attached,
-                    status_detail: "OpenCode CLI ready (built-in or configured provider)".to_string(),
-                    default_model: spec.default_model.clone(),
-                    install_command: Some(spec.install_command.clone()),
-                    login_command: Some(spec.login_command.clone()),
-                    capabilities,
-                },
-                None => AgentProviderDescriptor {
-                    id,
-                    display_name,
-                    kind: ProviderKind::ExternalCli,
-                    auth_state: ProviderAuthState::NotInstalled,
-                    binary_path: None,
-                    mcp_attached,
-                    status_detail: "OpenCode CLI not found on this machine".to_string(),
-                    default_model: spec.default_model.clone(),
-                    install_command: Some(spec.install_command.clone()),
-                    login_command: Some(spec.login_command.clone()),
-                    capabilities,
-                },
+            let readiness = self.inspect_readiness().await;
+            let spec = cli_provider(self.id());
+            let status_detail = if readiness.binary_path.is_some() {
+                "OpenCode CLI ready (built-in or configured provider)".to_string()
+            } else {
+                readiness.detail
+            };
+            AgentProviderDescriptor {
+                id: self.id().to_string(),
+                display_name: self.display_name().to_string(),
+                kind: self.kind(),
+                auth_state: readiness.auth_state.unwrap_or(ProviderAuthState::Ready),
+                binary_path: readiness.binary_path,
+                mcp_attached: mcp_agents::is_agent_id_connected(self.id(), mcp_server_name),
+                status_detail,
+                default_model: spec.default_model.clone(),
+                install_command: Some(spec.install_command.clone()),
+                login_command: Some(spec.login_command.clone()),
+                capabilities: self.capabilities(),
             }
         })
     }

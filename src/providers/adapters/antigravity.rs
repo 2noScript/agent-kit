@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 use std::env;
 use std::path::{Path, PathBuf};
+use std::process::Stdio;
 use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 
@@ -14,14 +15,15 @@ use crate::catalog::cli_provider;
 use crate::mcp_agents;
 use crate::providers::cli_common::{
     compact_summary, fail_cli_turn, require_cli_binary_for_turn, resolve_cli_binary,
-    run_probe_command, run_streaming_cli,
+    run_cli_login, run_probe_command, run_streaming_cli,
 };
 use crate::providers::provider::AgentProvider;
 use crate::providers::types::{
     compute_tokens_per_sec, quota_snapshot_from_rate_limit_info, quota_status_for_percent,
     AgentError, AgentModelOption, AgentProviderCapabilities, AgentProviderConfig,
-    AgentProviderDescriptor, AgentQuotaSnapshot, AgentQuotaUsage, AgentQuotaWindow,
-    AgentStreamEvent, AgentTurnRequest, ProviderAuthState, ProviderKind,
+    AgentProviderDescriptor, AgentProviderReadiness, AgentQuotaReading, AgentQuotaSnapshot,
+    AgentQuotaUsage, AgentQuotaWindow, AgentStreamEvent, AgentTurnRequest, ProviderAuthState,
+    ProviderKind,
 };
 
 const AGY_CACHE_TTL: Duration = Duration::from_secs(300);
@@ -313,6 +315,19 @@ pub(crate) fn resolve_agy_model_and_effort(
     (Some(m.to_string()), effort_clean.map(ToOwned::to_owned))
 }
 
+fn require_agy_binary() -> Result<PathBuf, AgentError> {
+    resolve_cli_binary("antigravity").ok_or_else(|| {
+        AgentError::not_installed("antigravity", "Antigravity CLI (`agy`) is not installed")
+    })
+}
+
+async fn fetch_agy_models(binary: &Path) -> Result<Vec<AgentModelOption>, AgentError> {
+    load_agy_catalog(binary, true)
+        .await
+        .map(|catalog| catalog.options)
+        .map_err(|error| AgentError::from_cli_message("antigravity", &error))
+}
+
 async fn load_agy_catalog(binary: &Path, force_refresh: bool) -> Result<AgyModelCatalog, String> {
     if !force_refresh {
         let guard = AGY_CATALOG_CACHE.lock().await;
@@ -533,9 +548,6 @@ pub(crate) fn parse_agy_quota_json(raw: &str) -> Result<AgyQuotaCatalog, String>
         });
     }
 
-    if groups.is_empty() {
-        return Err("`agy -p /quota` returned no quota buckets".to_string());
-    }
     Ok(AgyQuotaCatalog { groups })
 }
 
@@ -595,7 +607,7 @@ pub(crate) fn resolve_quota_for_model(
     Some(snap)
 }
 
-async fn load_agy_quota(binary: &Path, force_refresh: bool) -> Result<AgyQuotaCatalog, String> {
+async fn load_agy_quota(binary: &Path, force_refresh: bool) -> Result<AgyQuotaCatalog, AgentError> {
     if !force_refresh {
         let guard = AGY_QUOTA_CACHE.lock().await;
         if let Some((fetched_at, ref catalog)) = *guard {
@@ -620,19 +632,26 @@ async fn load_agy_quota(binary: &Path, force_refresh: bool) -> Result<AgyQuotaCa
         &["-p", "/quota", "--output-format", "json"],
         Duration::from_secs(15),
     )
-    .await?;
+    .await
+    .map_err(|error| AgentError::from_cli_message("antigravity", &error))?;
     let stdout = String::from_utf8_lossy(&out.stdout);
-    let catalog = parse_agy_quota_json(&stdout).map_err(|parse_err| {
-        if !out.status.success() {
-            let stderr = String::from_utf8_lossy(&out.stderr);
-            format!(
-                "`agy -p /quota` failed: {}",
-                compact_summary(stderr.as_ref(), 160)
-            )
-        } else {
-            parse_err
+    let catalog = match parse_agy_quota_json(&stdout) {
+        Ok(catalog) if out.status.success() || !catalog.groups.is_empty() => catalog,
+        Err(parse_error) if out.status.success() => {
+            return Err(AgentError::upstream("antigravity", parse_error));
         }
-    })?;
+        _ => {
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            return Err(if stderr.trim().is_empty() {
+                AgentError::upstream(
+                    "antigravity",
+                    format!("Antigravity CLI exited with {}", out.status),
+                )
+            } else {
+                AgentError::from_cli_message("antigravity", &stderr)
+            });
+        }
+    };
 
     let mut guard = AGY_QUOTA_CACHE.lock().await;
     *guard = Some((Instant::now(), catalog.clone()));
@@ -671,56 +690,55 @@ impl AgentProvider for AntigravityProvider {
         }
     }
 
+    fn inspect_readiness(&self) -> BoxFuture<'_, AgentProviderReadiness> {
+        Box::pin(async move {
+            let Some(binary) = resolve_cli_binary(self.id()) else {
+                return AgentProviderReadiness {
+                    binary_path: None,
+                    auth_state: Some(ProviderAuthState::NotInstalled),
+                    detail: "Antigravity CLI (`agy`) not found on this machine".to_string(),
+                };
+            };
+            let (auth_state, detail) = if has_antigravity_profile_dir() {
+                (ProviderAuthState::Ready, "Antigravity CLI ready")
+            } else {
+                (
+                    ProviderAuthState::NotAuthenticated,
+                    "Installed, sign in once via `agy` or `agy acp --login`",
+                )
+            };
+            AgentProviderReadiness {
+                binary_path: Some(binary.to_string_lossy().into_owned()),
+                auth_state: Some(auth_state),
+                detail: detail.to_string(),
+            }
+        })
+    }
+
+    fn login(&self, stdout: Stdio) -> BoxFuture<'_, Result<(), AgentError>> {
+        Box::pin(run_cli_login(self.id(), &["acp", "--login"], stdout))
+    }
+
     fn inspect_status<'a>(
         &'a self,
         _cfg: &'a AgentProviderConfig,
         mcp_server_name: &'a str,
     ) -> BoxFuture<'a, AgentProviderDescriptor> {
-        let id = self.id().to_string();
-        let display_name = self.display_name().to_string();
-        let capabilities = self.capabilities();
-        let mcp_attached = mcp_agents::is_agent_id_connected("antigravity", mcp_server_name);
-        let spec = cli_provider("antigravity");
-
         Box::pin(async move {
-            let Some(binary) = resolve_cli_binary("antigravity") else {
-                return AgentProviderDescriptor {
-                    id,
-                    display_name,
-                    kind: ProviderKind::ExternalCli,
-                    auth_state: ProviderAuthState::NotInstalled,
-                    binary_path: None,
-                    mcp_attached,
-                    status_detail: "Antigravity CLI (`agy`) not found on this machine".to_string(),
-                    default_model: spec.default_model.clone(),
-                    install_command: Some(spec.install_command.clone()),
-                    login_command: Some(spec.login_command.clone()),
-                    capabilities,
-                };
-            };
-
-            let binary_path = Some(binary.to_string_lossy().into_owned());
-            let (auth_state, status_detail) = if has_antigravity_profile_dir() {
-                (ProviderAuthState::Ready, "Antigravity CLI ready".to_string())
-            } else {
-                (
-                    ProviderAuthState::NotAuthenticated,
-                    "Installed, sign in once via `agy` or `agy acp --login`".to_string(),
-                )
-            };
-
+            let readiness = self.inspect_readiness().await;
+            let spec = cli_provider(self.id());
             AgentProviderDescriptor {
-                id,
-                display_name,
-                kind: ProviderKind::ExternalCli,
-                auth_state,
-                binary_path,
-                mcp_attached,
-                status_detail,
+                id: self.id().to_string(),
+                display_name: self.display_name().to_string(),
+                kind: self.kind(),
+                auth_state: readiness.auth_state.unwrap_or(ProviderAuthState::Unavailable),
+                binary_path: readiness.binary_path,
+                mcp_attached: mcp_agents::is_agent_id_connected(self.id(), mcp_server_name),
+                status_detail: readiness.detail,
                 default_model: spec.default_model.clone(),
                 install_command: Some(spec.install_command.clone()),
                 login_command: Some(spec.login_command.clone()),
-                capabilities,
+                capabilities: self.capabilities(),
             }
         })
     }
@@ -730,17 +748,10 @@ impl AgentProvider for AntigravityProvider {
         _cfg: &'a AgentProviderConfig,
     ) -> BoxFuture<'a, Result<Vec<AgentModelOption>, AgentError>> {
         Box::pin(async move {
-            let binary = resolve_cli_binary("antigravity").ok_or_else(|| {
-                AgentError::not_installed(
-                    "antigravity",
-                    "Antigravity CLI (`agy`) is not installed",
-                )
-            })?;
-            let (catalog_res, quota_res) =
-                tokio::join!(load_agy_catalog(&binary, true), load_agy_quota(&binary, false));
-            let mut options = catalog_res
-                .map_err(|e| AgentError::from_cli_message("antigravity", &e))?
-                .options;
+            let binary = require_agy_binary()?;
+            let (models, quota_res) =
+                tokio::join!(fetch_agy_models(&binary), load_agy_quota(&binary, false));
+            let mut options = models?;
             if let Ok(ref quota_catalog) = quota_res {
                 for opt in &mut options {
                     if opt.quota.is_none() {
@@ -751,6 +762,13 @@ impl AgentProvider for AntigravityProvider {
             }
             Ok(options)
         })
+    }
+
+    fn list_selectable_models<'a>(
+        &'a self,
+        _cfg: &'a AgentProviderConfig,
+    ) -> BoxFuture<'a, Result<Vec<AgentModelOption>, AgentError>> {
+        Box::pin(async move { fetch_agy_models(&require_agy_binary()?).await })
     }
 
     fn inspect_quota<'a>(
@@ -814,6 +832,21 @@ impl AgentProvider for AntigravityProvider {
                     "Antigravity quota telemetry is currently unavailable.",
                 )
             })
+        })
+    }
+
+    fn read_quota(&self) -> BoxFuture<'_, Result<Vec<AgentQuotaReading>, AgentError>> {
+        Box::pin(async move {
+            let binary = require_agy_binary()?;
+            let catalog = load_agy_quota(&binary, false).await?;
+            Ok(catalog
+                .groups
+                .into_iter()
+                .map(|group| AgentQuotaReading {
+                    name: Some(group.name),
+                    snapshot: group.snapshot,
+                })
+                .collect())
         })
     }
 

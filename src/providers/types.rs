@@ -33,6 +33,12 @@ pub enum ProviderAuthState {
     Unavailable,
 }
 
+pub struct AgentProviderReadiness {
+    pub binary_path: Option<String>,
+    pub auth_state: Option<ProviderAuthState>,
+    pub detail: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AgentProviderCapabilities {
@@ -121,6 +127,11 @@ pub struct AgentQuotaSnapshot {
     pub usage: Option<AgentQuotaUsage>,
     pub summary: String,
     pub updated_at: i64,
+}
+
+pub struct AgentQuotaReading {
+    pub name: Option<String>,
+    pub snapshot: AgentQuotaSnapshot,
 }
 
 impl AgentQuotaSnapshot {

@@ -10,9 +10,9 @@ use std::{io, process::ExitCode};
 use clap::Parser;
 use tokio::sync::watch;
 
-use cli::{Cli, Command, ModelsCommand, ProvidersCommand, SessionsCommand};
+use cli::{Cli, Command, ModelsCommand, ProvidersCommand, QuotaCommand, SessionsCommand};
 use output::Output;
-use protocol::Event;
+use protocol::{Event, Failure, LoginResult};
 
 #[tokio::main]
 async fn main() -> ExitCode {
@@ -35,9 +35,36 @@ async fn main() -> ExitCode {
             Command::Providers {
                 command: ProvidersCommand::List,
             } => output.query(&discovery::list_providers()?),
+            Command::Providers {
+                command: ProvidersCommand::Status { provider },
+            } => output.query(&discovery::providers_status(provider).await?),
+            Command::Providers {
+                command: ProvidersCommand::Login { provider, yes },
+            } => {
+                let adapter = discovery::adapter_for(provider)?;
+                let name = adapter.display_name();
+                let confirmed = yes
+                    || cli::confirm_login(name, adapter.inspect_readiness().await.auth_state)?;
+                if confirmed {
+                    let child_stdout = output.login_stdout()?;
+                    tokio::select! {
+                        biased;
+                        _ = stop_signal() => return Err(Failure::new("cancelled", "Login was cancelled")),
+                        result = adapter.login(child_stdout) => result.map_err(Failure::login)?,
+                    }
+                }
+                output.query(&LoginResult {
+                    provider_id: provider,
+                    name,
+                    completed: confirmed,
+                })
+            }
             Command::Models {
                 command: ModelsCommand::List { provider },
             } => output.query(&discovery::list_models(provider).await?),
+            Command::Quota {
+                command: QuotaCommand::Show { provider },
+            } => output.query(&discovery::show_quota(provider).await?),
             Command::Sessions { command } => {
                 let directory = cli::data_dir(args.data_dir)?;
                 match command {

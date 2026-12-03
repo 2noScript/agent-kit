@@ -1,11 +1,13 @@
 use std::path::{Path, PathBuf};
+use std::process::Stdio;
 
 use futures_util::future::BoxFuture;
 use tokio::sync::{mpsc, watch};
 
 use crate::providers::types::{
     AgentError, AgentModelOption, AgentProviderCapabilities, AgentProviderConfig,
-    AgentProviderDescriptor, AgentQuotaSnapshot, AgentStreamEvent, AgentTurnRequest, ProviderKind,
+    AgentProviderDescriptor, AgentProviderReadiness, AgentQuotaReading, AgentQuotaSnapshot,
+    AgentStreamEvent, AgentTurnRequest, ProviderKind,
 };
 
 /// Single interface implemented by every agent platform (`claude.rs`, `codex.rs`, `antigravity.rs`, ...).
@@ -29,11 +31,40 @@ pub trait AgentProvider: Send + Sync {
         mcp_server_name: &'a str,
     ) -> BoxFuture<'a, AgentProviderDescriptor>;
 
+    /// Inspect binary and sign-in state for a CLI without querying models or quota.
+    fn inspect_readiness(&self) -> BoxFuture<'_, AgentProviderReadiness> {
+        Box::pin(async {
+            AgentProviderReadiness {
+                binary_path: None,
+                auth_state: None,
+                detail: "This provider does not report CLI readiness".to_string(),
+            }
+        })
+    }
+
+    /// Run the provider's interactive sign-in with the chosen prompt output stream.
+    fn login(&self, _stdout: Stdio) -> BoxFuture<'_, Result<(), AgentError>> {
+        Box::pin(async move {
+            Err(
+                AgentError::invalid_request("This provider does not expose a CLI login")
+                    .with_provider(self.id()),
+            )
+        })
+    }
+
     /// Discover selectable models for this platform (CLI query, HTTP `/models`, or documented aliases).
     fn list_models<'a>(
         &'a self,
         cfg: &'a AgentProviderConfig,
     ) -> BoxFuture<'a, Result<Vec<AgentModelOption>, AgentError>>;
+
+    /// Discover the models and settings needed for selection without querying quota.
+    fn list_selectable_models<'a>(
+        &'a self,
+        cfg: &'a AgentProviderConfig,
+    ) -> BoxFuture<'a, Result<Vec<AgentModelOption>, AgentError>> {
+        self.list_models(cfg)
+    }
 
     /// The model ID shown in a human-readable selection list.
     fn model_id_for_display<'a>(&self, model_id: &'a str) -> &'a str {
@@ -51,6 +82,19 @@ pub trait AgentProvider: Send + Sync {
         cfg: &'a AgentProviderConfig,
         cached: Option<&'a AgentQuotaSnapshot>,
     ) -> BoxFuture<'a, AgentQuotaSnapshot>;
+
+    /// Read provider quota or usage without a model discovery call.
+    fn read_quota(&self) -> BoxFuture<'_, Result<Vec<AgentQuotaReading>, AgentError>> {
+        Box::pin(async move {
+            let snapshot = self
+                .inspect_quota(&AgentProviderConfig::default(), None)
+                .await;
+            Ok(vec![AgentQuotaReading {
+                name: None,
+                snapshot,
+            }])
+        })
+    }
 
     /// Execute one turn through this platform and stream normalized `AgentStreamEvent`s.
     fn execute_turn<'a>(
