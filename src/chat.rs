@@ -10,7 +10,9 @@ use uuid::Uuid;
 
 use crate::{
     cli::env_path,
-    protocol::{write_event, ChatRequest, Event, Failure, Provider},
+    protocol::{
+        parse_session_id, supported_effort, write_event, ChatRequest, Event, Failure, Provider,
+    },
     storage::{HistoryTurn, ProviderSession, Store, Turn},
 };
 
@@ -26,19 +28,13 @@ pub async fn run(
     validate(&mut request)?;
     let requested = request
         .session_id
-        .as_ref()
-        .map(|id| {
-            Uuid::parse_str(id)
-                .map_err(|_| Failure::new("unknown_session", "Expected an agkit sessionId"))
-        })
+        .as_deref()
+        .map(parse_session_id)
         .transpose()?;
     let id = requested.unwrap_or_else(Uuid::new_v4);
     let mut store = Store::open(data_dir)?;
     if requested.is_some() && !store.exists(id)? {
-        return Err(Failure::new(
-            "unknown_session",
-            "This sessionId does not exist in the selected agkit data directory",
-        ));
+        return Err(Failure::unknown_session());
     }
     let _lock = store.lock_session(id, cancel.clone()).await?;
     let turn = store.begin(id, requested.is_none(), &request)?;
@@ -116,12 +112,11 @@ fn validate(request: &mut ChatRequest) -> Result<(), Failure> {
             }
         }
     }
-    if request.effort.as_ref().is_some_and(|effort| {
-        !matches!(
-            effort.as_str(),
-            "default" | "none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max" | "ultra"
-        )
-    }) {
+    if request
+        .effort
+        .as_deref()
+        .is_some_and(|effort| !supported_effort(effort))
+    {
         return Err(Failure::new(
             "invalid_request",
             "Unsupported reasoning effort",

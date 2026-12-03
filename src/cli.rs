@@ -1,5 +1,6 @@
 use std::{
     env,
+    fmt::Write as _,
     io::{self, IsTerminal, Read},
     path::PathBuf,
 };
@@ -15,6 +16,7 @@ const MAX_REQUEST_BYTES: u64 = 1024 * 1024;
     name = "agkit",
     version,
     disable_version_flag = true,
+    after_help = command_shortcuts(),
     arg(Arg::new("version")
         .short('v')
         .short_alias('V')
@@ -31,13 +33,105 @@ pub struct Cli {
     pub command: Command,
 }
 
+fn command_shortcuts() -> String {
+    let root = Command::augment_subcommands(clap::Command::new("agkit"));
+    let mut help = String::from("Command shortcuts:\n");
+    for command in root.get_subcommands() {
+        let Some(short) = command.get_visible_aliases().next() else {
+            continue;
+        };
+        let name = command.get_name();
+        if !command.has_subcommands() {
+            let full = format!("agkit {name}");
+            writeln!(help, "  {full:<24} agkit {short}").unwrap();
+            continue;
+        }
+        for subcommand in command.get_subcommands() {
+            if let Some(sub_short) = subcommand.get_visible_aliases().next() {
+                let full = format!("agkit {name} {}", subcommand.get_name());
+                writeln!(help, "  {full:<24} agkit {short} {sub_short}").unwrap();
+            }
+        }
+    }
+    help
+}
+
 #[derive(Subcommand)]
 pub enum Command {
     /// Run one turn. With no arguments, read the request as JSON from stdin.
     #[command(
+        visible_alias = "c",
         override_usage = "agkit chat [OPTIONS] --provider <PROVIDER> --model <MODEL> <PROMPT>\n       agkit chat [--data-dir <PATH>] < request.json"
     )]
     Chat(ChatArgs),
+    /// Discover providers supported by chat.
+    #[command(visible_alias = "p")]
+    Providers {
+        #[command(subcommand)]
+        command: ProvidersCommand,
+    },
+    /// Discover models for a provider.
+    #[command(visible_alias = "m")]
+    Models {
+        #[command(subcommand)]
+        command: ModelsCommand,
+    },
+    /// Read sessions and chat history.
+    #[command(visible_alias = "s")]
+    Sessions {
+        #[command(subcommand)]
+        command: SessionsCommand,
+    },
+}
+
+#[derive(Subcommand)]
+pub enum ProvidersCommand {
+    /// List the providers supported by this binary.
+    #[command(visible_alias = "l")]
+    List,
+}
+
+#[derive(Subcommand)]
+pub enum ModelsCommand {
+    /// List selectable models for a provider.
+    #[command(visible_alias = "l")]
+    List {
+        /// Provider whose models should be listed.
+        #[arg(short = 'p', long)]
+        provider: Provider,
+    },
+}
+
+#[derive(Subcommand)]
+pub enum SessionsCommand {
+    /// List sessions by creation time, newest first.
+    #[command(visible_alias = "l")]
+    List {
+        #[command(flatten)]
+        page: PageArgs,
+        /// Cursor returned by the previous page.
+        #[arg(long)]
+        cursor: Option<String>,
+    },
+    /// List finished turns in a session, newest first.
+    #[command(visible_alias = "hist")]
+    History {
+        /// Session ID returned by chat.
+        #[arg(long)]
+        session_id: String,
+        #[command(flatten)]
+        page: PageArgs,
+        /// Return only turns with a lower sequence number.
+        #[arg(long, value_parser = clap::value_parser!(i64).range(1..))]
+        before_sequence: Option<i64>,
+    },
+}
+
+#[derive(Args)]
+pub struct PageArgs {
+    /// Maximum number of results to return.
+    #[arg(long, default_value_t = 20, value_parser = clap::value_parser!(u16).range(1..=100))]
+    pub limit: u16,
 }
 
 #[derive(Args)]

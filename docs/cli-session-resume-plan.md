@@ -328,6 +328,10 @@ Các mã lỗi dự kiến cần phân biệt gồm ID chung chưa biết, thi�
 - Kiểm tra lịch sử dài, thứ tự tin nhắn và nội dung lịch sử có ranh giới rõ với câu hỏi mới.
 - Dùng fixture để xác nhận lệnh và sự kiện của từng CLI. Thử lại bằng CLI thật trên cùng profile, gồm đóng và mở lại app. Chỉ xác nhận đổi hai model thật khi tài khoản có hai model khả dụng.
 
+## 7. Thiết kế API mở rộng
+
+Xem [bảng lệnh CLI](cli-api.md#lệnh) để biết trạng thái, cú pháp, dạng rút gọn và hợp đồng JSON.
+
 ## Điểm đối chiếu trong code hiện tại
 
 - [`src/cli.rs`](../src/cli.rs) và [`src/protocol.rs`](../src/protocol.rs) khai báo lệnh và giao thức JSONL.

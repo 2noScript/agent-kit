@@ -1,14 +1,36 @@
 # agkit CLI API
 
+## Quy ước thiết kế lệnh
+
+Áp dụng các quy ước dưới đây khi thêm lệnh hoặc nhóm lệnh vào `agkit`.
+
+```text
+agkit [cờ chung] [nhóm] <lệnh> [cờ của lệnh] [đối số]
+```
+
+1. Đặt nhóm trước thao tác, ví dụ `agkit providers list`. Lệnh cấp gốc như `chat` bỏ qua phần nhóm.
+2. Trong cú pháp và ví dụ, đặt cờ chung như `--data-dir` trước nhóm hoặc lệnh cấp gốc. Đặt cờ riêng sau lệnh và đối số vị trí như prompt ở cuối.
+3. Dùng chữ thường cho tên lệnh và cờ mới. Với lệnh và nhóm lệnh nghiệp vụ, khai báo tên ngắn cố định, duy nhất trong cùng cấp. Mỗi cấp vẫn là một đối số riêng, ví dụ `agkit p l` tương ứng với `agkit providers list`.
+4. Tên đầy đủ và tên ngắn dùng cùng bộ xử lý, tham số, đầu ra và mã thoát. Cho phép kết hợp tên đầy đủ với tên ngắn, ví dụ `agkit p list` và `agkit providers l`. Hiển thị tên ngắn cạnh tên đầy đủ trong `--help`.
+5. Giá trị của cờ giữ nguyên khi viết tắt lệnh. Ví dụ `agkit m l -p codex` vẫn dùng ID provider `codex`.
+
+Khi thêm lệnh, cập nhật cú pháp đầy đủ và rút gọn trong tài liệu này. Kiểm tra hai cách gọi cho kết quả tương đương và tên ngắn xuất hiện trong `--help` ở đúng cấp.
+
 ## Lệnh
 
-| Lệnh | Hành vi |
-| --- | --- |
-| `agkit chat -p <provider> -m <model> <prompt>` | Chạy một lượt với nội dung truyền trực tiếp trên dòng lệnh. |
-| `agkit chat < request.json` | Chạy một lượt với JSON đọc từ stdin. |
-| `agkit help`, `agkit -h`, `agkit --help` | Hiện trợ giúp chung. |
-| `agkit help chat`, `agkit chat -h`, `agkit chat --help` | Hiện cú pháp và các cờ của `chat`. |
-| `agkit -v`, `agkit --version` | In phiên bản của binary. |
+☑ Đã triển khai và kiểm thử. ☐ Đang chờ triển khai hoặc kiểm thử.
+
+| Trạng thái | Lệnh đầy đủ | Dạng ngắn | Kết quả hoặc hành vi |
+| --- | --- | --- | --- |
+| ☑ | `agkit chat --provider <provider> --model <model> <prompt>` | `agkit c -p <provider> -m <model> <prompt>` | Chạy một lượt và trả sự kiện JSONL. `agkit chat` và `agkit c` cũng đọc JSON qua stdin khi chỉ truyền cờ chung. |
+| ☑ | `agkit providers list` | `agkit p l` | `{ providers }`. Mỗi provider có `providerId` và `displayName`. |
+| ☑ | `agkit models list --provider <provider>` | `agkit m l -p <provider>` | `{ providerId, models }`. Mỗi model có `id`, `label` và `effortLevels`. |
+| ☑ | `agkit sessions list [--limit <n>] [--cursor <cursor>]` | `agkit s l` | `{ sessions, nextCursor }`. Mỗi phiên có `sessionId`, `createdAtMs` và `updatedAtMs`. |
+| ☑ | `agkit sessions history --session-id <id> [--limit <n>] [--before-sequence <n>]` | `agkit s hist --session-id <id>` | `{ sessionId, turns, nextBeforeSequence }` với các lượt đã kết thúc. |
+| ☐ | `agkit providers status` | `agkit p s` | Kiểm tra trạng thái cài đặt và đăng nhập của provider. |
+| ☑ | `agkit --help` | `agkit -h` | Hiện trợ giúp chung và danh sách tên đầy đủ, tên ngắn của các lệnh. Có thể dùng `agkit help`. |
+| ☑ | `agkit <lệnh> --help` | `agkit <lệnh> -h` | Hiện cú pháp và các cờ của lệnh, ví dụ `agkit chat --help`. |
+| ☑ | `agkit --version` | `agkit -v` | In phiên bản của binary. |
 
 ## Đầu vào của `chat`
 
@@ -46,7 +68,36 @@ Stdout dùng JSONL, mỗi dòng là một sự kiện. Một lượt có thể p
 
 | Mã | Ý nghĩa |
 | --- | --- |
-| `0` | Lượt chat thành công hoặc đã in trợ giúp hay phiên bản. |
-| `1` | Yêu cầu hoặc lượt chat lỗi. Chi tiết nằm trong sự kiện `failed`. |
+| `0` | Lệnh thành công hoặc đã in trợ giúp hay phiên bản. |
+| `1` | Lỗi khi thực thi. Stdout trả JSON `{"type":"failed","code":"…","message":"…"}`. |
 | `2` | Sai cú pháp dòng lệnh. Chi tiết nằm trên stderr. |
 | `130` | Lượt chat bị hủy. Sự kiện `failed` có `code` là `cancelled`. |
+
+## API tra cứu
+
+- Các lệnh tra cứu nhận tham số qua dòng lệnh và ghi đúng một đối tượng JSON ra stdout. Tên trường dùng `camelCase`. `chat` tiếp tục trả sự kiện theo JSONL.
+- `--help` in trợ giúp ra stdout. Nhật ký chẩn đoán đi qua stderr.
+- Dùng `--data-dir` cho các lệnh đọc phiên và truy vấn đúng kho mà `chat` sử dụng. Hai lệnh tra cứu provider và model không mở SQLite.
+
+### Tra cứu provider và model
+
+- `providers list` dùng cùng tập ID với `chat` gồm `codex`, `opencode` và `antigravity`. Lấy tên từ metadata của adapter qua `AgentClient::provider`. Lệnh này chỉ liệt kê năng lực của binary và chạy được khi máy chưa cài CLI của provider.
+- `models list` yêu cầu `-p` (`--provider`) và dùng lại `AgentClient::list_models`. Giữ nguyên ID đầy đủ từ adapter, kể cả tiền tố `opencode/`, để người dùng có thể truyền trực tiếp vào `chat -m`. Giữ các mức `effort` mà cả adapter lẫn kiểm tra đầu vào của `chat` chấp nhận.
+- Mỗi lượt chỉ tra model của một provider và giữ hành vi tra cứu của adapter hiện tại. Codex có thể trả danh mục từ cache cục bộ, nên kết quả dùng để chọn model và vẫn có thể bị provider từ chối khi chạy chat. Giữ mã lỗi từ `AgentError` qua lớp chuẩn hóa CLI. Quota và các trường nội bộ của SDK nằm ngoài cấu trúc trả về của lệnh này.
+
+Ví dụ kết quả với một ID model minh họa.
+
+```json
+{"providerId":"codex","models":[{"id":"model-a","label":"Model A","effortLevels":["low","medium"]}]}
+```
+
+### Đọc phiên và lịch sử
+
+- Hai lệnh mở kho hiện có để đọc dữ liệu SQLite đã commit. Khi chưa có kho, `sessions list` trả danh sách rỗng, còn `sessions history` trả `unknown_session`. Dùng mã `unknown_session` cho cả ID sai định dạng và ID không có trong kho đã chọn, nhất quán với `chat`. Lỗi quyền đọc hoặc schema không tương thích trả lỗi lưu trữ tương ứng.
+- `sessions list` sắp theo `createdAtMs` giảm dần, rồi theo `sessionId` giảm dần nếu thời điểm tạo trùng nhau. Truyền lại `nextCursor` nguyên vẹn vào `--cursor`. Cursor sai định dạng trả `invalid_request`. Khóa sắp xếp giữ nguyên khi phiên có lượt mới. Danh sách chỉ trả metadata của phiên.
+- `sessions history` trả lượt mới nhất trước. `--before-sequence` là cận trên loại trừ. Mỗi lượt có `sequence`, `providerId`, `model`, `effort`, `status`, `prompt`, `answer`, `error`, `startedAtMs` và `finishedAtMs`. `model` và `effort` phản ánh giá trị yêu cầu đã lưu. `model`, `effort`, `answer` và `error` có thể là `null`. `error` có dạng `{ code, message }` khi có lỗi. Các trạng thái trả về gồm `completed`, `failed`, `cancelled` và `interrupted`.
+- `--limit` mặc định là 20 và nhận từ 1 đến 100. `nextCursor` hoặc `nextBeforeSequence` là `null` ở trang cuối. Các lệnh đọc không khởi chạy provider và không thay đổi lượt hoặc mốc lịch sử. Dữ liệu trả ra chỉ dùng ID phiên của `agkit` và các trường công khai trong hợp đồng.
+
+### Thiết kế sau
+
+Xem xét `providers status` (`p s`) sau khi các lệnh tra cứu ổn định. Trạng thái cài đặt và đăng nhập có nguồn khác nhau tùy provider. Với quota, Codex và Antigravity báo hạn mức, còn OpenCode hiện đọc thống kê sử dụng cục bộ. Chốt ý nghĩa dữ liệu trước khi đưa ra CLI. Thiết kế xóa phiên riêng vì dữ liệu nằm ở SQLite, thư mục làm việc và phiên riêng của provider.

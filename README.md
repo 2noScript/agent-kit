@@ -14,9 +14,6 @@ With Rust and your provider CLI installed, run from the repository root.
 ./agkit.sh chat -p codex -m "<model-id>" "Remember cedar."
 ```
 
-Pass both `-p` and `-m` when entering a prompt on the command line. To
-continue a chat, pass `--session-id <id>` using the ID from `completed`.
-
 ## Supported Providers
 
 ### External CLIs (`external_cli`)

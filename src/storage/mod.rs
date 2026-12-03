@@ -1,3 +1,4 @@
+pub mod queries;
 mod sessions;
 
 use std::{
@@ -14,6 +15,17 @@ use crate::protocol::Failure;
 
 pub use sessions::{HistoryTurn, ProviderSession, Turn};
 
+const DATABASE_FILE: &str = "agkit.sqlite3";
+const SCHEMA_VERSION: i64 = 1;
+const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
+
+fn unsupported_schema() -> Failure {
+    Failure::new(
+        "unsupported_schema",
+        "The agkit database was created by a newer version",
+    )
+}
+
 pub struct Store {
     connection: Connection,
     root: PathBuf,
@@ -24,12 +36,12 @@ impl Store {
         create_private_dir(root).map_err(Failure::storage)?;
         let root = root.canonicalize().map_err(Failure::storage)?;
         create_private_dir(&root.join("locks")).map_err(Failure::storage)?;
-        let database = root.join("agkit.sqlite3");
+        let database = root.join(DATABASE_FILE);
         // Set private permissions before SQLite creates journal sidecars.
         open_private_file(&database).map_err(Failure::storage)?;
         let mut connection = Connection::open(database).map_err(Failure::storage)?;
         connection
-            .busy_timeout(Duration::from_secs(5))
+            .busy_timeout(BUSY_TIMEOUT)
             .map_err(Failure::storage)?;
         connection
             .pragma_update(None, "foreign_keys", "ON")
@@ -51,16 +63,11 @@ impl Store {
                     ))
                     .map_err(Failure::storage)?;
                 transaction
-                    .pragma_update(None, "user_version", 1)
+                    .pragma_update(None, "user_version", SCHEMA_VERSION)
                     .map_err(Failure::storage)?;
             }
-            1 => {}
-            _ => {
-                return Err(Failure::new(
-                    "unsupported_schema",
-                    "The agkit database was created by a newer version",
-                ))
-            }
+            SCHEMA_VERSION => {}
+            _ => return Err(unsupported_schema()),
         }
         transaction.commit().map_err(Failure::storage)?;
         Ok(Self { connection, root })

@@ -3,6 +3,7 @@ use std::io::{self, Write};
 use agent_kit::{AgentError, AgentErrorCode};
 use clap::ValueEnum;
 use serde::{Deserialize, Serialize};
+use uuid::Uuid;
 
 #[derive(Clone, Copy, Debug, Deserialize, ValueEnum)]
 #[serde(rename_all = "lowercase")]
@@ -32,6 +33,17 @@ pub struct ChatRequest {
     pub prompt: String,
 }
 
+pub fn parse_session_id(id: &str) -> Result<Uuid, Failure> {
+    Uuid::parse_str(id).map_err(|_| Failure::new("unknown_session", "Expected an agkit sessionId"))
+}
+
+pub fn supported_effort(effort: &str) -> bool {
+    matches!(
+        effort,
+        "default" | "none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max" | "ultra"
+    )
+}
+
 #[derive(Debug, Serialize)]
 pub struct Failure {
     pub code: &'static str,
@@ -56,6 +68,13 @@ impl Failure {
 
     pub fn output(_: io::Error) -> Self {
         Self::new("output_closed", "The client closed the CLI output")
+    }
+
+    pub fn unknown_session() -> Self {
+        Self::new(
+            "unknown_session",
+            "This sessionId does not exist in the selected agkit data directory",
+        )
     }
 
     pub fn provider(error: AgentError, resuming: bool) -> Self {
@@ -154,7 +173,11 @@ pub enum Event<'a> {
 }
 
 pub fn write_event(output: &mut impl Write, event: Event<'_>) -> io::Result<()> {
-    serde_json::to_writer(&mut *output, &event)?;
+    write_json_line(output, &event)
+}
+
+pub fn write_json_line(output: &mut impl Write, value: &impl Serialize) -> io::Result<()> {
+    serde_json::to_writer(&mut *output, value)?;
     output.write_all(b"\n")?;
     output.flush()
 }

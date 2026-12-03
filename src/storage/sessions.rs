@@ -110,12 +110,7 @@ impl Store {
             )
             .optional()
             .map_err(Failure::storage)?
-            .ok_or_else(|| {
-                Failure::new(
-                    "unknown_session",
-                    "This sessionId does not exist in the selected agkit data directory",
-                )
-            })?;
+            .ok_or_else(Failure::unknown_session)?;
         // An older process died before it committed. Never replay its prompt.
         tx.execute(
             "UPDATE turns SET status = 'interrupted', error_code = 'interrupted',
@@ -139,13 +134,7 @@ impl Store {
     }
 
     pub fn exists(&self, id: Uuid) -> Result<bool, Failure> {
-        self.connection
-            .query_row(
-                "SELECT EXISTS (SELECT 1 FROM sessions WHERE session_id = ?1)",
-                [id.to_string()],
-                |row| row.get(0),
-            )
-            .map_err(Failure::storage)
+        session_exists(&self.connection, &id.to_string())
     }
 
     pub fn complete(
@@ -211,4 +200,14 @@ impl Store {
         ).map_err(Failure::storage)?;
         Ok(())
     }
+}
+
+pub(super) fn session_exists(connection: &rusqlite::Connection, id: &str) -> Result<bool, Failure> {
+    connection
+        .query_row(
+            "SELECT EXISTS (SELECT 1 FROM sessions WHERE session_id = ?1)",
+            [id],
+            |row| row.get(0),
+        )
+        .map_err(Failure::storage)
 }
