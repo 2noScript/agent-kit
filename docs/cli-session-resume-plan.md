@@ -276,6 +276,8 @@ Các mã lỗi dự kiến cần phân biệt gồm ID chung chưa biết, thi�
 
 ## 5. Checklist triển khai theo thứ tự
 
+**Trạng thái ở checkout Agent Kit.** Đã triển khai CLI Rust, SQLite và giữ ngữ cảnh qua ba provider. Bộ test Rust có 47 bài đã qua, gồm kiểm tra quyền file SQLite và giới hạn gửi bù. Binary macOS đã chạy với CLI thật qua chuỗi Codex → OpenCode → Antigravity → Codex. Ba việc còn mở là tích hợp `un-browser`, tóm tắt lịch sử dài và kiểm thử bản build Windows/Linux.
+
 ### A. Chốt hợp đồng và dựng CLI
 
 - [x] Chốt định dạng JSON đầu vào, các sự kiện đầu ra, lỗi và mã thoát của `agkit chat`, gồm sự kiện hoàn tất chứa `sessionId`.
