@@ -1,0 +1,214 @@
+use chrono::Utc;
+use rusqlite::{params, OptionalExtension, TransactionBehavior};
+use serde::Serialize;
+use uuid::Uuid;
+
+use super::Store;
+use crate::protocol::{ChatRequest, Failure};
+
+pub struct Turn {
+    session_id: String,
+    sequence: i64,
+}
+
+pub struct ProviderSession {
+    pub id: String,
+    pub profile_key: String,
+    pub last_completed_sequence: i64,
+}
+
+#[derive(Serialize)]
+pub struct HistoryTurn {
+    pub sequence: i64,
+    pub prompt: String,
+    pub answer: String,
+}
+
+impl Store {
+    pub fn provider_session(
+        &self,
+        id: Uuid,
+        provider: &str,
+    ) -> Result<Option<ProviderSession>, Failure> {
+        self.connection
+            .query_row(
+                "SELECT provider_session_id, profile_key, last_completed_sequence
+             FROM provider_sessions WHERE session_id = ?1 AND provider_id = ?2",
+                params![id.to_string(), provider],
+                |row| {
+                    Ok(ProviderSession {
+                        id: row.get(0)?,
+                        profile_key: row.get(1)?,
+                        last_completed_sequence: row.get(2)?,
+                    })
+                },
+            )
+            .optional()
+            .map_err(Failure::storage)
+    }
+
+    pub fn missing_history(
+        &self,
+        turn: &Turn,
+        after: i64,
+        byte_limit: usize,
+    ) -> Result<Vec<HistoryTurn>, Failure> {
+        let mut stmt = self
+            .connection
+            .prepare(
+                "SELECT sequence, prompt, answer FROM turns
+             WHERE session_id = ?1 AND status = 'completed' AND sequence > ?2 AND sequence < ?3
+             ORDER BY sequence",
+            )
+            .map_err(Failure::storage)?;
+        let mut rows = stmt
+            .query(params![turn.session_id, after, turn.sequence])
+            .map_err(Failure::storage)?;
+        let mut history = Vec::new();
+        let mut bytes = 0usize;
+        while let Some(row) = rows.next().map_err(Failure::storage)? {
+            let prompt: String = row.get(1).map_err(Failure::storage)?;
+            let answer: String = row.get(2).map_err(Failure::storage)?;
+            bytes = bytes
+                .saturating_add(prompt.len())
+                .saturating_add(answer.len());
+            if bytes > byte_limit {
+                return Err(Failure::new(
+                    "context_too_large",
+                    "The missing history exceeds the supported prompt size",
+                ));
+            }
+            history.push(HistoryTurn {
+                sequence: row.get(0).map_err(Failure::storage)?,
+                prompt,
+                answer,
+            });
+        }
+        Ok(history)
+    }
+
+    /// The caller holds the per-session lock across this transaction and the provider turn.
+    pub fn begin(&mut self, id: Uuid, new: bool, request: &ChatRequest) -> Result<Turn, Failure> {
+        let now = Utc::now().timestamp_millis();
+        let session_id = id.to_string();
+        let tx = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(Failure::storage)?;
+        if new {
+            tx.execute(
+                "INSERT INTO sessions (session_id, created_at_ms, updated_at_ms) VALUES (?1, ?2, ?2)",
+                params![session_id, now],
+            ).map_err(Failure::storage)?;
+        }
+        let sequence: i64 = tx
+            .query_row(
+                "UPDATE sessions SET next_sequence = next_sequence + 1, updated_at_ms = ?2
+             WHERE session_id = ?1 RETURNING next_sequence - 1",
+                params![session_id, now],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(Failure::storage)?
+            .ok_or_else(|| {
+                Failure::new(
+                    "unknown_session",
+                    "This sessionId does not exist in the selected agkit data directory",
+                )
+            })?;
+        // An older process died before it committed. Never replay its prompt.
+        tx.execute(
+            "UPDATE turns SET status = 'interrupted', error_code = 'interrupted',
+                 error_message = 'The previous agkit process ended before it saved the result',
+                 finished_at_ms = ?2
+             WHERE session_id = ?1 AND status = 'running'",
+            params![session_id, now],
+        )
+        .map_err(Failure::storage)?;
+        tx.execute(
+            "INSERT INTO turns (session_id, sequence, turn_id, provider_id, model_id, effort, prompt, status, started_at_ms)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'running', ?8)",
+            params![session_id, sequence, Uuid::new_v4().to_string(), request.provider_id.id(),
+                request.model, request.effort, request.prompt, now],
+        ).map_err(Failure::storage)?;
+        tx.commit().map_err(Failure::storage)?;
+        Ok(Turn {
+            session_id,
+            sequence,
+        })
+    }
+
+    pub fn exists(&self, id: Uuid) -> Result<bool, Failure> {
+        self.connection
+            .query_row(
+                "SELECT EXISTS (SELECT 1 FROM sessions WHERE session_id = ?1)",
+                [id.to_string()],
+                |row| row.get(0),
+            )
+            .map_err(Failure::storage)
+    }
+
+    pub fn complete(
+        &mut self,
+        turn: &Turn,
+        provider: &str,
+        profile: &str,
+        provider_id: &str,
+        answer: &str,
+    ) -> Result<(), Failure> {
+        let now = Utc::now().timestamp_millis();
+        let tx = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(Failure::storage)?;
+        let mapped = tx.execute(
+            "INSERT INTO provider_sessions
+                 (session_id, provider_id, provider_session_id, profile_key, last_completed_sequence, updated_at_ms)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+             ON CONFLICT (session_id, provider_id) DO UPDATE SET
+                 last_completed_sequence = excluded.last_completed_sequence, updated_at_ms = excluded.updated_at_ms
+             WHERE provider_sessions.provider_session_id = excluded.provider_session_id
+                 AND provider_sessions.profile_key = excluded.profile_key",
+            params![turn.session_id, provider, provider_id, profile, turn.sequence, now],
+        ).map_err(Failure::storage)?;
+        if mapped != 1 {
+            return Err(Failure::new(
+                "session_id_mismatch",
+                "The stored provider session no longer matches the turn",
+            ));
+        }
+        let updated = tx
+            .execute(
+                "UPDATE turns SET status = 'completed', answer = ?3, finished_at_ms = ?4
+             WHERE session_id = ?1 AND sequence = ?2 AND status = 'running'",
+                params![turn.session_id, turn.sequence, answer, now],
+            )
+            .map_err(Failure::storage)?;
+        if updated != 1 {
+            return Err(Failure::new(
+                "storage_error",
+                "The turn is no longer running",
+            ));
+        }
+        tx.execute(
+            "UPDATE sessions SET updated_at_ms = ?2 WHERE session_id = ?1",
+            params![turn.session_id, now],
+        )
+        .map_err(Failure::storage)?;
+        tx.commit().map_err(Failure::storage)
+    }
+
+    pub fn fail(&self, turn: &Turn, error: &Failure) -> Result<(), Failure> {
+        let status = if error.code == "cancelled" {
+            "cancelled"
+        } else {
+            "failed"
+        };
+        self.connection.execute(
+            "UPDATE turns SET status = ?3, error_code = ?4, error_message = ?5, finished_at_ms = ?6
+             WHERE session_id = ?1 AND sequence = ?2 AND status = 'running'",
+            params![turn.session_id, turn.sequence, status, error.code, error.message, Utc::now().timestamp_millis()],
+        ).map_err(Failure::storage)?;
+        Ok(())
+    }
+}

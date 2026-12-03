@@ -1,0 +1,70 @@
+#!/bin/sh
+provider=${0##*/}
+if [ "$provider" = agy ] && [ "$1" = models ]; then
+    printf 'model-a\tModel A\nmodel-b\tModel B\n'
+    exit 0
+fi
+if [ "$provider" = opencode ] && [ "$1" = api ]; then
+    [ "$2" = GET ] && [ "$3" = /api/session/ses_fixture ] || exit 2
+    if [ "${AGKIT_FIXTURE_MODE:-}" = missing_session ]; then
+        printf '%s\n' '{"_tag":"SessionNotFoundError"}'
+        printf '%s\n' 'HTTP 404 Not Found' >&2
+        exit 1
+    fi
+    printf '%s\n' '{"id":"ses_fixture"}'
+    exit 0
+fi
+
+case "$provider" in
+    codex) id=thread-fixture; resume=--unused ;;
+    opencode) id=ses_fixture; resume=--session ;;
+    agy) id=conversation-fixture; resume=--conversation ;;
+    *) exit 2 ;;
+esac
+
+mode=${AGKIT_FIXTURE_MODE:-}
+prompt=
+model=
+requested=
+codex_resume=no
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        "$resume") shift; requested=$1 ;;
+        resume) [ "$provider" = codex ] || exit 2; codex_resume=yes ;;
+        thread-fixture) [ "$codex_resume" = yes ] || exit 2; requested=$1 ;;
+        -m|--model) shift; model=$1 ;;
+        'Answer the current_request'*) prompt=$1 ;;
+    esac
+    shift
+done
+[ -n "$prompt" ] || exit 2
+[ "$codex_resume" = no ] || [ -n "$requested" ] || exit 2
+[ -z "$requested" ] || [ "$requested" = "$id" ] || exit 2
+
+# One record per CLI invocation, with the parsed JSON payload on the same line.
+payload=${prompt#*
+}
+printf '%s\t%s\t%s\t%s\n' "$provider" "$requested" "$model" "$payload" >> "$AGKIT_CAPTURE"
+
+case "$mode" in
+    slow) sleep 1 ;;
+    cancel) sleep 2 ;;
+    mismatch) id=unexpected-session ;;
+    missing_id) id='' ;;
+    failed) printf '%s\n' 'Provider CLI failed intentionally' >&2; exit 1 ;;
+esac
+
+case "$provider" in
+    codex)
+        [ -z "$id" ] || printf '{"type":"thread.started","thread_id":"%s"}\n' "$id"
+        printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"Codex answer"}}' '{"type":"turn.completed"}'
+        ;;
+    opencode)
+        [ -z "$id" ] || printf '{"type":"step_start","sessionID":"%s"}\n' "$id"
+        printf '%s\n' '{"type":"text","part":{"text":"OpenCode answer"}}'
+        ;;
+    agy)
+        [ -z "$id" ] || printf '{"event":"init","conversation_id":"%s","init":{}}\n' "$id"
+        printf '%s\n' '{"event":"result","result":{"status":"SUCCESS","response":"Antigravity answer"}}'
+        ;;
+esac

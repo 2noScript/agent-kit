@@ -5,7 +5,7 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 SPEC_FILE="$ROOT_DIR/specs/catalog.json"
 
 TARGETS=(
-  "$ROOT_DIR/packages/rust/src/catalog.json"
+  "$ROOT_DIR/src/catalog.json"
   "$ROOT_DIR/packages/typescript/src/catalog.json"
   "$ROOT_DIR/packages/python/src/agent_kit/catalog.json"
 )

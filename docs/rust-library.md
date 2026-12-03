@@ -4,7 +4,7 @@ Rust crate providing the unified `AgentClient` facade, CLI/HTTP `AgentProvider` 
 
 ## Installation
 
-Add from Git in `Cargo.toml` (Cargo discovers `packages/rust/Cargo.toml` automatically):
+Add from Git in `Cargo.toml` (Cargo uses the repository root manifest):
 
 ```toml
 [dependencies]
@@ -15,7 +15,7 @@ Or via path inside a Cargo workspace:
 
 ```toml
 [dependencies]
-agent-kit = { path = "../agent-kit/packages/rust" }
+agent-kit = { path = "../agent-kit" }
 ```
 
 ## Examples

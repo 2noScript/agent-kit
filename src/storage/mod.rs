@@ -1,0 +1,128 @@
+mod sessions;
+
+use std::{
+    fs::{self, File, OpenOptions, TryLockError},
+    path::{Path, PathBuf},
+    time::Duration,
+};
+
+use rusqlite::{Connection, TransactionBehavior};
+use tokio::sync::watch;
+use uuid::Uuid;
+
+use crate::protocol::Failure;
+
+pub use sessions::{HistoryTurn, ProviderSession, Turn};
+
+pub struct Store {
+    connection: Connection,
+    root: PathBuf,
+}
+
+impl Store {
+    pub fn open(root: &Path) -> Result<Self, Failure> {
+        create_private_dir(root).map_err(Failure::storage)?;
+        let root = root.canonicalize().map_err(Failure::storage)?;
+        create_private_dir(&root.join("locks")).map_err(Failure::storage)?;
+        let database = root.join("agkit.sqlite3");
+        // Set private permissions before SQLite creates journal sidecars.
+        open_private_file(&database).map_err(Failure::storage)?;
+        let mut connection = Connection::open(database).map_err(Failure::storage)?;
+        connection
+            .busy_timeout(Duration::from_secs(5))
+            .map_err(Failure::storage)?;
+        connection
+            .pragma_update(None, "foreign_keys", "ON")
+            .map_err(Failure::storage)?;
+        connection
+            .pragma_update(None, "journal_mode", "WAL")
+            .map_err(Failure::storage)?;
+        let transaction = connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(Failure::storage)?;
+        let version: i64 = transaction
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .map_err(Failure::storage)?;
+        match version {
+            0 => {
+                transaction
+                    .execute_batch(include_str!(
+                        "../../migrations/001_create_session_tables.sql"
+                    ))
+                    .map_err(Failure::storage)?;
+                transaction
+                    .pragma_update(None, "user_version", 1)
+                    .map_err(Failure::storage)?;
+            }
+            1 => {}
+            _ => {
+                return Err(Failure::new(
+                    "unsupported_schema",
+                    "The agkit database was created by a newer version",
+                ))
+            }
+        }
+        transaction.commit().map_err(Failure::storage)?;
+        Ok(Self { connection, root })
+    }
+
+    pub fn working_dir(&self, session_id: Uuid, provider: &str) -> Result<PathBuf, Failure> {
+        let directory = self
+            .root
+            .join("workspaces")
+            .join(session_id.to_string())
+            .join(provider);
+        create_private_dir(&directory).map_err(Failure::storage)?;
+        Ok(directory)
+    }
+
+    pub async fn lock_session(
+        &self,
+        session_id: Uuid,
+        mut cancel: watch::Receiver<bool>,
+    ) -> Result<File, Failure> {
+        let lock = open_private_file(&self.root.join("locks").join(session_id.to_string()))
+            .map_err(Failure::storage)?;
+        let wait = async {
+            loop {
+                match lock.try_lock() {
+                    Ok(()) => return Ok(()),
+                    Err(TryLockError::WouldBlock) => {
+                        tokio::time::sleep(Duration::from_millis(40)).await
+                    }
+                    Err(TryLockError::Error(err)) => return Err(Failure::storage(err)),
+                }
+            }
+        };
+        tokio::select! {
+            biased;
+            _ = cancel.wait_for(|stopped| *stopped) =>
+                return Err(Failure::new("cancelled", "The turn was cancelled")),
+            outcome = tokio::time::timeout(Duration::from_secs(30), wait) =>
+                outcome.map_err(|_| Failure::new("session_busy", "Another turn is still running in this session"))??,
+        }
+        Ok(lock)
+    }
+}
+
+fn create_private_dir(path: &Path) -> std::io::Result<()> {
+    let mut builder = fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder.create(path)
+}
+
+fn open_private_file(path: &Path) -> std::io::Result<File> {
+    let mut options = OpenOptions::new();
+    options.read(true).write(true).create(true).truncate(false);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    options.open(path)
+}

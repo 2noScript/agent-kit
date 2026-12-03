@@ -8,7 +8,7 @@ use agent_kit::AgentClient;
 #[tokio::test]
 async fn antigravity_lists_supported_models_and_keeps_the_session_across_models() {
     // This integration test runs in its own process.
-    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/test-fixtures");
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts/test-fixtures");
     env::set_var("PATH", fixtures);
     let client = AgentClient::new("test");
     let models = client

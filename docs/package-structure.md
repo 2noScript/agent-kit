@@ -1,11 +1,15 @@
 # Package Directory Standard
 
-This document defines the unified directory structure and conventions for every language SDK inside `agent-kit/packages/`.
+The root Rust crate owns the `agkit` CLI and managed chat. The packages under `packages/` are legacy SDKs.
 
 ## 1. Repository Layout
 
 ```text
 agent-kit/
+├── Cargo.toml                 # Rust library and agkit binary
+├── src/                       # CLI, managed chat, and provider adapters
+├── migrations/                # SQLite schema migrations
+├── tests/                     # Rust and CLI integration tests
 ├── README.md                  # Repository overview, package index, supported providers
 ├── specs/
 │   └── catalog.json           # Single source of truth for MCP agents, OS paths, & provider metadata
@@ -14,7 +18,6 @@ agent-kit/
 ├── docs/
 │   └── package-structure.md   # This standard
 └── packages/
-    ├── rust/                  # Cargo crate (`agent-kit`)
     ├── typescript/            # Bun package (`@2noscript/agent-kit`)
     └── python/                # uv package (`agent-kit`)
 ```
@@ -37,7 +40,7 @@ Optional directories (`examples/`, `benches/`) may be added at the package root 
 
 ## 3. Symmetric `src/` Module Layout
 
-All languages mirror the same domain boundaries and keep provider logic inside `providers/`:
+Legacy SDKs and the root Rust library share the provider boundaries below. New managed chat is Rust-only and exposed through `agkit`:
 
 ```text
 src/                           # (`src/agent_kit/` for Python)
@@ -101,6 +104,6 @@ src/                           # (`src/agent_kit/` for Python)
 ## 5. Checklist for Adding a New Language Package
 
 1. Create `packages/<lang>/` with `README.md`, toolchain manifest, `src/providers/`, `src/mcp_agents.*`, and `tests/`.
-2. Mirror the canonical IDs, defaults, and strict lookup behavior from [packages/rust](../packages/rust).
+2. Mirror the canonical IDs, defaults, and strict lookup behavior from [crate Rust ở gốc](../Cargo.toml).
 3. Add unit tests verifying provider lookup rejection on unknown IDs, MCP config formatting, and quota helpers.
 4. Register the new package in the root [README.md](../README.md) table.

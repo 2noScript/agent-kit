@@ -232,6 +232,15 @@ impl AgentClient {
         self.stream_llm(cfg, req, executor, tx, cancel_rx).await
     }
 
+    /// Verify that OpenCode can resume an existing session in this working directory.
+    pub async fn verify_opencode_session(
+        &self,
+        session_id: &str,
+        working_dir: &std::path::Path,
+    ) -> Result<(), AgentError> {
+        providers::adapters::opencode::verify_session(session_id, working_dir).await
+    }
+
     /// Runs a streaming turn on any external CLI provider.
     pub async fn execute_turn(
         &self,

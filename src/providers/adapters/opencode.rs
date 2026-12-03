@@ -1,4 +1,4 @@
-use std::time::Duration;
+use std::{path::Path, time::Duration};
 
 use futures_util::future::BoxFuture;
 use serde_json::Value;
@@ -8,7 +8,7 @@ use tokio::sync::{mpsc, watch};
 use crate::catalog::cli_provider;
 use crate::mcp_agents;
 use crate::providers::cli_common::{
-    compact_summary, fail_cli_turn, require_cli_binary_for_turn, resolve_cli_binary,
+    augmented_path_env, compact_summary, fail_cli_turn, require_cli_binary_for_turn, resolve_cli_binary,
     run_probe_command, run_streaming_cli,
 };
 use crate::providers::provider::AgentProvider;
@@ -25,6 +25,62 @@ impl OpenCodeProvider {
     pub const fn new() -> Self {
         Self
     }
+}
+
+// OpenCode's run command can create a session for an unknown ID. Check first.
+pub(crate) async fn verify_session(id: &str, cwd: &Path) -> Result<(), AgentError> {
+    if id.is_empty()
+        || !id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+    {
+        return Err(AgentError::invalid_request("Invalid OpenCode session ID"));
+    }
+    let binary = resolve_cli_binary("opencode")
+        .ok_or_else(|| AgentError::not_installed("opencode", "OpenCode CLI is not installed"))?;
+    let mut cmd = Command::new(binary);
+    cmd.current_dir(cwd)
+        .args(["api", "GET", &format!("/api/session/{id}")])
+        .env("PATH", augmented_path_env())
+        .stdin(std::process::Stdio::null())
+        .kill_on_drop(true);
+    let out = tokio::time::timeout(Duration::from_secs(10), cmd.output())
+        .await
+        .map_err(|_| AgentError::timeout("opencode", "OpenCode session lookup timed out"))?
+        .map_err(|err| AgentError::from_cli_message("opencode", &err.to_string()))?;
+
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    let parsed: Option<Value> = serde_json::from_str(stdout.trim()).ok();
+    let structured_not_found = parsed
+        .as_ref()
+        .and_then(|body| body.get("_tag"))
+        .and_then(Value::as_str)
+        == Some("SessionNotFoundError");
+    if structured_not_found
+        || stderr.contains("HTTP 404")
+        || stdout.lines().any(|line| line.starts_with("HTTP 404 "))
+    {
+        return Err(AgentError::not_found("opencode", "OpenCode session not found"));
+    }
+    if !out.status.success() {
+        return Err(AgentError::from_cli_message(
+            "opencode",
+            &format!("{stderr} {stdout}"),
+        ));
+    }
+    let matches = parsed.as_ref().is_some_and(|body| {
+        ["/id", "/sessionID", "/sessionId", "/data/id", "/session/id"]
+            .iter()
+            .any(|key| body.pointer(key).and_then(Value::as_str) == Some(id))
+    });
+    if !matches {
+        return Err(AgentError::upstream(
+            "opencode",
+            "OpenCode session lookup did not confirm the requested ID",
+        ));
+    }
+    Ok(())
 }
 
 fn format_opencode_model_arg(model: Option<&str>, effort: Option<&str>) -> Option<String> {

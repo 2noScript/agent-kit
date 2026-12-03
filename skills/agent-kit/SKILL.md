@@ -14,7 +14,7 @@ Use `AgentClient` as the single entry point across Rust (`agent-kit`), TypeScrip
 [dependencies]
 agent-kit = { git = "https://github.com/2noScript/agent-kit", branch = "main" }
 # Or inside a monorepo workspace:
-# agent-kit = { path = "../agent-kit/packages/rust" }
+# agent-kit = { path = "../agent-kit" }
 ```
 
 ### TypeScript (Bun)

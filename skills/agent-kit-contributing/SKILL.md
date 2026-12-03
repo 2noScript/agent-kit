@@ -10,7 +10,7 @@ Follow [docs/package-structure.md](../../docs/package-structure.md) whenever mod
 ## 1. Symmetric Multi-Language Rule
 
 Every public capability, provider adapter, wire contract, and `AgentError` behavior must stay symmetric across:
-- `packages/rust/` (`snake_case` filenames, `camelCase` serde JSON)
+- Root Rust crate (`snake_case` filenames, `camelCase` serde JSON)
 - `packages/typescript/` (`kebab-case` filenames, `camelCase` TS fields)
 - `packages/python/` (`snake_case` filenames under `src/agent_kit/`)
 
@@ -45,7 +45,7 @@ Run all three toolchains plus catalog check after changes:
 ./scripts/sync-catalog.sh --check
 
 # 2. Rust crate
-cargo test --manifest-path packages/rust/Cargo.toml
+cargo test
 
 # 3. TypeScript / Bun SDK
 (cd packages/typescript && bun test && bun run build)
