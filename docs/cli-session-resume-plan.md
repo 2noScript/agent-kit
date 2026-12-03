@@ -64,7 +64,7 @@ agent-kit/
 
 Luồng gọi là `main.rs` → `cli.rs` → `chat.rs`. `protocol.rs` xử lý dữ liệu qua stdin/stdout; `chat.rs` điều phối giữa SQLite và adapter. Sau khi chuyển cấu trúc, build từ gốc repo bằng `cargo build --release --bin agkit`.
 
-**Chuyển từ cấu trúc hiện tại.** Di chuyển và tái sử dụng lõi Rust, adapter, catalog và test từ `packages/rust/`. Khi chuyển crate lên gốc, cập nhật workspace member trong `un-browser/Cargo.toml` từ `agent-kit/packages/rust` thành `agent-kit`, và sửa dependency path trong `un-browser/packages-rs/agent/Cargo.toml` thành `../../agent-kit` nếu tích hợp đó vẫn gọi thư viện Rust. Có thể giữ `src/lib.rs` ở gốc trong giai đoạn chuyển đổi để tương thích. Rà lại script đồng bộ catalog và các đường dẫn fixture sau khi di chuyển file.
+**Cấu trúc đã triển khai.** Lõi Rust, adapter, catalog và test đã chuyển từ `packages/rust/` lên gốc Agent Kit. `src/lib.rs` giữ API thư viện Rust. Script đồng bộ catalog và đường dẫn fixture dùng cấu trúc mới.
 
 ### Giao diện lệnh chuẩn của `agkit`
 
@@ -276,13 +276,12 @@ Các mã lỗi dự kiến cần phân biệt gồm ID chung chưa biết, thi�
 
 ## 5. Checklist triển khai theo thứ tự
 
-**Trạng thái ở checkout Agent Kit.** Đã triển khai CLI Rust, SQLite và giữ ngữ cảnh qua ba provider. Bộ test Rust có 47 bài đã qua, gồm kiểm tra quyền file SQLite và giới hạn gửi bù. Binary macOS đã chạy với CLI thật qua chuỗi Codex → OpenCode → Antigravity → Codex. Ba việc còn mở là tích hợp `un-browser`, tóm tắt lịch sử dài và kiểm thử bản build Windows/Linux.
+**Trạng thái ở checkout Agent Kit.** Đã triển khai CLI Rust, SQLite và giữ ngữ cảnh qua ba provider. Bộ test Rust có 47 bài đã qua, gồm kiểm tra quyền file SQLite và giới hạn gửi bù. Binary macOS đã chạy với CLI thật qua chuỗi Codex → OpenCode → Antigravity → Codex. Hai việc còn mở là tóm tắt lịch sử dài và kiểm thử bản build Windows/Linux.
 
 ### A. Chốt hợp đồng và dựng CLI
 
 - [x] Chốt định dạng JSON đầu vào, các sự kiện đầu ra, lỗi và mã thoát của `agkit chat`, gồm sự kiện hoàn tất chứa `sessionId`.
 - [x] Chuyển crate Rust lên gốc Agent Kit và cập nhật script trong repo Agent Kit.
-- [ ] Cập nhật đường dẫn dependency và con trỏ submodule trong `un-browser` khi chuyển sang bản này.
 - [x] Khai báo binary Rust `agkit` ở gốc với `-h`, `--help`, `--version` và trợ giúp riêng cho lệnh `chat`.
 - [x] Nối lệnh `chat` với lõi Rust. Đọc request từ stdin, ghi dữ liệu máy đọc được ra stdout và log ra stderr.
 
