@@ -1,8 +1,4 @@
-use std::{
-    env, fs,
-    path::{Path, PathBuf},
-    process::Command,
-};
+use std::{env, fs, path::Path, process::Command};
 
 use crate::{npm, python, run as command, Result};
 
@@ -32,11 +28,12 @@ pub fn run(wheel: &Path, archive: &Path) -> Result {
             .args(["-m", "pip", "install", "--no-index", "--no-deps"])
             .arg(wheel),
     )?;
+    let mut python_command = Command::new(&python);
+    test_environment(&mut python_command, &root.join("python-data"));
     command(
-        Command::new(&python)
+        python_command
             .current_dir(root)
             .env("PATH", &path)
-            .env("AGKIT_SDK_SMOKE_DATA", root.join("python-data"))
             .args(["-c", PYTHON_SMOKE]),
     )?;
 
@@ -80,17 +77,23 @@ pub fn run(wheel: &Path, archive: &Path) -> Result {
                 "types.mts",
             ]),
     )?;
-    command(
-        Command::new("node")
-            .current_dir(node_dir)
-            .env("PATH", &path)
-            .env(
-                "AGKIT_SDK_SMOKE_DATA",
-                PathBuf::from(root).join("node-data"),
-            )
-            .args(["--input-type=module", "-e", NODE_SMOKE]),
-    )?;
+    let mut node_command = Command::new("node");
+    test_environment(&mut node_command, &root.join("node-data"));
+    command(node_command.current_dir(node_dir).env("PATH", &path).args([
+        "--input-type=module",
+        "-e",
+        NODE_SMOKE,
+    ]))?;
     Ok(())
+}
+
+fn test_environment(command: &mut Command, data: &Path) {
+    command
+        .env("HOME", data)
+        .env("LOCALAPPDATA", data)
+        .env("XDG_DATA_HOME", data)
+        .env_remove("CODEX_HOME")
+        .env("AGKIT_SDK_SMOKE_DATA", data.join("explicit"));
 }
 
 const PYTHON_SMOKE: &str = r#"
@@ -126,8 +129,33 @@ async def main():
         assert event.is_answer_delta(), event
     assert await turn.next_event() is None
 
+    default_client = kit.ManagedClient()
+
+    async def request(method, **fields):
+        return await default_client.request({"method": method, **fields})
+
+    assert (await request("sessions.list"))["sessions"] == []
+
+    assert "codex" in [entry["providerId"] for entry in (await request("providers.list"))["providers"]]
+    streamed = default_client.chat({
+        "providerId": "codex", "model": "fixture", "effort": "default",
+        "prompt": "Ask a question", "interactive": True,
+    })
+    question = await streamed.read_event()
+    assert question["type"] == "input_required"
+    assert (await request("chat.answer", requestId=question["requestId"], answers={"tree": ["Oak"]}))["submitted"]
+    while True:
+        event = await streamed.read_event()
+        if event["type"] == "completed":
+            assert event["sessionId"] == question["sessionId"] and event["answer"] == "Oak"
+            break
+        assert event["type"] == "answer_delta", event
+    assert await streamed.read_event() is None
+    history = await request("sessions.history", sessionId=question["sessionId"])
+    assert history["turns"][0]["answer"] == "Oak"
+
 asyncio.run(asyncio.wait_for(main(), timeout=20))
-print("Python wheel: native question, answer and completion verified")
+print("Python wheel: typed chat and JSON API verified")
 "#;
 
 const NODE_SMOKE: &str = r#"
@@ -162,7 +190,32 @@ try {
     assert.equal(event?.tag, "AnswerDelta");
   }
   assert.equal(await turn.nextEvent(), undefined);
-  console.log("Node package: native question, answer and completion verified");
+  const defaultClient = new ManagedClient();
+  const request = (method, fields = {}) => defaultClient.request({ method, ...fields });
+  assert.deepEqual((await request("sessions.list")).sessions, []);
+  assert.ok((await request("providers.list")).providers.some(p => p.providerId === "codex"));
+  const streamed = defaultClient.chat({
+    providerId: "codex", model: "fixture", effort: "default",
+    prompt: "Ask a question", interactive: true,
+  });
+  const input = await streamed.readEvent();
+  assert.equal(input.type, "input_required");
+  assert.equal((await request("chat.answer", {
+    requestId: input.requestId, answers: { tree: ["Oak"] },
+  })).submitted, true);
+  for (;;) {
+    const event = await streamed.readEvent();
+    if (event.type === "completed") {
+      assert.equal(event.sessionId, input.sessionId);
+      assert.equal(event.answer, "Oak");
+      break;
+    }
+    assert.equal(event.type, "answer_delta");
+  }
+  assert.equal(await streamed.readEvent(), undefined);
+  const history = await request("sessions.history", { sessionId: input.sessionId });
+  assert.equal(history.turns[0].answer, "Oak");
+  console.log("Node package: typed chat and JSON API verified");
 } finally {
   clearTimeout(deadline);
 }
@@ -170,7 +223,9 @@ try {
 
 const TYPESCRIPT_SMOKE: &str = r#"
 import { ManagedClient, ChatProvider, type ChatRequest } from "@2noscript/agent-kit";
-const client = new ManagedClient("data");
+const client = new ManagedClient();
+const response: Record<string, unknown> = await client.request({ method: "providers.list" });
+const jsonEvent: Record<string, unknown> | undefined = await client.chat({}).readEvent();
 const request: ChatRequest = {
   sessionId: undefined, providerId: ChatProvider.Codex, model: undefined,
   effort: undefined, prompt: "Ask a question", stream: true,

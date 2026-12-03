@@ -16,7 +16,7 @@ Hai gói Python và npm có thể dùng cùng một tệp `.dylib`, `.so` hoặc
 agent-kit/
 ├── Cargo.toml                        # Crate gốc, binary agkit và workspace xtask
 ├── pyproject.toml                    # Metadata wheel và cấu hình Maturin
-├── uniffi.toml                       # Cấu hình sinh binding khi cần
+├── uniffi.toml                       # Ánh xạ JSON sang object Python và TypeScript
 ├── agkit.sh                          # Launcher CLI trong develop
 ├── src/
 │   ├── lib.rs                        # Export AgentClient, API managed chat và UniFFI
@@ -55,11 +55,13 @@ agent-kit/
 
 Giữ `agent-kit` là package gốc để các dependency dùng `path` hoặc Git và launcher `agkit.sh` tiếp tục hoạt động. Khi thêm `xtask`, đặt package gốc làm mặc định của workspace. Git lưu mã Rust và cấu hình đóng gói. Các file `.py`, `.ts`, `.js`, `.d.ts` và gói phát hành nằm trong `target/sdk/` hoặc thư mục build tương ứng.
 
-## API chung dự kiến
+## API chung
 
 | API Rust | Hành vi |
 | --- | --- |
-| `ManagedClient::new(data_dir)` | Mở client với đường dẫn thư mục dữ liệu. Rust cũng có `from_path` để truyền `PathBuf`. |
+| `ManagedClient::open(None)` | Dùng kho dữ liệu mặc định của CLI. Python gọi `ManagedClient()` và TypeScript gọi `new ManagedClient()`. |
+| `ManagedClient::request(object).await` | Gọi thao tác và nhận kết quả dưới dạng object theo hợp đồng JSON của CLI. |
+| `ManagedClient::chat(object)` | Bắt đầu lượt chat từ object và đọc từng sự kiện JSON qua `read_event` hoặc `readEvent`. |
 | `ManagedClient::start_chat(request)` | Bắt đầu lượt và trả về `ChatTurn`. `session_id` có thể dùng lại để tiếp tục phiên. |
 | `ChatTurn::next_event().await` | Đọc từng sự kiện theo thứ tự. Sau sự kiện cuối `Completed` hoặc `Failed`, lần đọc tiếp theo trả `None`. |
 | `ManagedClient::answer(request_id, answers).await` | Xác thực và nhận câu trả lời cho yêu cầu đang chờ. Kết quả provider tiếp tục xuất hiện trên luồng gốc. |
@@ -116,7 +118,7 @@ ubrn generate napi bindings \
   --no-format
 ```
 
-`sdk smoke` cài wheel và gói npm trong môi trường tạm. Mỗi SDK nhận `InputRequired`, gửi lựa chọn qua `answer`, kiểm tra từ chối câu trả lời trùng và nhận `Completed` của cùng lượt. Provider giả lập là một binary Rust. Bộ test Rust và CLI kiểm thêm hủy lượt, timeout và tiếp tục phiên.
+`sdk smoke` cài wheel và gói npm trong môi trường tạm. Mỗi SDK kiểm tra API có kiểu dữ liệu và API dùng object, gồm khởi tạo mặc định, trả lời câu hỏi trong lượt chat và đọc lịch sử. Provider giả lập là một binary Rust. Bộ test Rust đối chiếu kết quả SDK và CLI trên cùng kho dữ liệu.
 
 ## Cài thử các gói đã build
 

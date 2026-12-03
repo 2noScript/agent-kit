@@ -4,11 +4,10 @@ use std::{
     path::Path,
 };
 
-use agent_kit::mcp_agents::{
-    list_mcp_targets, validate_mcp_http_url, validate_mcp_server_name, McpConfigError,
-    McpConfigTarget, McpInstallChanges, McpTarget,
+use agent_kit::{
+    api::mcp::{self, InstallResult, RemoveResult, ServerStatus, TargetList},
+    mcp_agents::{validate_mcp_http_url, validate_mcp_server_name},
 };
-use serde::Serialize;
 use serde_json::{json, Value};
 
 use crate::{
@@ -19,48 +18,15 @@ use crate::{
 
 pub fn run(command: McpCommand, output: &mut Output<impl Write>) -> Result<(), Failure> {
     match command {
-        McpCommand::List => output.query(&TargetList {
-            targets: list_mcp_targets(),
-        }),
-        McpCommand::Status(args) => {
-            let target = McpConfigTarget::new(&args.target).map_err(config_error)?;
-            let name = args.name.trim();
-            let configured = target.status(name).map_err(config_error)?;
-            output.query(&ServerStatus {
-                target_id: target.id(),
-                name,
-                configured,
-            })
-        }
-        McpCommand::Install {
-            target,
-            file,
-            json_input,
-            replace,
-        } => {
-            let target = McpConfigTarget::new(&target).map_err(config_error)?;
+        McpCommand::List => output.query(&mcp::list()),
+        McpCommand::Status(args) => output.query(&mcp::status(&args.target, &args.name)?),
+        McpCommand::Install { target, file, json_input, replace } => {
+            let target = mcp::target(&target)?;
             let config = install_input(file.as_deref(), json_input)?;
-            let changes = target.install(&config, replace).map_err(config_error)?;
-            output.query(&InstallResult {
-                target_id: target.id(),
-                changes,
-            })
+            output.query(&mcp::install(&target, &config, replace)?)
         }
-        McpCommand::Remove(args) => {
-            let target = McpConfigTarget::new(&args.target).map_err(config_error)?;
-            let name = args.name.trim();
-            let removed = target.remove(name).map_err(config_error)?;
-            output.query(&RemoveResult {
-                target_id: target.id(),
-                name,
-                removed,
-            })
-        }
+        McpCommand::Remove(args) => output.query(&mcp::remove(&args.target, &args.name)?),
     }
-}
-
-fn config_error(error: McpConfigError) -> Failure {
-    Failure::new(error.code(), error.to_string())
 }
 
 fn install_input(path: Option<&Path>, json_input: bool) -> Result<Value, Failure> {
@@ -190,11 +156,6 @@ fn ask<T>(
     }
 }
 
-#[derive(Serialize)]
-struct TargetList {
-    targets: Vec<McpTarget>,
-}
-
 impl WriteText for TargetList {
     fn write_text(&self, output: &mut impl Write) -> io::Result<()> {
         let rows: Vec<_> = self
@@ -213,14 +174,6 @@ impl WriteText for TargetList {
     }
 }
 
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct ServerStatus<'a> {
-    target_id: &'a str,
-    name: &'a str,
-    configured: bool,
-}
-
 impl WriteText for ServerStatus<'_> {
     fn write_text(&self, output: &mut impl Write) -> io::Result<()> {
         let status = if self.configured {
@@ -236,15 +189,7 @@ impl WriteText for ServerStatus<'_> {
     }
 }
 
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct InstallResult<'a> {
-    target_id: &'a str,
-    #[serde(flatten)]
-    changes: McpInstallChanges,
-}
-
-impl WriteText for InstallResult<'_> {
+impl WriteText for InstallResult {
     fn write_text(&self, output: &mut impl Write) -> io::Result<()> {
         let rows: Vec<_> = [
             ("installed", &self.changes.installed),
@@ -260,14 +205,6 @@ impl WriteText for InstallResult<'_> {
         .collect();
         write_table(output, ["TARGET ID", "NAME", "STATUS"], &rows)
     }
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct RemoveResult<'a> {
-    target_id: &'a str,
-    name: &'a str,
-    removed: bool,
 }
 
 impl WriteText for RemoveResult<'_> {

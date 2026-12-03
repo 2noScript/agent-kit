@@ -1,18 +1,17 @@
 use std::{
-    env,
     fmt::Write as _,
     io::{self, IsTerminal, Read, Write as _},
     path::PathBuf,
 };
 
-use agent_kit::{managed, providers::types::ProviderAuthState};
+use agent_kit::managed;
 use clap::{Arg, ArgAction, Args, Parser, Subcommand};
 use serde::de::DeserializeOwned;
 use uuid::Uuid;
 
-use crate::protocol::{ChatRequest, Failure, InputAnswerRequest, InputReply, Provider};
+use crate::protocol::{ChatInput, Failure, InputAnswerRequest, InputReply, Provider};
 
-pub(crate) const MAX_REQUEST_BYTES: u64 = 1024 * 1024;
+pub(crate) use agent_kit::{api::MAX_REQUEST_BYTES, managed::resolve_data_dir as data_dir};
 
 #[derive(Parser)]
 #[command(
@@ -167,24 +166,6 @@ pub enum ProvidersCommand {
     },
 }
 
-pub fn confirm_login(name: &str, auth_state: Option<ProviderAuthState>) -> Result<bool, Failure> {
-    let question = match auth_state {
-        Some(ProviderAuthState::Ready) => {
-            format!("{name} already has credentials. Sign in again and possibly replace them?")
-        }
-        Some(ProviderAuthState::Unavailable) | None => {
-            format!("{name} sign-in state is unverified. Sign in and possibly replace existing credentials?")
-        }
-        Some(
-            ProviderAuthState::NotInstalled
-            | ProviderAuthState::NotAuthenticated
-            | ProviderAuthState::NeedsApiKey,
-        ) => return Ok(true),
-    };
-
-    confirm(&question, "Could not read login confirmation")
-}
-
 pub fn confirm(question: &str, input_error: &str) -> Result<bool, Failure> {
     let stdin = io::stdin();
     if !stdin.is_terminal() {
@@ -272,7 +253,7 @@ pub enum SessionsCommand {
 #[derive(Args)]
 pub struct PageArgs {
     /// Maximum number of results to return.
-    #[arg(long, default_value_t = 20, value_parser = clap::value_parser!(u16).range(1..=100))]
+    #[arg(long, default_value_t = agent_kit::api::default_limit(), value_parser = clap::value_parser!(u16).range(1..=100))]
     pub limit: u16,
 }
 
@@ -336,16 +317,18 @@ pub enum ChatCommand {
 
 impl ChatArgs {
     pub fn request(self) -> Result<managed::ChatRequest, Failure> {
-        let request = if let (Some(provider_id), Some(model), Some(prompt)) =
+        let mut request = if let (Some(provider_id), Some(model), Some(prompt)) =
             (self.provider, self.model, self.prompt)
         {
-            ChatRequest {
+            ChatInput {
                 session_id: self.session_id,
                 provider_id,
                 model: Some(model),
                 effort: self.effort,
                 prompt,
                 interactive: self.interactive,
+                stream: self.stream,
+                steerable: self.steerable,
             }
         } else {
             read_json(
@@ -353,16 +336,10 @@ impl ChatArgs {
                 "Send a JSON request through stdin or pass --provider, --model and a prompt",
             )?
         };
-        Ok(managed::ChatRequest {
-            session_id: request.session_id,
-            provider_id: request.provider_id.managed(),
-            model: request.model,
-            effort: request.effort,
-            prompt: request.prompt,
-            stream: self.stream,
-            steerable: self.steerable,
-            interactive: request.interactive || self.interactive,
-        })
+        request.stream |= self.stream;
+        request.steerable |= self.steerable;
+        request.interactive |= self.interactive;
+        Ok(request.into())
     }
 }
 
@@ -373,20 +350,21 @@ pub fn answer_request(
     let (id, reply) = match answer {
         Some(answer) => (request_id, InputReply::Text(answer)),
         None => {
-            let request: InputAnswerRequest = read_json("chat answer", "Pipe the JSON answer to --stdin")?;
+            let request: InputAnswerRequest =
+                read_json("chat answer", "Pipe the JSON answer to --stdin")?;
             if request_id.is_some() && request.request_id.is_some() {
                 return Err(Failure::new(
                     "invalid_request",
                     "Supply the request ID in either --request-id or JSON requestId",
                 ));
             }
-            (request_id.or(request.request_id), InputReply::Answers(request.answers))
+            (
+                request_id.or(request.request_id),
+                InputReply::Answers(request.answers),
+            )
         }
     };
-    let id = id
-        .as_deref()
-        .and_then(|id| Uuid::parse_str(id).ok())
-        .ok_or_else(|| Failure::new("invalid_request", "Expected a request ID from input_required"))?;
+    let id = managed::parse_request_id(id.as_deref().unwrap_or_default())?;
     Ok((id, reply))
 }
 
@@ -401,44 +379,19 @@ fn read_json<T: DeserializeOwned>(label: &str, terminal_message: &str) -> Result
         .read_to_end(&mut request)
         .map_err(|_| Failure::new("invalid_request", "Could not read JSON from stdin"))?;
     if request.len() as u64 > MAX_REQUEST_BYTES {
-        return Err(Failure::new("invalid_request", "JSON request exceeds 1 MiB"));
+        return Err(Failure::new(
+            "invalid_request",
+            "JSON request exceeds 1 MiB",
+        ));
     }
     serde_json::from_slice(&request).map_err(|err| {
         Failure::new(
             "invalid_request",
-            format!("Invalid {label} at line {}, column {}", err.line(), err.column()),
+            format!(
+                "Invalid {label} at line {}, column {}",
+                err.line(),
+                err.column()
+            ),
         )
     })
-}
-
-pub fn data_dir(explicit: Option<PathBuf>) -> Result<PathBuf, Failure> {
-    if let Some(path) = explicit {
-        return if path.as_os_str().is_empty() {
-            Err(Failure::new(
-                "invalid_request",
-                "--data-dir cannot be empty",
-            ))
-        } else {
-            Ok(path)
-        };
-    }
-    #[cfg(target_os = "windows")]
-    let root = env_path("LOCALAPPDATA");
-    #[cfg(target_os = "macos")]
-    let root = env_path("HOME").map(|p| p.join("Library/Application Support"));
-    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
-    let root =
-        env_path("XDG_DATA_HOME").or_else(|| env_path("HOME").map(|p| p.join(".local/share")));
-    root.map(|p| p.join("agkit")).ok_or_else(|| {
-        Failure::new(
-            "storage_error",
-            "Cannot locate a default agkit data directory; pass --data-dir",
-        )
-    })
-}
-
-pub fn env_path(name: &str) -> Option<PathBuf> {
-    env::var_os(name)
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from)
 }

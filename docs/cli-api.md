@@ -30,6 +30,97 @@ Khi thêm lệnh, cập nhật cú pháp đầy đủ và rút gọn trong tài 
 - Dùng `"interactive": true` trong yêu cầu chat để nhận `input_required`. Từ tiến trình khác, gửi `requestId` và `answers` qua stdin cho `chat answer --stdin` với cùng thư mục dữ liệu.
 - Với API tra cứu, đọc một đối tượng JSON từ stdout khi dùng `--json`. Với `mcp install --json-input`, gửi một đối tượng cấu hình qua stdin. Dùng mã thoát để nhận biết kết quả thực thi.
 
+## Tích hợp qua SDK bằng JSON
+
+Agent Kit xử lý lệnh, chọn adapter và quản lý phiên. CLI gọi core từ terminal. SDK gọi cùng core từ code ứng dụng.
+
+Khởi tạo bằng `new ManagedClient()` trong TypeScript, `ManagedClient()` trong Python hoặc `ManagedClient::open(None)` trong Rust để dùng cùng kho dữ liệu mặc định với CLI. Nếu chọn thư mục riêng khi tạo SDK client, dùng cùng đường dẫn với `--data-dir` khi truy cập kho đó từ CLI.
+
+### Kiểu đầu vào
+
+`client.request(input)` nhận một object gồm `method` và các trường của thao tác ngay cùng cấp. `client.chat(input)` nhận trực tiếp các trường của lượt chat. Dùng key `camelCase` và chỉ truyền các trường đã định nghĩa. Mỗi object có giới hạn 1 MiB khi mã hóa JSON. SDK trả object cùng cấu trúc với kết quả CLI. Lỗi thực thi trả `{"type":"failed","code":"…","message":"…"}`.
+
+Các kiểu dưới đây mô tả hợp đồng để dùng trong code ứng dụng. Binding TypeScript nhận `Record<string, unknown>` và Rust kiểm tra payload khi gọi hàm.
+
+```ts
+type ProviderId = "codex" | "opencode" | "agy";
+
+type Effort =
+  | "default" | "none" | "minimal" | "low" | "medium"
+  | "high" | "xhigh" | "max" | "ultra";
+
+type McpServer =
+  | { url: string; type?: string; headers?: Record<string, string>; command?: never }
+  | { command: string; args?: string[]; env?: Record<string, string>; url?: never };
+
+type RequestInput =
+  | { method: "providers.list" }
+  | { method: "providers.status"; providerId?: ProviderId | null }
+  | { method: "providers.login"; providerId: ProviderId; yes?: boolean }
+  | { method: "models.list"; providerId: ProviderId }
+  | { method: "quota.show"; providerId: ProviderId }
+  | { method: "sessions.list"; limit?: number; cursor?: string | null }
+  | {
+      method: "sessions.history";
+      sessionId: string;
+      limit?: number;
+      beforeSequence?: number | null;
+    }
+  | { method: "sessions.delete"; sessionId: string; yes?: boolean }
+  | { method: "chat.steer"; sessionId: string; turnId?: string | null; prompt: string }
+  | { method: "chat.answer"; requestId: string; answers: Record<string, string[]> }
+  | { method: "mcp.list" }
+  | { method: "mcp.status"; targetId: string; name: string }
+  | {
+      method: "mcp.install";
+      targetId: string;
+      config: { mcpServers: Record<string, McpServer> };
+      replace?: boolean;
+    }
+  | { method: "mcp.remove"; targetId: string; name: string }
+  | { method: "version" }
+  | { method: "help" };
+
+type ChatInput = {
+  providerId: ProviderId;
+  prompt: string;
+  model?: string | null;
+  effort?: Effort | null;
+  sessionId?: string | null;
+  stream?: boolean;
+  interactive?: boolean;
+  steerable?: boolean;
+};
+```
+
+- `providerId` dùng `agy` cho Antigravity. `targetId` lấy theo `id` từ `mcp.list`. Cấu hình `mcpServers` phải có ít nhất một server và mỗi server chọn `url` hoặc `command`.
+- `limit` mặc định là 20, nhận số nguyên từ 1 đến 100. Dùng `nextCursor` của trang trước cho `cursor`, hoặc `nextBeforeSequence` cho `beforeSequence` khi đọc lịch sử.
+- `sessions.delete` yêu cầu `yes: true`. `providers.login` gọi luồng đăng nhập của provider gốc và trả `confirmation_required` khi cần xác nhận đăng nhập lại. Bật `replace: true` khi muốn ghi đè mục MCP đã tồn tại.
+- Bỏ `sessionId` khi tạo phiên mới. Khi tiếp tục hoặc steer, dùng ID do `agkit` trả về. Mặc định các cờ `stream`, `interactive` và `steerable` là `false`. Quy tắc chọn model và effort dùng chung với [đầu vào chat](#đầu-vào-của-chat).
+- `chat.steer` dùng `sessionId` và có thể ghim lượt bằng `turnId` từ sự kiện `started`. `chat.answer` dùng `requestId` từ `input_required`. Với mỗi `question.id`, truyền mảng `options[].value` đã chọn. Câu hỏi cho nhập tự do nhận chuỗi do người dùng nhập.
+
+### Gọi từ code
+
+```ts
+import { ManagedClient } from "@2noscript/agent-kit";
+
+const client = new ManagedClient();
+const models = await client.request({
+  method: "models.list",
+  providerId: "codex",
+} satisfies RequestInput);
+
+const turn = client.chat({
+  providerId: "codex",
+  prompt: "Ghi nhớ từ cedar",
+  stream: true,
+} satisfies ChatInput);
+
+const firstEvent = await turn.readEvent();
+```
+
+Trong Python, truyền `dict` với `await client.request({"method": "models.list", "providerId": "codex"})`. Trong Rust, truyền `serde_json::Value` với `client.request(json!({"method": "models.list", "providerId": "codex"})).await`. Hai ngôn ngữ dùng `read_event()` để đọc stream. Khi có `input_required`, gửi `chat.answer` qua `request(...)` rồi tiếp tục đọc lượt ban đầu đến `completed` hoặc `failed`.
+
 ## Lệnh
 
 ☑ Đã triển khai và kiểm thử. ☐ Đang chờ triển khai hoặc kiểm thử.
@@ -75,8 +166,8 @@ agkit --json models list -p codex
 | `<prompt>` | `prompt` | Bắt buộc ở cả hai chế độ | Nội dung của lượt chat, phải có văn bản. |
 | `--session-id <id>` | `sessionId` | Tùy chọn | ID từ sự kiện `completed` của một lượt trước. |
 | `--effort <effort>` | `effort` | Tùy chọn | Mức suy luận cho lượt này. |
-| `--stream` | | Tùy chọn | Nhận và hiển thị từng đoạn khi provider gửi về. Cờ này dùng được cả khi truyền yêu cầu qua stdin. |
-| `--steerable` | | Tùy chọn | Bật streaming và nhận chỉ dẫn bổ sung qua `chat steer`. Cờ này dùng được cả khi truyền yêu cầu qua stdin. |
+| `--stream` | `stream` | Tùy chọn | Nhận và hiển thị từng đoạn khi provider gửi về. Mặc định là `false`. |
+| `--steerable` | `steerable` | Tùy chọn | Bật streaming và nhận chỉ dẫn bổ sung qua `chat steer`. Mặc định là `false`. |
 | `--interactive` | `interactive` | Tùy chọn | Gửi `true` để bật streaming và cho phép Codex, OpenCode hoặc Antigravity hỏi người dùng. Mặc định là `false`. Cờ `--interactive` luôn bật chế độ này, kể cả khi đọc JSON qua stdin. |
 | `--data-dir <path>` | | Tùy chọn ở cả hai chế độ | Thư mục dữ liệu của `agkit`. Truyền qua cờ kể cả khi dùng JSON. |
 
@@ -92,7 +183,7 @@ agkit chat --stream -p opencode -m mimo-v2.6-flash-free "Kể về cách pha tr�
 printf '%s\n' '{"providerId":"codex","prompt":"Ghi nhớ từ cedar"}' | agkit --json chat
 ```
 
-Ứng dụng gửi một đối tượng JSON tối đa 1 MiB rồi đóng stdin. `interactive` có kiểu boolean. Các trường còn lại có kiểu chuỗi và các trường chuỗi tùy chọn nhận `null`. Tên trường ngoài hợp đồng bị từ chối.
+Ứng dụng gửi một đối tượng JSON tối đa 1 MiB rồi đóng stdin. `interactive`, `stream` và `steerable` có kiểu boolean. Các trường còn lại có kiểu chuỗi và các trường chuỗi tùy chọn nhận `null`. Tên trường ngoài hợp đồng bị từ chối.
 
 ## Sự kiện JSONL của `chat`
 

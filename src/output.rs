@@ -1,6 +1,5 @@
 use std::fmt::Display;
 use std::io::{self, Write};
-use std::process::Stdio;
 
 use agent_kit::providers::types::{AgentQuotaKind, ProviderAuthState};
 use chrono::{DateTime, Local, Utc};
@@ -34,19 +33,6 @@ impl<W: Write> Output<W> {
 
     pub fn is_json(&self) -> bool {
         self.json
-    }
-
-    pub fn login_stdout(&self) -> Result<Stdio, Failure> {
-        if self.json {
-            stderr_as_stdio().map_err(|_| {
-                Failure::new(
-                    "output_unavailable",
-                    "Could not attach provider login output",
-                )
-            })
-        } else {
-            Ok(Stdio::inherit())
-        }
     }
 
     pub fn query(&mut self, value: &(impl Serialize + WriteText)) -> Result<(), Failure> {
@@ -167,29 +153,6 @@ fn blank_line_after(text: &str) -> &'static str {
         "\n"
     } else {
         "\n\n"
-    }
-}
-
-fn stderr_as_stdio() -> io::Result<Stdio> {
-    #[cfg(unix)]
-    {
-        use std::os::fd::AsFd;
-        io::stderr().as_fd().try_clone_to_owned().map(Stdio::from)
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::io::AsHandle;
-        io::stderr()
-            .as_handle()
-            .try_clone_to_owned()
-            .map(Stdio::from)
-    }
-    #[cfg(not(any(unix, windows)))]
-    {
-        Err(io::Error::new(
-            io::ErrorKind::Unsupported,
-            "Cannot inherit stderr for login",
-        ))
     }
 }
 

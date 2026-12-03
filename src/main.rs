@@ -1,6 +1,5 @@
 mod chat_input;
 mod cli;
-mod discovery;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod mcp;
 mod output;
@@ -8,14 +7,17 @@ mod protocol;
 
 use std::{io, process::ExitCode};
 
-use agent_kit::managed::{self, ManagedClient};
+use agent_kit::{
+    api::{self, discovery},
+    managed::{self, ManagedClient},
+};
 use clap::Parser;
 
 use cli::{
     ChatCommand, Cli, Command, ModelsCommand, ProvidersCommand, QuotaCommand, SessionsCommand,
 };
 use output::Output;
-use protocol::{Event, Failure, LoginResult};
+use protocol::{Event, Failure};
 
 #[tokio::main]
 async fn main() -> ExitCode {
@@ -66,22 +68,22 @@ async fn main() -> ExitCode {
                 command: ProvidersCommand::Login { provider, yes },
             } => {
                 let adapter = discovery::adapter_for(provider)?;
-                let name = adapter.display_name();
-                let confirmed = yes
-                    || cli::confirm_login(name, adapter.inspect_readiness().await.auth_state)?;
-                if confirmed {
-                    let child_stdout = output.login_stdout()?;
-                    tokio::select! {
-                        biased;
-                        _ = stop_signal() => return Err(Failure::new("cancelled", "Login was cancelled")),
-                        result = adapter.login(child_stdout) => result.map_err(Failure::login)?,
-                    }
+                let prompt = if yes {
+                    None
+                } else {
+                    let readiness = adapter.inspect_readiness().await;
+                    discovery::login_confirmation(adapter.display_name(), readiness.auth_state)
+                };
+                let confirmed = match prompt {
+                    Some(prompt) => cli::confirm(&prompt, "Could not read login confirmation")?,
+                    None => true,
+                };
+                let stdout = confirmed.then(|| discovery::login_stdout(args.json)).transpose()?;
+                tokio::select! {
+                    biased;
+                    _ = stop_signal() => return Err(Failure::new("cancelled", "Login was cancelled")),
+                    result = discovery::login(provider, adapter, stdout) => output.query(&result?),
                 }
-                output.query(&LoginResult {
-                    provider_id: provider,
-                    name,
-                    completed: confirmed,
-                })
             }
             Command::Models {
                 command: ModelsCommand::List { provider },
@@ -116,10 +118,7 @@ async fn main() -> ExitCode {
                         output.query(&result)
                     }
                     SessionsCommand::Delete { session_id, yes } => {
-                        let id = protocol::parse_session_id(&session_id)?;
-                        if !managed::has_session(&directory, id)? {
-                            return Err(Failure::unknown_session());
-                        }
+                        let id = api::session_to_delete(&directory, &session_id)?;
                         let confirmed = yes || cli::confirm(
                             &format!("Permanently delete session {id} and its linked provider sessions?"),
                             "Could not read deletion confirmation",

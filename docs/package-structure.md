@@ -16,6 +16,7 @@ agent-kit/
 │   ├── main.rs                # CLI entry point
 │   ├── cli.rs                 # Argument parsing
 │   ├── managed/               # Shared chat, SDK types, steering and SQLite sessions
+│   ├── api/                   # Command handlers and the SDK JSON protocol
 │   ├── protocol.rs            # CLI requests, results, and events
 │   ├── output.rs              # Text and JSON output
 │   ├── mcp_agents.rs          # MCP client configuration
@@ -30,7 +31,7 @@ agent-kit/
 
 ## 2. Module Boundaries
 
-- Keep CLI parsing and rendering in the CLI layer. Managed chat orchestration owns session storage and selects the provider adapter.
+- Keep CLI parsing and rendering in the CLI layer. SDK bindings expose the same core operations to application code. The core owns session storage and provider selection. Both entry points use the same data directory by default.
 - Keep provider-specific flags, configuration, and event parsing in `src/providers/adapters/`.
 - Edit [src/catalog.json](../src/catalog.json) for provider IDs, binaries, OS paths, and MCP targets. Rust embeds this file directly.
 - Use `snake_case` for Rust module filenames and lower-case directory names.

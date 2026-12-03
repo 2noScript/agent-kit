@@ -16,6 +16,8 @@ pub fn list_sessions(
     limit: u16,
     cursor: Option<&str>,
 ) -> Result<SessionPage, Failure> {
+    use super::validate_page;
+    validate_page(limit)?;
     let cursor = cursor.map(parse_cursor).transpose()?;
     let created_at_ms = cursor.as_ref().map(|(time, _)| *time);
     let session_id = cursor.map(|(_, id)| id.to_string());
@@ -64,6 +66,14 @@ pub fn session_history(
     limit: u16,
     before_sequence: Option<i64>,
 ) -> Result<HistoryPage, Failure> {
+    use super::validate_page;
+    validate_page(limit)?;
+    if before_sequence.is_some_and(|sequence| sequence < 1) {
+        return Err(Failure::new(
+            "invalid_request",
+            "beforeSequence must be a positive integer",
+        ));
+    }
     let session_id = parse_session_id(session_id)?.to_string();
     let mut connection = open_existing(root)?.ok_or_else(Failure::unknown_session)?;
     let snapshot = connection.transaction().map_err(Failure::storage)?;

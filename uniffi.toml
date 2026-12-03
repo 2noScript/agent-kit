@@ -1,0 +1,10 @@
+[bindings.python.custom_types.JsonValue]
+imports = ["json"]
+type_name = "dict[str, object]"
+lift = "json.loads({})"
+lower = "json.dumps({}, ensure_ascii=False, allow_nan=False)"
+
+[bindings.typescript.customTypes.JsonValue]
+typeName = "Record<string, unknown>"
+lift = "JSON.parse({})"
+lower = "JSON.stringify({})"

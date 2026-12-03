@@ -23,6 +23,13 @@ const DATABASE_FILE: &str = "agkit.sqlite3";
 const SCHEMA_VERSION: i64 = 4;
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 
+fn validate_page(limit: u16) -> Result<(), Failure> {
+    if !(1..=100).contains(&limit) {
+        return Err(Failure::new("invalid_request", "Limit must be between 1 and 100"));
+    }
+    Ok(())
+}
+
 fn unsupported_schema() -> Failure {
     Failure::new(
         "unsupported_schema",

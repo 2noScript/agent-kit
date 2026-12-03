@@ -1,5 +1,6 @@
 mod catalog;
 mod client;
+pub mod api;
 pub mod console;
 pub mod error;
 pub mod human_input;

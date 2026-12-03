@@ -14,6 +14,15 @@ use super::{
 const INPUT_TIMEOUT: Duration = Duration::from_secs(120);
 const MAX_ANSWER_BYTES: usize = 16 * 1024;
 
+pub fn parse_request_id(id: &str) -> Result<Uuid, Failure> {
+    Uuid::parse_str(id).map_err(|_| {
+        Failure::new(
+            "invalid_request",
+            "Expected a request ID from input_required",
+        )
+    })
+}
+
 pub fn begin<'a>(
     store: &'a Store,
     turn: &Turn,

@@ -1,8 +1,17 @@
-use crate::protocol::{
-    supported_effort, Failure, ModelEntry, ModelList, Provider, ProviderEntry, ProviderList,
-    ProviderStatus, ProviderStatuses, QuotaReport,
+use std::{io, process::Stdio};
+
+use super::types::{
+    LoginResult, ModelEntry, ModelList, Provider, ProviderEntry, ProviderList, ProviderStatus,
+    ProviderStatuses, QuotaReport,
 };
-use agent_kit::providers::{get_provider, provider::AgentProvider, types::AgentProviderConfig};
+use crate::{
+    managed::{supported_effort, Failure},
+    providers::{
+        get_provider,
+        provider::AgentProvider,
+        types::{AgentProviderConfig, ProviderAuthState},
+    },
+};
 use chrono::Utc;
 use clap::ValueEnum;
 use futures_util::future::try_join_all;
@@ -78,4 +87,68 @@ pub async fn show_quota(provider: Provider) -> Result<QuotaReport, Failure> {
         checked_at: Utc::now(),
         items,
     })
+}
+
+/// Return the provider's confirmation prompt when existing credentials may be replaced.
+pub fn login_confirmation(name: &str, state: Option<ProviderAuthState>) -> Option<String> {
+    match state {
+        Some(ProviderAuthState::Ready) => Some(format!(
+            "{name} already has credentials. Sign in again and possibly replace them?"
+        )),
+        Some(ProviderAuthState::Unavailable) | None => Some(format!(
+            "{name} sign-in state is unverified. Sign in and possibly replace existing credentials?"
+        )),
+        _ => None,
+    }
+}
+
+pub fn login_stdout(json: bool) -> Result<Stdio, Failure> {
+    if !json {
+        return Ok(Stdio::inherit());
+    }
+    stderr_as_stdio().map_err(|_| {
+        Failure::new(
+            "output_unavailable",
+            "Could not attach provider login output",
+        )
+    })
+}
+
+pub async fn login(
+    provider: Provider,
+    adapter: &dyn AgentProvider,
+    stdout: Option<Stdio>,
+) -> Result<LoginResult, Failure> {
+    let completed = stdout.is_some();
+    if let Some(stdout) = stdout {
+        adapter.login(stdout).await.map_err(Failure::login)?;
+    }
+    Ok(LoginResult {
+        provider_id: provider,
+        name: adapter.display_name(),
+        completed,
+    })
+}
+
+fn stderr_as_stdio() -> io::Result<Stdio> {
+    #[cfg(unix)]
+    {
+        use std::os::fd::AsFd;
+        io::stderr().as_fd().try_clone_to_owned().map(Stdio::from)
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::AsHandle;
+        io::stderr()
+            .as_handle()
+            .try_clone_to_owned()
+            .map(Stdio::from)
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "Cannot inherit stderr for login",
+        ))
+    }
 }
