@@ -55,10 +55,11 @@ With Rust and your provider CLI installed, run from the repository root.
 
 ## JSON input
 
-Send one JSON request through stdin. The CLI prints one JSON event per line.
+Output is readable text by default. Use `--json` for app integration. Chat
+accepts one JSON request on stdin and returns one JSON event per line with the flag.
 
 ```sh
-printf '%s\n' '{"providerId":"codex","prompt":"Remember cedar."}' | ./agkit.sh chat
+printf '%s\n' '{"providerId":"codex","prompt":"Remember cedar."}' | ./agkit.sh --json chat
 ```
 
 Use `sessionId` from the `completed` event in later requests. See the

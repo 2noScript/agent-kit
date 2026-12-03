@@ -10,9 +10,8 @@ use uuid::Uuid;
 
 use crate::{
     cli::env_path,
-    protocol::{
-        parse_session_id, supported_effort, write_event, ChatRequest, Event, Failure, Provider,
-    },
+    output::Output,
+    protocol::{parse_session_id, supported_effort, ChatRequest, Event, Failure, Provider},
     storage::{HistoryTurn, ProviderSession, Store, Turn},
 };
 
@@ -22,7 +21,7 @@ const TURN_TIMEOUT: Duration = Duration::from_secs(300);
 pub async fn run(
     data_dir: &Path,
     mut request: ChatRequest,
-    output: &mut impl Write,
+    output: &mut Output<impl Write>,
     cancel: watch::Receiver<bool>,
 ) -> Result<(), Failure> {
     validate(&mut request)?;
@@ -72,14 +71,10 @@ pub async fn run(
     .await;
 
     match result {
-        Ok(answer) => write_event(
-            output,
-            Event::Completed {
-                session_id: &id.to_string(),
-                answer: &answer,
-            },
-        )
-        .map_err(Failure::output),
+        Ok(answer) => output.event(Event::Completed {
+            session_id: &id.to_string(),
+            answer: &answer,
+        }),
         Err(error) => {
             store.fail(&turn, &error)?;
             Err(error)
@@ -208,7 +203,7 @@ async fn execute(
     provider: Provider,
     req: AgentTurnRequest,
     expected: Option<&str>,
-    output: &mut impl Write,
+    output: &mut Output<impl Write>,
     mut cancel: watch::Receiver<bool>,
 ) -> Result<(String, String), Failure> {
     let check_cancel = cancel.clone();
@@ -267,7 +262,7 @@ fn relay(
     event: AgentStreamEvent,
     observed: &mut Option<String>,
     completed: &mut Option<(String, Option<String>)>,
-    output: &mut impl Write,
+    output: &mut Output<impl Write>,
 ) -> Result<(), Failure> {
     match event {
         AgentStreamEvent::SessionStarted { session_id } => {
@@ -283,7 +278,7 @@ fn relay(
             *observed = Some(session_id);
         }
         AgentStreamEvent::AnswerDelta { text } => {
-            write_event(output, Event::AnswerDelta { text: &text }).map_err(Failure::output)?
+            output.event(Event::AnswerDelta { text: &text })?
         }
         AgentStreamEvent::Completed { answer, session_id } => {
             *completed = Some((answer, session_id))

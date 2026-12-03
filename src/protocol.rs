@@ -33,6 +33,77 @@ pub struct ChatRequest {
     pub prompt: String,
 }
 
+#[derive(Serialize)]
+pub struct ProviderList {
+    pub providers: Vec<ProviderEntry>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProviderEntry {
+    pub provider_id: &'static str,
+    pub name: &'static str,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelList {
+    pub provider_id: &'static str,
+    pub models: Vec<ModelEntry>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelEntry {
+    pub id: String,
+    pub label: String,
+    pub effort_levels: Vec<String>,
+}
+
+#[derive(Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionPage {
+    pub sessions: Vec<SessionSummary>,
+    pub next_cursor: Option<String>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionSummary {
+    pub session_id: String,
+    pub created_at_ms: i64,
+    pub updated_at_ms: i64,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HistoryPage {
+    pub session_id: String,
+    pub turns: Vec<FinishedTurn>,
+    pub next_before_sequence: Option<i64>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FinishedTurn {
+    pub sequence: i64,
+    pub provider_id: String,
+    pub model: Option<String>,
+    pub effort: Option<String>,
+    pub status: String,
+    pub prompt: String,
+    pub answer: Option<String>,
+    pub error: Option<TurnError>,
+    pub started_at_ms: i64,
+    pub finished_at_ms: i64,
+}
+
+#[derive(Serialize)]
+pub struct TurnError {
+    pub code: String,
+    pub message: String,
+}
+
 pub fn parse_session_id(id: &str) -> Result<Uuid, Failure> {
     Uuid::parse_str(id).map_err(|_| Failure::new("unknown_session", "Expected an agkit sessionId"))
 }
@@ -170,10 +241,6 @@ pub enum Event<'a> {
         code: &'a str,
         message: &'a str,
     },
-}
-
-pub fn write_event(output: &mut impl Write, event: Event<'_>) -> io::Result<()> {
-    write_json_line(output, &event)
 }
 
 pub fn write_json_line(output: &mut impl Write, value: &impl Serialize) -> io::Result<()> {

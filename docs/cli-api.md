@@ -13,6 +13,8 @@ agkit [cờ chung] [nhóm] <lệnh> [cờ của lệnh] [đối số]
 3. Dùng chữ thường cho tên lệnh và cờ mới. Với lệnh và nhóm lệnh nghiệp vụ, khai báo tên ngắn cố định, duy nhất trong cùng cấp. Mỗi cấp vẫn là một đối số riêng, ví dụ `agkit p l` tương ứng với `agkit providers list`.
 4. Tên đầy đủ và tên ngắn dùng cùng bộ xử lý, tham số, đầu ra và mã thoát. Cho phép kết hợp tên đầy đủ với tên ngắn, ví dụ `agkit p list` và `agkit providers l`. Hiển thị tên ngắn cạnh tên đầy đủ trong `--help`.
 5. Giá trị của cờ giữ nguyên khi viết tắt lệnh. Ví dụ `agkit m l -p codex` vẫn dùng ID provider `codex`.
+6. Mỗi lệnh nghiệp vụ in văn bản dễ đọc mặc định. Khi có cờ chung `--json`, stdout chỉ chứa dữ liệu JSON của lệnh. Cả hai chế độ dùng chung phần xử lý và mã thoát.
+7. Bảng trên terminal đặt cột ID trước, cột tên ngay sau nếu có, rồi đến các thông tin khác.
 
 Khi thêm lệnh, cập nhật cú pháp đầy đủ và rút gọn trong tài liệu này. Kiểm tra hai cách gọi cho kết quả tương đương và tên ngắn xuất hiện trong `--help` ở đúng cấp.
 
@@ -22,8 +24,8 @@ Khi thêm lệnh, cập nhật cú pháp đầy đủ và rút gọn trong tài 
 
 | Trạng thái | Lệnh đầy đủ | Dạng ngắn | Kết quả hoặc hành vi |
 | --- | --- | --- | --- |
-| ☑ | `agkit chat --provider <provider> --model <model> <prompt>` | `agkit c -p <provider> -m <model> <prompt>` | Chạy một lượt và trả sự kiện JSONL. `agkit chat` và `agkit c` cũng đọc JSON qua stdin khi chỉ truyền cờ chung. |
-| ☑ | `agkit providers list` | `agkit p l` | `{ providers }`. Mỗi provider có `providerId` và `displayName`. |
+| ☑ | `agkit chat --provider <provider> --model <model> <prompt>` | `agkit c -p <provider> -m <model> <prompt>` | Chạy một lượt. In câu trả lời và ID phiên, hoặc stream JSONL với `--json`. Cả hai tên lệnh cũng nhận JSON qua stdin khi chỉ truyền cờ chung. |
+| ☑ | `agkit providers list` | `agkit p l` | `{ providers }`. Mỗi provider có `providerId` và `name`. |
 | ☑ | `agkit models list --provider <provider>` | `agkit m l -p <provider>` | `{ providerId, models }`. Mỗi model có `id`, `label` và `effortLevels`. |
 | ☑ | `agkit sessions list [--limit <n>] [--cursor <cursor>]` | `agkit s l` | `{ sessions, nextCursor }`. Mỗi phiên có `sessionId`, `createdAtMs` và `updatedAtMs`. |
 | ☑ | `agkit sessions history --session-id <id> [--limit <n>] [--before-sequence <n>]` | `agkit s hist --session-id <id>` | `{ sessionId, turns, nextBeforeSequence }` với các lượt đã kết thúc. |
@@ -31,6 +33,17 @@ Khi thêm lệnh, cập nhật cú pháp đầy đủ và rút gọn trong tài 
 | ☑ | `agkit --help` | `agkit -h` | Hiện trợ giúp chung và danh sách tên đầy đủ, tên ngắn của các lệnh. Có thể dùng `agkit help`. |
 | ☑ | `agkit <lệnh> --help` | `agkit <lệnh> -h` | Hiện cú pháp và các cờ của lệnh, ví dụ `agkit chat --help`. |
 | ☑ | `agkit --version` | `agkit -v` | In phiên bản của binary. |
+
+## Định dạng đầu ra
+
+- Mặc định, `providers list`, `models list` và `sessions list` in bảng có tiêu đề cột. `sessions history` hiển thị nội dung theo từng lượt. `chat` in câu trả lời sau khi hoàn tất, kèm `Session ID` để tiếp tục phiên. Lỗi khi thực thi được in trên stderr.
+- Với `--json`, các lệnh tra cứu in một đối tượng JSON trên một dòng. `chat` in một sự kiện JSON trên mỗi dòng. Lỗi khi thực thi trả `{"type":"failed","code":"…","message":"…"}` trên stdout. Log chẩn đoán vẫn đi qua stderr.
+- Định dạng do `--json` quyết định cho cả đầu vào bằng cờ lẫn stdin. `--help` và `--version` in văn bản. Lỗi cú pháp luôn ghi trên stderr và trả mã `2`.
+
+```sh
+agkit models list -p codex
+agkit --json models list -p codex
+```
 
 ## Đầu vào của `chat`
 
@@ -49,14 +62,14 @@ Bỏ `sessionId` để tạo phiên mới. Khi tiếp tục, dùng lại ID do `
 
 ```sh
 agkit chat --provider codex --model "<model-id>" "Ghi nhớ từ cedar"
-printf '%s\n' '{"providerId":"codex","prompt":"Ghi nhớ từ cedar"}' | agkit chat
+printf '%s\n' '{"providerId":"codex","prompt":"Ghi nhớ từ cedar"}' | agkit --json chat
 ```
 
 Ứng dụng gửi một đối tượng JSON tối đa 1 MiB rồi đóng stdin. Các trường JSON có kiểu chuỗi. Trường tùy chọn có thể được bỏ qua hoặc đặt thành `null`. Tên trường ngoài hợp đồng bị từ chối.
 
-## Đầu ra của `chat`
+## Sự kiện JSONL của `chat`
 
-Stdout dùng JSONL, mỗi dòng là một sự kiện. Một lượt có thể phát nhiều `answer_delta` và kết thúc bằng `completed` hoặc `failed`.
+Khi dùng `--json`, một lượt có thể phát nhiều `answer_delta` và kết thúc bằng `completed` hoặc `failed`.
 
 | `type` | Trường dữ liệu |
 | --- | --- |
@@ -69,14 +82,13 @@ Stdout dùng JSONL, mỗi dòng là một sự kiện. Một lượt có thể p
 | Mã | Ý nghĩa |
 | --- | --- |
 | `0` | Lệnh thành công hoặc đã in trợ giúp hay phiên bản. |
-| `1` | Lỗi khi thực thi. Stdout trả JSON `{"type":"failed","code":"…","message":"…"}`. |
+| `1` | Lỗi khi thực thi. Chi tiết trên stderr ở chế độ văn bản hoặc trong `failed` trên stdout với `--json`. |
 | `2` | Sai cú pháp dòng lệnh. Chi tiết nằm trên stderr. |
-| `130` | Lượt chat bị hủy. Sự kiện `failed` có `code` là `cancelled`. |
+| `130` | Lượt chat bị hủy. Mã lỗi là `cancelled`. |
 
 ## API tra cứu
 
-- Các lệnh tra cứu nhận tham số qua dòng lệnh và ghi đúng một đối tượng JSON ra stdout. Tên trường dùng `camelCase`. `chat` tiếp tục trả sự kiện theo JSONL.
-- `--help` in trợ giúp ra stdout. Nhật ký chẩn đoán đi qua stderr.
+- Các lệnh tra cứu nhận tham số qua dòng lệnh. Trong chế độ `--json`, tên trường dùng `camelCase`.
 - Dùng `--data-dir` cho các lệnh đọc phiên và truy vấn đúng kho mà `chat` sử dụng. Hai lệnh tra cứu provider và model không mở SQLite.
 
 ### Tra cứu provider và model

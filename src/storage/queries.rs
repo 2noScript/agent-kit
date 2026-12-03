@@ -1,57 +1,14 @@
 use std::{fs, io::ErrorKind, path::Path};
 
 use rusqlite::{params, Connection, OpenFlags};
-use serde::Serialize;
 use uuid::Uuid;
 
 use super::{
     sessions::session_exists, unsupported_schema, BUSY_TIMEOUT, DATABASE_FILE, SCHEMA_VERSION,
 };
-use crate::protocol::{parse_session_id, Failure};
-
-#[derive(Default, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SessionPage {
-    sessions: Vec<SessionSummary>,
-    next_cursor: Option<String>,
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct SessionSummary {
-    session_id: String,
-    created_at_ms: i64,
-    updated_at_ms: i64,
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct HistoryPage {
-    session_id: String,
-    turns: Vec<FinishedTurn>,
-    next_before_sequence: Option<i64>,
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct FinishedTurn {
-    sequence: i64,
-    provider_id: String,
-    model: Option<String>,
-    effort: Option<String>,
-    status: String,
-    prompt: String,
-    answer: Option<String>,
-    error: Option<TurnError>,
-    started_at_ms: i64,
-    finished_at_ms: i64,
-}
-
-#[derive(Serialize)]
-struct TurnError {
-    code: String,
-    message: String,
-}
+use crate::protocol::{
+    parse_session_id, Failure, FinishedTurn, HistoryPage, SessionPage, SessionSummary, TurnError,
+};
 
 pub fn list_sessions(
     root: &Path,

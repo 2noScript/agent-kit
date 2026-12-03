@@ -29,6 +29,9 @@ pub struct Cli {
     /// Directory holding the SQLite store, locks and working directories.
     #[arg(long, global = true, value_name = "PATH")]
     pub data_dir: Option<PathBuf>,
+    /// Print JSON for queries or JSONL events for chat.
+    #[arg(long, global = true)]
+    pub json: bool,
     #[command(subcommand)]
     pub command: Command,
 }
@@ -61,7 +64,7 @@ pub enum Command {
     /// Run one turn. With no arguments, read the request as JSON from stdin.
     #[command(
         visible_alias = "c",
-        override_usage = "agkit chat [OPTIONS] --provider <PROVIDER> --model <MODEL> <PROMPT>\n       agkit chat [--data-dir <PATH>] < request.json"
+        override_usage = "agkit chat [OPTIONS] --provider <PROVIDER> --model <MODEL> <PROMPT>\n       agkit chat [--data-dir <PATH>] [--json] < request.json"
     )]
     Chat(ChatArgs),
     /// Discover providers supported by chat.

@@ -1,6 +1,7 @@
 mod chat;
 mod cli;
 mod discovery;
+mod output;
 mod protocol;
 mod storage;
 
@@ -10,12 +11,13 @@ use clap::Parser;
 use tokio::sync::watch;
 
 use cli::{Cli, Command, ModelsCommand, ProvidersCommand, SessionsCommand};
-use protocol::{write_event, write_json_line, Event, Failure};
+use output::Output;
+use protocol::Event;
 
 #[tokio::main]
 async fn main() -> ExitCode {
     let args = Cli::parse();
-    let mut output = io::stdout().lock();
+    let mut output = Output::new(io::stdout().lock(), args.json);
     let result = async {
         match args.command {
             Command::Chat(chat) => {
@@ -28,14 +30,14 @@ async fn main() -> ExitCode {
                 });
                 let result = chat::run(&directory, request, &mut output, cancelled).await;
                 signals.abort();
-                return result;
+                result
             }
             Command::Providers {
                 command: ProvidersCommand::List,
-            } => write_json_line(&mut output, &discovery::list_providers()?),
+            } => output.query(&discovery::list_providers()?),
             Command::Models {
                 command: ModelsCommand::List { provider },
-            } => write_json_line(&mut output, &discovery::list_models(provider).await?),
+            } => output.query(&discovery::list_models(provider).await?),
             Command::Sessions { command } => {
                 let directory = cli::data_dir(args.data_dir)?;
                 match command {
@@ -45,7 +47,7 @@ async fn main() -> ExitCode {
                             page.limit,
                             cursor.as_deref(),
                         )?;
-                        write_json_line(&mut output, &result)
+                        output.query(&result)
                     }
                     SessionsCommand::History {
                         session_id,
@@ -58,24 +60,20 @@ async fn main() -> ExitCode {
                             page.limit,
                             before_sequence,
                         )?;
-                        write_json_line(&mut output, &result)
+                        output.query(&result)
                     }
                 }
             }
         }
-        .map_err(Failure::output)
     }
     .await;
     match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            let _ = write_event(
-                &mut output,
-                Event::Failed {
-                    code: error.code,
-                    message: &error.message,
-                },
-            );
+            let _ = output.event(Event::Failed {
+                code: error.code,
+                message: &error.message,
+            });
             ExitCode::from(if error.code == "cancelled" { 130 } else { 1 })
         }
     }

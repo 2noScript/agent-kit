@@ -46,13 +46,23 @@ impl Fixture {
         cmd
     }
 
-    fn start(&self, request: Value, mode: &str) -> Child {
-        self.start_chat("chat", request, mode)
+    fn json_command(&self) -> Command {
+        let mut command = self.command();
+        command.arg("--json");
+        command
     }
 
-    fn start_chat(&self, command: &str, request: Value, mode: &str) -> Child {
-        let mut child = self
-            .command()
+    fn start(&self, request: Value, mode: &str) -> Child {
+        self.start_chat("chat", request, mode, true)
+    }
+
+    fn start_chat(&self, command: &str, request: Value, mode: &str, json: bool) -> Child {
+        let mut process = if json {
+            self.json_command()
+        } else {
+            self.command()
+        };
+        let mut child = process
             .arg(command)
             .env("AGKIT_FIXTURE_MODE", mode)
             .stdin(Stdio::piped())
@@ -132,6 +142,98 @@ fn read_json(output: Output, code: i32) -> Value {
 }
 
 #[test]
+fn prints_readable_text_by_default_for_every_command() {
+    let f = Fixture::new();
+    let text = |args: &[&str]| {
+        let output = f.command().args(args).output().unwrap();
+        assert!(output.status.success(), "{output:?}");
+        assert!(output.stderr.is_empty(), "{output:?}");
+        String::from_utf8(output.stdout).unwrap()
+    };
+    let providers = text(&["p", "l"]);
+    assert_eq!(
+        providers,
+        concat!(
+            "PROVIDER ID  NAME\n",
+            "-----------  -----------\n",
+            "codex        Codex\n",
+            "opencode     OpenCode\n",
+            "antigravity  Antigravity\n",
+        ),
+    );
+    let models = text(&["m", "l", "-p", "opencode"]);
+    assert!(models.contains("MODEL ID          NAME     EFFORT\n"));
+    assert!(models.contains("opencode/model-x  Model X  medium\n"));
+    assert_eq!(text(&["s", "l"]), "No sessions found.\n");
+
+    let chat = text(&["c", "-p", "codex", "-m", "model-a", "first"]);
+    let (answer, id) = chat.split_once("\n\nSession ID: ").unwrap();
+    assert_eq!(answer, "Codex answer");
+    let id = id.trim();
+    assert!(Uuid::parse_str(id).is_ok());
+    let sessions = text(&["s", "l"]);
+    assert!(sessions.lines().next().unwrap().contains("CREATED"));
+    assert!(sessions.lines().next().unwrap().contains("UPDATED"));
+    assert!(sessions.lines().any(|line| line.starts_with(id)));
+
+    let output = f
+        .start_chat(
+            "chat",
+            request(Some(id), "codex", "model-a", "second"),
+            "",
+            false,
+        )
+        .wait_with_output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(String::from_utf8(output.stdout).unwrap(), chat);
+
+    let history = text(&["s", "hist", "--session-id", id, "--limit", "1"]);
+    assert!(history.contains("Turn 2  codex  Model: model-a  [completed]"));
+    assert!(history.contains("Prompt:\nsecond\nAnswer:\nCodex answer"));
+    assert!(history.contains("Next page: --before-sequence 2"));
+}
+
+#[test]
+fn selects_json_output_with_a_global_flag_and_keeps_errors_separate() {
+    let f = Fixture::new();
+    let args = ["s", "hist", "--session-id", "unknown"];
+    let plain = f.command().args(args).output().unwrap();
+    assert_eq!(plain.status.code(), Some(1));
+    assert!(plain.stdout.is_empty());
+    assert!(String::from_utf8(plain.stderr)
+        .unwrap()
+        .contains("Error [unknown_session]"));
+    let json = f.command().args(args).arg("--json").output().unwrap();
+    assert!(json.stderr.is_empty());
+    let error = read_json(json, 1);
+    assert_eq!(error["type"], "failed");
+    assert_eq!(error["code"], "unknown_session");
+
+    let output = f.command().args(["p", "--json", "l"]).output().unwrap();
+    assert!(output.stderr.is_empty());
+    assert_eq!(
+        read_json(output, 0)["providers"].as_array().unwrap().len(),
+        3
+    );
+
+    let chat = f
+        .command()
+        .args(["c", "--json", "-p", "codex", "-m", "model-a", "hello"])
+        .output()
+        .unwrap();
+    assert!(chat.status.success(), "{chat:?}");
+    assert!(chat.stderr.is_empty());
+    let stdout = String::from_utf8(chat.stdout).unwrap();
+    let events: Vec<Value> = stdout
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert!(events.iter().any(|event| event["type"] == "answer_delta"));
+    assert_eq!(events.last().unwrap()["type"], "completed");
+}
+
+#[test]
 fn lists_supported_providers_with_short_and_mixed_commands() {
     let f = Fixture::new();
     for args in [
@@ -140,13 +242,15 @@ fn lists_supported_providers_with_short_and_mixed_commands() {
         ["p", "list"],
         ["providers", "l"],
     ] {
-        let providers = read_json(f.command().args(args).output().unwrap(), 0);
+        let providers = read_json(f.json_command().args(args).output().unwrap(), 0);
         let providers = providers["providers"].as_array().unwrap();
         assert_eq!(providers.len(), 3);
-        for (row, id) in providers.iter().zip(["codex", "opencode", "antigravity"]) {
-            assert_eq!(row["providerId"], id);
-            assert!(!row["displayName"].as_str().unwrap().is_empty());
-            assert_eq!(row.as_object().unwrap().len(), 2);
+        for (row, (id, name)) in providers.iter().zip([
+            ("codex", "Codex"),
+            ("opencode", "OpenCode"),
+            ("antigravity", "Antigravity"),
+        ]) {
+            assert_eq!(row, &json!({"providerId": id, "name": name}));
         }
     }
     assert!(!f.root.join("data").exists());
@@ -164,7 +268,7 @@ fn lists_selectable_models_and_preserves_provider_errors() {
         ["models", "l", "-p", "opencode"],
     ] {
         assert_eq!(
-            read_json(f.command().args(args).output().unwrap(), 0),
+            read_json(f.json_command().args(args).output().unwrap(), 0),
             expected
         );
     }
@@ -183,7 +287,7 @@ fn lists_selectable_models_and_preserves_provider_errors() {
     ] {
         assert_eq!(
             read_json(
-                f.command()
+                f.json_command()
                     .args(["m", "l", "-p", provider])
                     .output()
                     .unwrap(),
@@ -193,12 +297,12 @@ fn lists_selectable_models_and_preserves_provider_errors() {
         );
     }
     for args in [&["m", "l"][..], &["m", "l", "-p", "agy"][..]] {
-        let invalid = f.command().args(args).output().unwrap();
+        let invalid = f.json_command().args(args).output().unwrap();
         assert_eq!(invalid.status.code(), Some(2));
         assert!(invalid.stdout.is_empty());
     }
     let output = f
-        .command()
+        .json_command()
         .args(["m", "l", "-p", "opencode"])
         .env("AGKIT_FIXTURE_MODE", "models_auth_error")
         .output()
@@ -210,7 +314,7 @@ fn lists_selectable_models_and_preserves_provider_errors() {
 
     let model = expected["models"][0]["id"].as_str().unwrap();
     let chat = f
-        .command()
+        .json_command()
         .args(["chat", "-p", "opencode", "-m", model, "hello"])
         .output()
         .unwrap();
@@ -277,7 +381,7 @@ fn advertises_short_commands_at_each_level() {
 #[test]
 fn lists_sessions_with_stable_cursor_and_isolated_data_dirs() {
     let f = Fixture::new();
-    let list = |args: &[&str]| read_json(f.command().args(args).output().unwrap(), 0);
+    let list = |args: &[&str]| read_json(f.json_command().args(args).output().unwrap(), 0);
     assert_eq!(list(&["s", "l"]), json!({"sessions":[],"nextCursor":null}));
     assert!(!f.root.join("data").exists());
     let new_chat = || terminal(f.chat(request(None, "codex", "model-a", "hello"), ""), true);
@@ -314,14 +418,14 @@ fn lists_sessions_with_stable_cursor_and_isolated_data_dirs() {
     assert!(next["nextCursor"].is_null());
 
     let error = f
-        .command()
+        .json_command()
         .args(["s", "l", "--cursor", "invalid"])
         .output()
         .unwrap();
     assert_eq!(read_json(error, 1)["code"], "invalid_request");
     for limit in ["0", "101"] {
         let invalid = f
-            .command()
+            .json_command()
             .args(["s", "l", "--limit", limit])
             .output()
             .unwrap();
@@ -329,13 +433,13 @@ fn lists_sessions_with_stable_cursor_and_isolated_data_dirs() {
         assert!(invalid.stdout.is_empty());
     }
     let other = Fixture::new();
-    let output = other.command().args(["s", "l"]).output().unwrap();
+    let output = other.json_command().args(["s", "l"]).output().unwrap();
     assert_eq!(
         read_json(output, 0),
         json!({"sessions":[],"nextCursor":null})
     );
     let output = other
-        .command()
+        .json_command()
         .args(["s", "hist", "--session-id", first_id])
         .output()
         .unwrap();
@@ -344,18 +448,18 @@ fn lists_sessions_with_stable_cursor_and_isolated_data_dirs() {
 
     fs::create_dir(other.root.join("data")).unwrap();
     let db = other.database();
-    let output = other.command().args(["s", "l"]).output().unwrap();
+    let output = other.json_command().args(["s", "l"]).output().unwrap();
     assert_eq!(
         read_json(output, 0),
         json!({"sessions":[],"nextCursor":null})
     );
     db.execute("CREATE TABLE unrelated (id INTEGER)", [])
         .unwrap();
-    let output = other.command().args(["s", "l"]).output().unwrap();
+    let output = other.json_command().args(["s", "l"]).output().unwrap();
     assert_eq!(read_json(output, 1)["code"], "unsupported_schema");
     db.pragma_update(None, "user_version", 999).unwrap();
     let output = other
-        .command()
+        .json_command()
         .args(["s", "hist", "--session-id", first_id])
         .output()
         .unwrap();
@@ -378,7 +482,7 @@ fn reads_paginated_finished_turns_while_chat_is_running() {
     wait_for_count(&f, 3);
     let page = |group, action, before: &[&str]| {
         let output = f
-            .command()
+            .json_command()
             .args([group, action, "--session-id", id, "--limit", "1"])
             .args(before)
             .output()
@@ -422,7 +526,7 @@ fn reads_paginated_finished_turns_while_chat_is_running() {
     assert_eq!(page("s", "hist", &[])["turns"][0]["status"], "cancelled");
     assert_eq!(f.audit().len(), 3);
     let invalid = f
-        .command()
+        .json_command()
         .args(["s", "hist", "--session-id", "thread-fixture"])
         .output()
         .unwrap();
@@ -437,6 +541,7 @@ fn documents_cli_and_validates_requests_before_running_providers() {
         assert!(output.status.success(), "{flag}");
         let help = String::from_utf8(output.stdout).unwrap();
         assert!(help.contains("-v, --version"), "{help}");
+        assert!(help.contains("--json"), "{help}");
     }
     let version = format!("agkit {}\n", env!("CARGO_PKG_VERSION"));
     for flag in ["-v", "-V", "--version"] {
@@ -489,7 +594,7 @@ fn accepts_long_and_short_chat_flags_and_stdin_without_model() {
         ("c", "-p", "-m", "model-b"),
     ] {
         let output = f
-            .command()
+            .json_command()
             .args([command, provider_flag, "codex", model_flag, model, "hello"])
             .output()
             .unwrap();
@@ -498,7 +603,9 @@ fn accepts_long_and_short_chat_flags_and_stdin_without_model() {
     let request = json!({"providerId": "codex", "prompt": "hello"});
     assert_eq!(
         terminal(
-            f.start_chat("c", request, "").wait_with_output().unwrap(),
+            f.start_chat("c", request, "", true)
+                .wait_with_output()
+                .unwrap(),
             true
         )["answer"],
         "Codex answer"
