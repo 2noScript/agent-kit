@@ -15,6 +15,8 @@ agkit [cờ chung] [nhóm] <lệnh> [cờ của lệnh] [đối số]
 5. Giá trị của cờ giữ nguyên khi viết tắt lệnh. Ví dụ `agkit m l -p codex` vẫn dùng ID provider `codex`.
 6. Mỗi lệnh nghiệp vụ in văn bản dễ đọc mặc định. Khi có cờ chung `--json`, stdout chỉ chứa dữ liệu JSON của lệnh. Cả hai chế độ dùng chung phần xử lý và mã thoát.
 7. Bảng trên terminal đặt cột ID trước, cột tên ngay sau nếu có, rồi đến các thông tin khác.
+8. CLI nhận đầu vào và định dạng kết quả. Agent Kit điều phối các lượt, lưu phiên và chọn adapter. Mỗi adapter sở hữu quy tắc riêng của provider, gồm định dạng ID model, nhận diện profile và kiểm tra resume.
+9. `providerId` của `agkit` là tên lệnh CLI gốc. Dùng `agy` cho Antigravity. Agent Kit ánh xạ tên này sang ID adapter hiện có khi mở lại phiên đã lưu.
 
 Khi thêm lệnh, cập nhật cú pháp đầy đủ và rút gọn trong tài liệu này. Kiểm tra hai cách gọi cho kết quả tương đương và tên ngắn xuất hiện trong `--help` ở đúng cấp.
 
@@ -49,7 +51,7 @@ agkit --json models list -p codex
 
 | Dòng lệnh | Trường JSON | Yêu cầu | Ý nghĩa |
 | --- | --- | --- | --- |
-| `-p`, `--provider <provider>` | `providerId` | Bắt buộc ở cả hai chế độ | `codex`, `opencode` hoặc `antigravity`. |
+| `-p`, `--provider <provider>` | `providerId` | Bắt buộc ở cả hai chế độ | `codex`, `opencode` hoặc `agy`. |
 | `-m`, `--model <model>` | `model` | Bắt buộc trên dòng lệnh, tùy chọn trong JSON | ID model của provider đã chọn. |
 | `<prompt>` | `prompt` | Bắt buộc ở cả hai chế độ | Nội dung của lượt chat, phải có văn bản. |
 | `--session-id <id>` | `sessionId` | Tùy chọn | ID từ sự kiện `completed` của một lượt trước. |
@@ -93,8 +95,8 @@ Khi dùng `--json`, một lượt có thể phát nhiều `answer_delta` và k�
 
 ### Tra cứu provider và model
 
-- `providers list` dùng cùng tập ID với `chat` gồm `codex`, `opencode` và `antigravity`. Lấy tên từ metadata của adapter qua `AgentClient::provider`. Lệnh này chỉ liệt kê năng lực của binary và chạy được khi máy chưa cài CLI của provider.
-- `models list` yêu cầu `-p` (`--provider`) và dùng lại `AgentClient::list_models`. Giữ nguyên ID đầy đủ từ adapter, kể cả tiền tố `opencode/`, để người dùng có thể truyền trực tiếp vào `chat -m`. Giữ các mức `effort` mà cả adapter lẫn kiểm tra đầu vào của `chat` chấp nhận.
+- `providers list` dùng cùng tập ID với `chat` gồm `codex`, `opencode` và `agy`. Lấy tên hiển thị từ metadata của adapter qua `AgentClient::provider`. Lệnh này chỉ liệt kê năng lực của binary và chạy được khi máy chưa cài CLI của provider.
+- `models list` yêu cầu `-p` (`--provider`) và dùng lại `AgentClient::list_models`. Bảng OpenCode hiển thị ID ngắn, ví dụ `mistral-large-4`. `chat -p opencode -m` nhận cả ID ngắn và ID đầy đủ `opencode/mistral-large-4`. Đầu ra `--json` chứa ID đầy đủ từ adapter. Danh sách `effort` gồm các mức mà cả adapter lẫn `chat` chấp nhận.
 - Mỗi lượt chỉ tra model của một provider và giữ hành vi tra cứu của adapter hiện tại. Codex có thể trả danh mục từ cache cục bộ, nên kết quả dùng để chọn model và vẫn có thể bị provider từ chối khi chạy chat. Giữ mã lỗi từ `AgentError` qua lớp chuẩn hóa CLI. Quota và các trường nội bộ của SDK nằm ngoài cấu trúc trả về của lệnh này.
 
 Ví dụ kết quả với một ID model minh họa.

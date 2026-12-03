@@ -89,7 +89,7 @@ Lệnh và cờ không hợp lệ trả mã thoát khác 0, đưa thông báo ch
 | Ý nghĩa | JSON giữa client và CLI, hoặc tên quy ước | Tên trong Rust | Nơi tạo và sử dụng |
 | --- | --- | --- | --- |
 | Phiên chung của Agent Kit | `sessionId` | `session_id` | Agent Kit cấp, client lưu và gửi lại. Giữ nguyên khi đổi provider hoặc model. |
-| Phiên gốc của CLI | `providerSessionId` | `provider_session_id` | CLI cấp, Agent Kit lưu và truyền lại cho đúng provider. Mỗi bản ghi được tra theo `(sessionId, providerId)`. |
+| Phiên gốc của CLI | `providerSessionId` | `provider_session_id` | CLI cấp, Agent Kit lưu và truyền lại cho đúng provider. Mỗi bản ghi được tra theo ID phiên và ID adapter. |
 | Một lượt xử lý | `turnId` | `turn_id` | Agent Kit có thể tạo để theo dõi kết quả, lỗi hoặc hủy của từng lượt. API chat có phiên chung không yêu cầu client gửi hay nhận trường này. |
 | Thứ tự lượt | `sequence` | `sequence` | Agent Kit dùng để sắp xếp lịch sử. `lastCompletedSequence` là mốc lịch sử từng provider đã thấy. |
 
@@ -114,7 +114,7 @@ Ví dụ minh họa cấu trúc request và kết quả trên giao thức JSON c
 ```ts
 type ChatRequest = {
   sessionId?: string
-  providerId: 'codex' | 'opencode' | 'antigravity'
+  providerId: 'codex' | 'opencode' | 'agy'
   model?: string
   effort?: string
   prompt: string
@@ -136,7 +136,7 @@ type ChatResult = {
 Mỗi `sessionId` công khai trỏ tới một cuộc trò chuyện trong Agent Kit. Agent Kit giữ hai phần dữ liệu:
 
 1. **Lịch sử chung** theo `sessionId`. Mỗi lượt lưu thứ tự `sequence`, provider, model, câu hỏi, câu trả lời, thời gian và trạng thái. `sequence` dùng để sắp xếp và chọn lịch sử kể cả khi timestamp trùng nhau.
-2. **Phiên CLI riêng** theo cặp `sessionId + providerId`. Mỗi bản ghi có ID gốc của CLI, tham chiếu profile CLI và mốc `lastCompletedSequence`. Model không nằm trong khóa phiên. Đổi model trong cùng provider vẫn dùng ID CLI đã lưu.
+2. **Phiên CLI riêng** theo cặp ID phiên và ID adapter. Mỗi bản ghi có ID gốc của CLI, tham chiếu profile CLI và mốc `lastCompletedSequence`. Model không nằm trong khóa phiên. Đổi model trong cùng provider vẫn dùng ID CLI đã lưu.
 
 Agent Kit giữ dữ liệu cần thiết để tiếp tục phiên sau khi đóng và mở lại app hoặc tiến trình. Profile phải còn truy cập được ở lượt kế tiếp. Cấu hình MCP và quyền công cụ của từng lượt có vòng đời riêng. Khi dùng công cụ chỉnh video, timeline và revision hiện tại vẫn được đọc qua công cụ Editor. Lịch sử chat giữ các quyết định hội thoại.
 

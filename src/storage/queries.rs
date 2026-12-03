@@ -1,13 +1,14 @@
 use std::{fs, io::ErrorKind, path::Path};
 
-use rusqlite::{params, Connection, OpenFlags};
+use rusqlite::{params, types::Type, Connection, OpenFlags};
 use uuid::Uuid;
 
 use super::{
     sessions::session_exists, unsupported_schema, BUSY_TIMEOUT, DATABASE_FILE, SCHEMA_VERSION,
 };
 use crate::protocol::{
-    parse_session_id, Failure, FinishedTurn, HistoryPage, SessionPage, SessionSummary, TurnError,
+    parse_session_id, Failure, FinishedTurn, HistoryPage, Provider, SessionPage, SessionSummary,
+    TurnError,
 };
 
 pub fn list_sessions(
@@ -83,11 +84,20 @@ pub fn session_history(
         .query_map(
             params![session_id, last_sequence, i64::from(limit) + 1],
             |row| {
+                let adapter_id: String = row.get(1)?;
+                let provider_id = Provider::from_adapter_id(&adapter_id).ok_or_else(|| {
+                    rusqlite::Error::FromSqlConversionFailure(
+                        1,
+                        Type::Text,
+                        std::io::Error::new(ErrorKind::InvalidData, "Unknown stored provider ID")
+                            .into(),
+                    )
+                })?;
                 let code: Option<String> = row.get(7)?;
                 let message: Option<String> = row.get(8)?;
                 Ok(FinishedTurn {
                     sequence: row.get(0)?,
-                    provider_id: row.get(1)?,
+                    provider_id,
                     model: row.get(2)?,
                     effort: row.get(3)?,
                     status: row.get(4)?,

@@ -158,12 +158,13 @@ fn prints_readable_text_by_default_for_every_command() {
             "-----------  -----------\n",
             "codex        Codex\n",
             "opencode     OpenCode\n",
-            "antigravity  Antigravity\n",
+            "agy          Antigravity\n",
         ),
     );
     let models = text(&["m", "l", "-p", "opencode"]);
-    assert!(models.contains("MODEL ID          NAME     EFFORT\n"));
-    assert!(models.contains("opencode/model-x  Model X  medium\n"));
+    assert!(models.contains("MODEL ID  NAME     EFFORT\n"));
+    assert!(models.contains("model-x   Model X  medium\n"));
+    assert!(!models.contains("opencode/model-x"));
     assert_eq!(text(&["s", "l"]), "No sessions found.\n");
 
     let chat = text(&["c", "-p", "codex", "-m", "model-a", "first"]);
@@ -248,7 +249,7 @@ fn lists_supported_providers_with_short_and_mixed_commands() {
         for (row, (id, name)) in providers.iter().zip([
             ("codex", "Codex"),
             ("opencode", "OpenCode"),
-            ("antigravity", "Antigravity"),
+            ("agy", "Antigravity"),
         ]) {
             assert_eq!(row, &json!({"providerId": id, "name": name}));
         }
@@ -278,7 +279,7 @@ fn lists_selectable_models_and_preserves_provider_errors() {
             json!([{"id":"model-a","label":"Model A","effortLevels":["low"]}]),
         ),
         (
-            "antigravity",
+            "agy",
             json!([
                 {"id":"model-a","label":"Model A","effortLevels":[]},
                 {"id":"model-b","label":"Model B","effortLevels":[]}
@@ -296,7 +297,7 @@ fn lists_selectable_models_and_preserves_provider_errors() {
             json!({"providerId":provider,"models":models})
         );
     }
-    for args in [&["m", "l"][..], &["m", "l", "-p", "agy"][..]] {
+    for args in [&["m", "l"][..], &["m", "l", "-p", "antigravity"][..]] {
         let invalid = f.json_command().args(args).output().unwrap();
         assert_eq!(invalid.status.code(), Some(2));
         assert!(invalid.stdout.is_empty());
@@ -313,13 +314,26 @@ fn lists_selectable_models_and_preserves_provider_errors() {
     assert!(!f.root.join("data").exists());
 
     let model = expected["models"][0]["id"].as_str().unwrap();
-    let chat = f
-        .json_command()
-        .args(["chat", "-p", "opencode", "-m", model, "hello"])
-        .output()
-        .unwrap();
-    assert_eq!(terminal(chat, true)["answer"], "OpenCode answer");
-    assert_eq!(f.audit()[0].2, model);
+    for id in [model, "model-x"] {
+        let chat = f
+            .json_command()
+            .args(["chat", "-p", "opencode", "-m", id, "hello"])
+            .output()
+            .unwrap();
+        assert_eq!(terminal(chat, true)["answer"], "OpenCode answer");
+    }
+    let turn = terminal(
+        f.chat(
+            json!({"providerId":"opencode","model":"model-x","effort":"medium","prompt":"hello"}),
+            "",
+        ),
+        true,
+    );
+    assert_eq!(turn["answer"], "OpenCode answer");
+    let audit = f.audit();
+    assert_eq!(audit[0].2, model);
+    assert_eq!(audit[1].2, model);
+    assert_eq!(audit[2].2, "opencode/model-x#medium");
 }
 
 #[test]
@@ -578,6 +592,13 @@ fn documents_cli_and_validates_requests_before_running_providers() {
     );
     assert_eq!(
         terminal(
+            f.chat(request(None, "antigravity", "m", "hello"), ""),
+            false
+        )["code"],
+        "invalid_request"
+    );
+    assert_eq!(
+        terminal(
             f.chat(request(Some("thread-fixture"), "codex", "m", "hello"), ""),
             false
         )["code"],
@@ -628,11 +649,11 @@ fn keeps_context_when_switching_models_and_skipping_multiple_providers() {
 
     for (provider, model, prompt) in [
         ("opencode", "opencode/model-x", "second"),
-        ("antigravity", "model-a", "third"),
+        ("agy", "model-a", "third"),
         ("codex", "model-b", "fourth"),
         ("codex", "model-b", "fifth"),
         ("opencode", "opencode/model-y", "sixth"),
-        ("antigravity", "model-b", "seventh"),
+        ("agy", "model-b", "seventh"),
     ] {
         let result = terminal(f.chat(request(Some(id), provider, model, prompt), ""), true);
         assert_eq!(result["sessionId"], id);
@@ -671,6 +692,18 @@ fn keeps_context_when_switching_models_and_skipping_multiple_providers() {
     assert_eq!(audit[5].3["reference_history"].as_array().unwrap().len(), 3);
     assert_eq!(audit[6].3["reference_history"].as_array().unwrap().len(), 3);
     let db = f.database();
+    for (provider, path) in [
+        ("codex", ".codex"),
+        ("opencode", ".local/share/opencode"),
+        ("antigravity", ".gemini/antigravity-cli"),
+    ] {
+        let profile: String = db.query_row(
+            "SELECT profile_key FROM provider_sessions WHERE session_id = ?1 AND provider_id = ?2",
+            [id, provider],
+            |row| row.get(0),
+        ).unwrap();
+        assert_eq!(Path::new(&profile), f.root.join(path));
+    }
     assert_eq!(
         db.query_row(
             "SELECT count(*) FROM turns WHERE status = 'completed'",
@@ -689,6 +722,101 @@ fn keeps_context_when_switching_models_and_skipping_multiple_providers() {
         .unwrap(),
         5
     );
+}
+
+#[test]
+fn agy_resumes_sessions_stored_under_the_antigravity_adapter_id() {
+    let f = Fixture::new();
+    let id = Uuid::new_v4().to_string();
+    let profile = f.root.join(".gemini/antigravity-cli");
+    fs::create_dir(f.root.join("data")).unwrap();
+    let db = f.database();
+    db.execute_batch(include_str!("../migrations/001_create_session_tables.sql"))
+        .unwrap();
+    db.pragma_update(None, "user_version", 1).unwrap();
+    db.execute(
+        "INSERT INTO sessions (session_id, next_sequence, created_at_ms, updated_at_ms)
+         VALUES (?1, 2, 1, 2)",
+        [&id],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO provider_sessions (session_id, provider_id, provider_session_id, profile_key,
+              last_completed_sequence, updated_at_ms)
+         VALUES (?1, 'antigravity', 'conversation-fixture', ?2, 1, 2)",
+        rusqlite::params![id, profile.to_str().unwrap()],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO turns (session_id, sequence, turn_id, provider_id, model_id, prompt,
+              answer, status, started_at_ms, finished_at_ms)
+         VALUES (?1, 1, 'turn-old', 'antigravity', 'model-a', 'Old prompt',
+              'Old answer', 'completed', 1, 2)",
+        [&id],
+    )
+    .unwrap();
+    drop(db);
+
+    let history = f
+        .json_command()
+        .args(["s", "hist", "--session-id", &id])
+        .output()
+        .unwrap();
+    let history = read_json(history, 0);
+    assert_eq!(history["turns"][0]["providerId"], "agy");
+    assert_eq!(history["turns"][0]["answer"], "Old answer");
+    let output = f
+        .json_command()
+        .args([
+            "chat",
+            "-p",
+            "agy",
+            "-m",
+            "model-b",
+            "--session-id",
+            &id,
+            "resume",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(terminal(output, true)["sessionId"], id);
+    let audit = f.audit();
+    assert_eq!(audit.len(), 1);
+    assert_eq!(
+        (&*audit[0].0, &*audit[0].1),
+        ("agy", "conversation-fixture")
+    );
+}
+
+#[test]
+fn opencode_resume_rejects_a_different_adapter_profile() {
+    let f = Fixture::new();
+    let profile_root = f.root.join("custom-data");
+    let first = terminal(
+        f.json_command()
+            .env("XDG_DATA_HOME", &profile_root)
+            .args(["chat", "-p", "opencode", "-m", "model-x", "first"])
+            .output()
+            .unwrap(),
+        true,
+    );
+    let id = first["sessionId"].as_str().unwrap();
+    let profile: String = f.database().query_row(
+        "SELECT profile_key FROM provider_sessions WHERE session_id = ?1 AND provider_id = 'opencode'",
+        [id],
+        |row| row.get(0),
+    ).unwrap();
+    assert_eq!(Path::new(&profile), profile_root.join("opencode"));
+
+    let error = terminal(
+        f.chat(
+            request(Some(id), "opencode", "model-x", "wrong profile"),
+            "",
+        ),
+        false,
+    );
+    assert_eq!(error["code"], "profile_mismatch");
+    assert_eq!(f.audit().len(), 1);
 }
 
 #[test]
@@ -768,10 +896,7 @@ fn keeps_sqlite_private_and_rejects_oversized_missing_history() {
     let second_prompt = "b".repeat(12 * 1024);
     assert_eq!(
         terminal(
-            f.chat(
-                request(Some(id), "antigravity", "model-a", &second_prompt),
-                ""
-            ),
+            f.chat(request(Some(id), "agy", "model-a", &second_prompt), ""),
             false
         )["code"],
         "context_too_large"
@@ -807,7 +932,7 @@ fn serializes_turns_across_two_agkit_processes() {
     let id = first["sessionId"].as_str().unwrap();
     let slow = f.start(request(Some(id), "codex", "model-a", "second"), "slow");
     wait_for_count(&f, 2);
-    let other = f.start(request(Some(id), "antigravity", "model-a", "third"), "");
+    let other = f.start(request(Some(id), "agy", "model-a", "third"), "");
     terminal(slow.wait_with_output().unwrap(), true);
     terminal(other.wait_with_output().unwrap(), true);
     let audit = f.audit();
@@ -838,7 +963,7 @@ fn cancelled_turn_does_not_advance_history() {
     );
     terminal(
         f.chat(
-            request(Some(id), "antigravity", "model-a", "after cancellation"),
+            request(Some(id), "agy", "model-a", "after cancellation"),
             "",
         ),
         true,

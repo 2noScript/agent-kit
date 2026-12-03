@@ -653,6 +653,10 @@ impl AgentProvider for AntigravityProvider {
         &cli_provider("antigravity").display_name
     }
 
+    fn managed_profile_path(&self, home: &Path) -> Option<PathBuf> {
+        Some(home.join(".gemini/antigravity-cli"))
+    }
+
     fn kind(&self) -> ProviderKind {
         ProviderKind::ExternalCli
     }

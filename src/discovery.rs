@@ -9,10 +9,10 @@ pub fn list_providers() -> Result<ProviderList, Failure> {
     let mut providers = Vec::new();
     for provider in Provider::value_variants() {
         let adapter = client
-            .provider(provider.id())
+            .provider(provider.adapter_id())
             .map_err(|error| Failure::provider(error, false))?;
         providers.push(ProviderEntry {
-            provider_id: adapter.id(),
+            provider_id: *provider,
             name: adapter.display_name(),
         });
     }
@@ -21,13 +21,17 @@ pub fn list_providers() -> Result<ProviderList, Failure> {
 
 pub async fn list_models(provider: Provider) -> Result<ModelList, Failure> {
     let client = AgentClient::new("agkit");
-    let models = client
-        .list_models(provider.id(), &AgentProviderConfig::default())
+    let adapter = client
+        .provider(provider.adapter_id())
+        .map_err(|error| Failure::provider(error, false))?;
+    let models = adapter
+        .list_models(&AgentProviderConfig::default())
         .await
         .map_err(|error| Failure::provider(error, false))?;
     let models = models
         .into_iter()
         .map(|model| ModelEntry {
+            display_id: adapter.model_id_for_display(&model.id).to_owned(),
             id: model.id,
             label: model.label,
             effort_levels: model
@@ -38,7 +42,7 @@ pub async fn list_models(provider: Provider) -> Result<ModelList, Failure> {
         })
         .collect();
     Ok(ModelList {
-        provider_id: provider.id(),
+        provider_id: provider,
         models,
     })
 }

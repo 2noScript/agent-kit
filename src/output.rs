@@ -58,7 +58,7 @@ impl WriteText for ProviderList {
         let rows: Vec<_> = self
             .providers
             .iter()
-            .map(|provider| [provider.provider_id, provider.name])
+            .map(|provider| [provider.provider_id.id(), provider.name])
             .collect();
         write_table(output, ["PROVIDER ID", "NAME"], &rows)
     }
@@ -66,7 +66,7 @@ impl WriteText for ProviderList {
 
 impl WriteText for ModelList {
     fn write_text(&self, output: &mut impl Write) -> io::Result<()> {
-        writeln!(output, "Models for {}", self.provider_id)?;
+        writeln!(output, "Models for {}", self.provider_id.id())?;
         if self.models.is_empty() {
             return writeln!(output, "No models found.");
         }
@@ -81,7 +81,7 @@ impl WriteText for ModelList {
             .zip(&efforts)
             .map(|(model, effort)| {
                 [
-                    model.id.as_str(),
+                    model.display_id.as_str(),
                     model.label.as_str(),
                     if effort.is_empty() {
                         "-"
@@ -126,7 +126,12 @@ impl WriteText for HistoryPage {
             return writeln!(output, "No finished turns.");
         }
         for turn in &self.turns {
-            write!(output, "\nTurn {}  {}", turn.sequence, turn.provider_id)?;
+            write!(
+                output,
+                "\nTurn {}  {}",
+                turn.sequence,
+                turn.provider_id.id()
+            )?;
             if let Some(model) = &turn.model {
                 write!(output, "  Model: {model}")?;
             }

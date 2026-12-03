@@ -1,6 +1,6 @@
 use std::env;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
 
@@ -379,6 +379,15 @@ impl AgentProvider for CodexProvider {
 
     fn display_name(&self) -> &'static str {
         &cli_provider("codex").display_name
+    }
+
+    fn managed_profile_path(&self, home: &Path) -> Option<PathBuf> {
+        Some(
+            env::var_os("CODEX_HOME")
+                .filter(|path| !path.is_empty())
+                .map(PathBuf::from)
+                .unwrap_or_else(|| home.join(".codex")),
+        )
     }
 
     fn kind(&self) -> ProviderKind {

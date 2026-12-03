@@ -5,12 +5,12 @@ use clap::ValueEnum;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-#[derive(Clone, Copy, Debug, Deserialize, ValueEnum)]
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, ValueEnum)]
 #[serde(rename_all = "lowercase")]
 pub enum Provider {
     Codex,
     Opencode,
-    Antigravity,
+    Agy,
 }
 
 impl Provider {
@@ -18,8 +18,22 @@ impl Provider {
         match self {
             Self::Codex => "codex",
             Self::Opencode => "opencode",
-            Self::Antigravity => "antigravity",
+            Self::Agy => "agy",
         }
+    }
+
+    pub fn adapter_id(self) -> &'static str {
+        match self {
+            Self::Agy => "antigravity",
+            provider => provider.id(),
+        }
+    }
+
+    pub fn from_adapter_id(id: &str) -> Option<Self> {
+        Self::value_variants()
+            .iter()
+            .copied()
+            .find(|provider| provider.adapter_id() == id)
     }
 }
 
@@ -41,14 +55,14 @@ pub struct ProviderList {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProviderEntry {
-    pub provider_id: &'static str,
+    pub provider_id: Provider,
     pub name: &'static str,
 }
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ModelList {
-    pub provider_id: &'static str,
+    pub provider_id: Provider,
     pub models: Vec<ModelEntry>,
 }
 
@@ -56,6 +70,8 @@ pub struct ModelList {
 #[serde(rename_all = "camelCase")]
 pub struct ModelEntry {
     pub id: String,
+    #[serde(skip)]
+    pub display_id: String,
     pub label: String,
     pub effort_levels: Vec<String>,
 }
@@ -87,7 +103,7 @@ pub struct HistoryPage {
 #[serde(rename_all = "camelCase")]
 pub struct FinishedTurn {
     pub sequence: i64,
-    pub provider_id: String,
+    pub provider_id: Provider,
     pub model: Option<String>,
     pub effort: Option<String>,
     pub status: String,

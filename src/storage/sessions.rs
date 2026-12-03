@@ -123,7 +123,7 @@ impl Store {
         tx.execute(
             "INSERT INTO turns (session_id, sequence, turn_id, provider_id, model_id, effort, prompt, status, started_at_ms)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'running', ?8)",
-            params![session_id, sequence, Uuid::new_v4().to_string(), request.provider_id.id(),
+            params![session_id, sequence, Uuid::new_v4().to_string(), request.provider_id.adapter_id(),
                 request.model, request.effort, request.prompt, now],
         ).map_err(Failure::storage)?;
         tx.commit().map_err(Failure::storage)?;

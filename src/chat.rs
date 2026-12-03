@@ -1,7 +1,10 @@
 use std::{io::Write, path::Path, time::Duration};
 
 use agent_kit::{
-    providers::types::{AgentStreamEvent, AgentTurnRequest},
+    providers::{
+        provider::AgentProvider,
+        types::{AgentStreamEvent, AgentTurnRequest},
+    },
     AgentClient,
 };
 use serde::Serialize;
@@ -11,7 +14,7 @@ use uuid::Uuid;
 use crate::{
     cli::env_path,
     output::Output,
-    protocol::{parse_session_id, supported_effort, ChatRequest, Event, Failure, Provider},
+    protocol::{parse_session_id, supported_effort, ChatRequest, Event, Failure},
     storage::{HistoryTurn, ProviderSession, Store, Turn},
 };
 
@@ -37,9 +40,13 @@ pub async fn run(
     }
     let _lock = store.lock_session(id, cancel.clone()).await?;
     let turn = store.begin(id, requested.is_none(), &request)?;
-    let provider = request.provider_id.id();
+    let provider = request.provider_id.adapter_id();
     let result = async {
-        let profile = profile_key(request.provider_id)?;
+        let client = AgentClient::new("agkit");
+        let adapter = client
+            .provider(provider)
+            .map_err(|error| Failure::provider(error, false))?;
+        let profile = profile_key(adapter)?;
         let saved = store.provider_session(id, provider)?;
         if saved
             .as_ref()
@@ -52,7 +59,6 @@ pub async fn run(
         }
         let prompt = assemble_prompt(&store, &turn, &request.prompt, saved.as_ref())?;
         let working_dir = store.working_dir(id, provider)?;
-        let client = AgentClient::new("agkit");
         let expected = saved.as_ref().map(|saved| saved.id.as_str());
 
         let req = AgentTurnRequest {
@@ -63,8 +69,7 @@ pub async fn run(
             // Keep each provider's normal restrictions.
             ..AgentTurnRequest::new(prompt)
         };
-        let (provider_session_id, answer) =
-            execute(&client, request.provider_id, req, expected, output, cancel).await?;
+        let (provider_session_id, answer) = execute(adapter, req, expected, output, cancel).await?;
         store.complete(&turn, provider, &profile, &provider_session_id, &answer)?;
         Ok(answer)
     }
@@ -120,7 +125,7 @@ fn validate(request: &mut ChatRequest) -> Result<(), Failure> {
     Ok(())
 }
 
-fn profile_key(provider: Provider) -> Result<String, Failure> {
+fn profile_key(adapter: &dyn AgentProvider) -> Result<String, Failure> {
     // Preserve the caller's existing CLI login and session files across invocations.
     // Paths identify the profile; credentials are never copied into agkit's store.
     let home = env_path("HOME")
@@ -131,13 +136,12 @@ fn profile_key(provider: Provider) -> Result<String, Failure> {
                 "Cannot locate the provider CLI's home directory",
             )
         })?;
-    let path = match provider {
-        Provider::Codex => env_path("CODEX_HOME").unwrap_or_else(|| home.join(".codex")),
-        Provider::Opencode => env_path("XDG_DATA_HOME")
-            .unwrap_or_else(|| home.join(".local/share"))
-            .join("opencode"),
-        Provider::Antigravity => home.join(".gemini/antigravity-cli"),
-    };
+    let path = adapter.managed_profile_path(&home).ok_or_else(|| {
+        Failure::new(
+            "profile_unavailable",
+            "The provider has no managed profile path",
+        )
+    })?;
     path.into_os_string().into_string().map_err(|_| {
         Failure::new(
             "profile_unavailable",
@@ -199,8 +203,7 @@ fn render_prompt(prompt: &str, history: &[HistoryTurn]) -> Result<String, Failur
 }
 
 async fn execute(
-    client: &AgentClient,
-    provider: Provider,
+    adapter: &dyn AgentProvider,
     req: AgentTurnRequest,
     expected: Option<&str>,
     output: &mut Output<impl Write>,
@@ -208,14 +211,8 @@ async fn execute(
 ) -> Result<(String, String), Failure> {
     let check_cancel = cancel.clone();
     let run = async {
-        if let (Provider::Opencode, Some(id)) = (provider, expected) {
-            client
-                .verify_opencode_session(id, &req.working_dir)
-                .await
-                .map_err(|error| Failure::provider(error, true))?;
-        }
         let (tx, mut rx) = mpsc::unbounded_channel();
-        let process = client.execute_turn(provider.id(), req, tx, check_cancel);
+        let process = adapter.execute_managed_turn(req, tx, check_cancel);
         tokio::pin!(process);
         let mut observed = None;
         let mut completed = None;

@@ -1,3 +1,5 @@
+use std::path::{Path, PathBuf};
+
 use futures_util::future::BoxFuture;
 use tokio::sync::{mpsc, watch};
 
@@ -33,6 +35,16 @@ pub trait AgentProvider: Send + Sync {
         cfg: &'a AgentProviderConfig,
     ) -> BoxFuture<'a, Result<Vec<AgentModelOption>, AgentError>>;
 
+    /// The model ID shown in a human-readable selection list.
+    fn model_id_for_display<'a>(&self, model_id: &'a str) -> &'a str {
+        model_id
+    }
+
+    /// Identifies the local profile that owns managed sessions for this provider.
+    fn managed_profile_path(&self, _home: &Path) -> Option<PathBuf> {
+        None
+    }
+
     /// Return unified quota/usage telemetry (always returns `AgentQuotaSnapshot`, with `available: false` when absent).
     fn inspect_quota<'a>(
         &'a self,
@@ -47,4 +59,14 @@ pub trait AgentProvider: Send + Sync {
         events: mpsc::UnboundedSender<AgentStreamEvent>,
         cancel: watch::Receiver<bool>,
     ) -> BoxFuture<'a, Result<(), AgentError>>;
+
+    /// Run a turn whose provider session ID is managed by Agent Kit.
+    fn execute_managed_turn<'a>(
+        &'a self,
+        req: AgentTurnRequest,
+        events: mpsc::UnboundedSender<AgentStreamEvent>,
+        cancel: watch::Receiver<bool>,
+    ) -> BoxFuture<'a, Result<(), AgentError>> {
+        self.execute_turn(req, events, cancel)
+    }
 }

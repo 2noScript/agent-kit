@@ -1,4 +1,8 @@
-use std::{path::Path, time::Duration};
+use std::{
+    env,
+    path::{Path, PathBuf},
+    time::Duration,
+};
 
 use futures_util::future::BoxFuture;
 use serde_json::Value;
@@ -17,6 +21,8 @@ use crate::providers::types::{
     AgentProviderConfig, AgentProviderDescriptor, AgentQuotaSnapshot, AgentQuotaUsage,
     AgentStreamEvent, AgentTurnRequest, ProviderAuthState, ProviderKind,
 };
+
+const OPENCODE_MODEL_PREFIX: &str = "opencode/";
 
 #[derive(Default)]
 pub struct OpenCodeProvider;
@@ -139,7 +145,7 @@ fn parse_opencode_api_models(raw: &str) -> Result<Vec<AgentModelOption>, AgentEr
         }
         let full_id = match raw_id.split_once('/') {
             Some(("opencode", model)) if !model.trim().is_empty() => raw_id.to_string(),
-            None if provider_id == "opencode" => format!("opencode/{raw_id}"),
+            None if provider_id == "opencode" => format!("{OPENCODE_MODEL_PREFIX}{raw_id}"),
             _ => continue,
         };
         let label = item
@@ -195,6 +201,22 @@ impl AgentProvider for OpenCodeProvider {
 
     fn display_name(&self) -> &'static str {
         &cli_provider("opencode").display_name
+    }
+
+    fn model_id_for_display<'a>(&self, model_id: &'a str) -> &'a str {
+        model_id
+            .strip_prefix(OPENCODE_MODEL_PREFIX)
+            .unwrap_or(model_id)
+    }
+
+    fn managed_profile_path(&self, home: &Path) -> Option<PathBuf> {
+        Some(
+            env::var_os("XDG_DATA_HOME")
+                .filter(|path| !path.is_empty())
+                .map(PathBuf::from)
+                .unwrap_or_else(|| home.join(".local/share"))
+                .join("opencode"),
+        )
     }
 
     fn kind(&self) -> ProviderKind {
@@ -324,6 +346,31 @@ impl AgentProvider for OpenCodeProvider {
                     "No OpenCode usage telemetry yet; run a turn to capture tokens.",
                 )
             })
+        })
+    }
+
+    fn execute_managed_turn<'a>(
+        &'a self,
+        mut req: AgentTurnRequest,
+        events: mpsc::UnboundedSender<AgentStreamEvent>,
+        cancel: watch::Receiver<bool>,
+    ) -> BoxFuture<'a, Result<(), AgentError>> {
+        Box::pin(async move {
+            if let Some(id) = req.session_id.as_deref() {
+                verify_session(id, &req.working_dir)
+                    .await
+                    .inspect_err(|error| {
+                        let _ = events.send(AgentStreamEvent::failed(error));
+                    })?;
+            }
+            req.model = req.model.map(|model| {
+                if model.contains('/') {
+                    model
+                } else {
+                    format!("{OPENCODE_MODEL_PREFIX}{model}")
+                }
+            });
+            self.execute_turn(req, events, cancel).await
         })
     }
 
