@@ -16,8 +16,8 @@ const MAX_REQUEST_BYTES: u64 = 1024 * 1024;
     version,
     disable_version_flag = true,
     arg(Arg::new("version")
-        .short('V')
-        .visible_short_alias('v')
+        .short('v')
+        .short_alias('V')
         .long("version")
         .action(ArgAction::Version)
         .help("Print version")),

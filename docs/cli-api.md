@@ -8,7 +8,7 @@
 | `agkit chat < request.json` | Chạy một lượt với JSON đọc từ stdin. |
 | `agkit help`, `agkit -h`, `agkit --help` | Hiện trợ giúp chung. |
 | `agkit help chat`, `agkit chat -h`, `agkit chat --help` | Hiện cú pháp và các cờ của `chat`. |
-| `agkit -v`, `agkit -V`, `agkit --version` | In phiên bản của binary. |
+| `agkit -v`, `agkit --version` | In phiên bản của binary. |
 
 ## Đầu vào của `chat`
 

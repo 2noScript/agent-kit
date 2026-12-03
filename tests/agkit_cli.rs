@@ -123,10 +123,11 @@ fn request(id: Option<&str>, provider: &str, model: &str, prompt: &str) -> Value
 #[test]
 fn documents_cli_and_validates_requests_before_running_providers() {
     let f = Fixture::new();
-    for args in [vec!["-h"], vec!["--help"], vec!["chat", "-h"]] {
-        let output = f.command().args(args).output().unwrap();
-        assert!(output.status.success());
-        assert!(!output.stdout.is_empty());
+    for flag in ["-h", "--help"] {
+        let output = f.command().arg(flag).output().unwrap();
+        assert!(output.status.success(), "{flag}");
+        let help = String::from_utf8(output.stdout).unwrap();
+        assert!(help.contains("-v, --version"), "{help}");
     }
     let version = format!("agkit {}\n", env!("CARGO_PKG_VERSION"));
     for flag in ["-v", "-V", "--version"] {
@@ -135,7 +136,8 @@ fn documents_cli_and_validates_requests_before_running_providers() {
         assert_eq!(output.stdout, version.as_bytes(), "{flag}");
         assert!(output.stderr.is_empty(), "{flag}");
     }
-    let help = f.command().args(["chat", "--help"]).output().unwrap();
+    let help = f.command().args(["chat", "-h"]).output().unwrap();
+    assert!(help.status.success());
     let help = String::from_utf8(help.stdout).unwrap();
     assert!(help.contains("-p, --provider <PROVIDER>"));
     assert!(help.contains("-m, --model <MODEL>"));
