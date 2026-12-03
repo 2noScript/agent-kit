@@ -167,7 +167,7 @@ mod tests {
     #[test]
     fn embedded_catalog_contains_expected_specs() {
         let cat = catalog();
-        assert_eq!(cat.mcp_agents.len(), 15);
+        assert_eq!(cat.mcp_agents.len(), 16);
         assert_eq!(cat.http_providers.len(), 1);
         assert_eq!(cat.cli_providers.len(), 6);
         assert_eq!(

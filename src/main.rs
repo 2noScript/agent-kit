@@ -1,6 +1,8 @@
 mod chat;
 mod cli;
 mod discovery;
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+mod mcp;
 mod output;
 mod protocol;
 mod storage;
@@ -21,6 +23,10 @@ async fn main() -> ExitCode {
     let result = async {
         match args.command {
             Command::Chat(chat) => {
+                let stream = chat.stream;
+                if stream {
+                    output.enable_text_stream();
+                }
                 let request = chat.request()?;
                 let directory = cli::data_dir(args.data_dir)?;
                 let (stop, cancelled) = watch::channel(false);
@@ -28,7 +34,7 @@ async fn main() -> ExitCode {
                     stop_signal().await;
                     let _ = stop.send(true);
                 });
-                let result = chat::run(&directory, request, &mut output, cancelled).await;
+                let result = chat::run(&directory, request, &mut output, stream, cancelled).await;
                 signals.abort();
                 result
             }
@@ -65,6 +71,8 @@ async fn main() -> ExitCode {
             Command::Quota {
                 command: QuotaCommand::Show { provider },
             } => output.query(&discovery::show_quota(provider).await?),
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            Command::Mcp { command } => mcp::run(command, &mut output),
             Command::Sessions { command } => {
                 let directory = cli::data_dir(args.data_dir)?;
                 match command {

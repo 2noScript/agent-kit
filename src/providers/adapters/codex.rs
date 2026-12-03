@@ -20,10 +20,12 @@ use crate::providers::cli_common::{
 use crate::providers::provider::AgentProvider;
 use crate::providers::types::{
     compute_tokens_per_sec, quota_status_for_percent, AgentError, AgentModelOption,
-    AgentProviderCapabilities, AgentProviderConfig, AgentProviderDescriptor, AgentProviderReadiness,
-    AgentQuotaSnapshot, AgentQuotaUsage, AgentQuotaWindow, AgentStreamEvent, AgentTurnRequest,
-    ProviderAuthState, ProviderKind,
+    AgentProviderCapabilities, AgentProviderConfig, AgentProviderDescriptor,
+    AgentProviderReadiness, AgentQuotaReading, AgentQuotaSnapshot, AgentQuotaUsage,
+    AgentQuotaWindow, AgentStreamEvent, AgentTurnRequest, ProviderAuthState, ProviderKind,
 };
+
+mod app_server;
 
 #[derive(Default)]
 pub struct CodexProvider;
@@ -31,6 +33,18 @@ pub struct CodexProvider;
 impl CodexProvider {
     pub const fn new() -> Self {
         Self
+    }
+}
+
+async fn apply_managed_effort(req: &mut AgentTurnRequest) {
+    if let (None, Some(model)) = (&req.effort, req.model.as_deref()) {
+        if let Ok(models) = load_codex_models_from_cli_or_cache().await {
+            req.effort = models
+                .iter()
+                .find(|option| option.id == model)
+                .and_then(AgentModelOption::lowest_effort)
+                .map(str::to_owned);
+        }
     }
 }
 
@@ -77,16 +91,30 @@ fn format_unix_reset(ts: i64) -> String {
         .unwrap_or_else(|| ts.to_string())
 }
 
-fn window_from_json(win: &Value, fallback_id: &str, fallback_label: &str) -> Option<AgentQuotaWindow> {
-    let used_pct = win
-        .get("usedPercent")
+fn codex_remaining_percent(win: &Value) -> Option<f64> {
+    win.get("usedPercent")
         .or_else(|| win.get("used_percent"))
-        .and_then(|v| v.as_f64())?;
-    let rem_pct = Some((100.0 - used_pct).clamp(0.0, 100.0));
-    let mins = win
-        .get("windowDurationMins")
+        .and_then(Value::as_f64)
+        .map(|used| (100.0 - used).clamp(0.0, 100.0))
+}
+
+fn codex_window_minutes(win: &Value) -> Option<u64> {
+    win.get("windowDurationMins")
         .or_else(|| win.get("window_minutes"))
-        .and_then(|v| v.as_u64());
+        .and_then(Value::as_u64)
+}
+
+fn codex_window_reset(win: &Value) -> Option<&Value> {
+    win.get("resetsAt").or_else(|| win.get("resets_at"))
+}
+
+fn window_from_json(
+    win: &Value,
+    fallback_id: &str,
+    fallback_label: &str,
+) -> Option<AgentQuotaWindow> {
+    let rem_pct = Some(codex_remaining_percent(win)?);
+    let mins = codex_window_minutes(win);
     let (id, label) = match mins {
         Some(m) if m >= 10000 => ("seven_day".to_string(), "7d".to_string()),
         Some(m) if m >= 1400 => ("daily".to_string(), "1d".to_string()),
@@ -94,14 +122,11 @@ fn window_from_json(win: &Value, fallback_id: &str, fallback_label: &str) -> Opt
         Some(m) if m > 0 => ("five_hour".to_string(), format!("{}h", (m / 60).max(1))),
         _ => (fallback_id.to_string(), fallback_label.to_string()),
     };
-    let reset_at = win
-        .get("resetsAt")
-        .or_else(|| win.get("resets_at"))
-        .and_then(|v| {
-            v.as_i64()
-                .map(format_unix_reset)
-                .or_else(|| v.as_str().map(ToOwned::to_owned))
-        });
+    let reset_at = codex_window_reset(win).and_then(|v| {
+        v.as_i64()
+            .map(format_unix_reset)
+            .or_else(|| v.as_str().map(ToOwned::to_owned))
+    });
     let status = quota_status_for_percent(rem_pct, None);
     Some(AgentQuotaWindow {
         id,
@@ -264,44 +289,114 @@ pub(crate) fn parse_codex_rate_limits_result(
     result: &Value,
     requested_model: Option<&str>,
 ) -> Option<AgentQuotaSnapshot> {
-    if let Some(target_model) = requested_model.map(str::trim).filter(|s| !s.is_empty()) {
-        if let Some(by_id) = result
-            .get("rateLimitsByLimitId")
-            .and_then(|v| v.as_object())
-        {
-            for entry in by_id.values() {
-                let slug = entry.get("normalModelSlug").and_then(|v| v.as_str());
-                let lid = entry.get("limitId").and_then(|v| v.as_str());
-                if slug == Some(target_model) || lid == Some(target_model) {
-                    if let Some(snap) = snapshot_from_rate_limit_obj(entry, Some(target_model)) {
-                        return Some(snap);
-                    }
-                }
-            }
-        }
-    }
-    result
-        .get("rateLimits")
-        .and_then(|rl| snapshot_from_rate_limit_obj(rl, requested_model))
+    codex_rate_limit_sources(result, requested_model)
+        .find_map(|limits| snapshot_from_rate_limit_obj(limits, requested_model))
 }
 
-async fn fetch_codex_rate_limits(
-    binary: &std::path::Path,
-    requested_model: Option<&str>,
-) -> Option<AgentQuotaSnapshot> {
-    let mut cmd = Command::new(binary);
-    cmd.arg("app-server")
-        .arg("--listen")
-        .arg("stdio://")
-        .env("PATH", augmented_path_env())
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .kill_on_drop(true);
+fn codex_rate_limit_sources<'a>(
+    result: &'a Value,
+    requested_model: Option<&'a str>,
+) -> impl Iterator<Item = &'a Value> {
+    let requested_model = requested_model
+        .map(str::trim)
+        .filter(|model| !model.is_empty());
+    result
+        .get("rateLimitsByLimitId")
+        .and_then(Value::as_object)
+        .into_iter()
+        .flat_map(|limits| limits.values())
+        .filter(move |entry| {
+            requested_model.is_some_and(|model| {
+                ["normalModelSlug", "limitId"]
+                    .iter()
+                    .any(|key| entry.get(*key).and_then(Value::as_str) == Some(model))
+            })
+        })
+        .chain(result.get("rateLimits"))
+}
 
-    let mut child = cmd.spawn().ok()?;
-    let mut stdin = child.stdin.take()?;
-    let stdout = child.stdout.take()?;
+fn parse_codex_quota_rows(limits: &Value) -> Vec<AgentQuotaReading> {
+    let mut rows: Vec<AgentQuotaReading> = Vec::new();
+    for slot in ["primary", "secondary"] {
+        let Some(window) = limits.get(slot).filter(|window| window.is_object()) else {
+            continue;
+        };
+        let minutes = codex_window_minutes(window).filter(|minutes| *minutes > 0);
+        let (mut id, name) = match minutes {
+            Some(mins) => {
+                let (count, unit, suffix) = if mins % 1440 == 0 {
+                    (mins / 1440, "day", "d")
+                } else if mins % 60 == 0 {
+                    (mins / 60, "hour", "h")
+                } else {
+                    (mins, "minute", "m")
+                };
+                let plural = if count == 1 { "" } else { "s" };
+                (
+                    format!("{count}{suffix}"),
+                    format!("{count} {unit}{plural}"),
+                )
+            }
+            None => (slot.to_string(), slot.to_string()),
+        };
+        if rows.iter().any(|row| row.id == id) {
+            id.push('/');
+            id.push_str(slot);
+        }
+        let remaining_percent = codex_remaining_percent(window);
+        let reset_at = codex_window_reset(window).and_then(|reset| {
+            reset
+                .as_i64()
+                .and_then(|ts| DateTime::from_timestamp(ts, 0))
+                .or_else(|| {
+                    let timestamp = DateTime::parse_from_rfc3339(reset.as_str()?.trim()).ok()?;
+                    Some(timestamp.to_utc())
+                })
+        });
+        rows.push(AgentQuotaReading {
+            id,
+            name,
+            source: Some("provider_api"),
+            period_seconds: minutes.and_then(|minutes| minutes.checked_mul(60)),
+            remaining_percent,
+            reset_at,
+            status: remaining_percent.map(|pct| quota_status_for_percent(Some(pct), None)),
+            ..Default::default()
+        });
+    }
+
+    if limits
+        .get("rateLimitReachedType")
+        .and_then(Value::as_str)
+        .is_some_and(|state| !state.trim().is_empty())
+        && !rows
+            .iter()
+            .any(|row| row.status.as_deref() == Some("exhausted"))
+    {
+        rows.push(AgentQuotaReading {
+            id: "account".to_string(),
+            name: "Account".to_string(),
+            source: Some("provider_api"),
+            status: Some("exhausted".to_string()),
+            ..Default::default()
+        });
+    }
+    rows
+}
+
+async fn fetch_codex_rate_limits(binary: &Path) -> Result<Value, AgentError> {
+    let mut cmd = app_server::command(binary);
+
+    let transport_error = |error: std::io::Error| AgentError::upstream("codex", error.to_string());
+    let mut child = cmd.spawn().map_err(transport_error)?;
+    let mut stdin = child
+        .stdin
+        .take()
+        .ok_or_else(|| AgentError::upstream("codex", "Codex app-server stdin is unavailable"))?;
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| AgentError::upstream("codex", "Codex app-server stdout is unavailable"))?;
 
     let init_req = json!({
         "jsonrpc": "2.0",
@@ -318,32 +413,41 @@ async fn fetch_codex_rate_limits(
     });
 
     let payload = format!("{init_req}\n{inited}\n{rl_req}\n");
-    if stdin.write_all(payload.as_bytes()).await.is_err() {
-        let _ = child.kill().await;
-        return None;
-    }
-    let _ = stdin.flush().await;
-
     let mut lines = BufReader::new(stdout).lines();
     let res = tokio::time::timeout(Duration::from_secs(5), async {
-        while let Ok(Some(line)) = lines.next_line().await {
-            if let Ok(msg) = serde_json::from_str::<Value>(&line) {
+        stdin
+            .write_all(payload.as_bytes())
+            .await
+            .map_err(transport_error)?;
+        stdin.flush().await.map_err(transport_error)?;
+        while let Some(line) = lines.next_line().await.map_err(transport_error)? {
+            if let Ok(mut msg) = serde_json::from_str::<Value>(&line) {
                 if msg.get("id").and_then(|v| v.as_i64()) == Some(2) {
+                    if let Some(error) = msg.pointer("/error/message").and_then(Value::as_str) {
+                        return Err(AgentError::from_cli_message("codex", error));
+                    }
                     return msg
-                        .get("result")
-                        .and_then(|r| parse_codex_rate_limits_result(r, requested_model));
+                        .as_object_mut()
+                        .and_then(|msg| msg.remove("result"))
+                        .ok_or_else(|| {
+                            AgentError::upstream(
+                                "codex",
+                                "Codex app-server quota response is missing a result",
+                            )
+                        });
                 }
             }
         }
-        None
+        Err(AgentError::upstream(
+            "codex",
+            "Codex app-server closed before returning quota",
+        ))
     })
-    .await
-    .ok()
-    .flatten();
+    .await;
 
     let _ = child.kill().await;
     let _ = child.wait().await;
-    res
+    res.map_err(|_| AgentError::timeout("codex", "Codex app-server quota request timed out"))?
 }
 
 async fn load_codex_models_from_cli_or_cache() -> Result<Vec<AgentModelOption>, String> {
@@ -541,7 +645,12 @@ impl AgentProvider for CodexProvider {
         Box::pin(async move {
             if let Some(binary) = resolve_cli_binary("codex") {
                 if let Some(mut live) =
-                    fetch_codex_rate_limits(&binary, requested_model.as_deref()).await
+                    fetch_codex_rate_limits(&binary)
+                        .await
+                        .ok()
+                        .and_then(|result| {
+                            parse_codex_rate_limits_result(&result, requested_model.as_deref())
+                        })
                 {
                     live.usage = cached_owned.as_ref().and_then(|c| c.usage.clone());
                     return live;
@@ -554,6 +663,56 @@ impl AgentProvider for CodexProvider {
                     "provider_api",
                     "Codex CLI rate-limit quota is currently unavailable.",
                 )
+            })
+        })
+    }
+
+    fn read_quota(&self) -> BoxFuture<'_, Result<Vec<AgentQuotaReading>, AgentError>> {
+        Box::pin(async {
+            let binary = resolve_cli_binary("codex")
+                .ok_or_else(|| AgentError::not_installed("codex", "Codex CLI is not installed"))?;
+            let result = fetch_codex_rate_limits(&binary).await?;
+            let model = read_configured_codex_model();
+            let rows = codex_rate_limit_sources(&result, model.as_deref())
+                .chain(result.pointer("/rateLimitsByLimitId/codex"))
+                .map(parse_codex_quota_rows)
+                .find(|rows| !rows.is_empty())
+                .unwrap_or_default();
+            Ok(rows)
+        })
+    }
+
+    fn execute_managed_turn<'a>(
+        &'a self,
+        mut req: AgentTurnRequest,
+        events: mpsc::UnboundedSender<AgentStreamEvent>,
+        cancel: watch::Receiver<bool>,
+    ) -> BoxFuture<'a, Result<(), AgentError>> {
+        Box::pin(async move {
+            apply_managed_effort(&mut req).await;
+            self.execute_turn(req, events, cancel).await
+        })
+    }
+
+    fn stream_managed_turn<'a>(
+        &'a self,
+        mut req: AgentTurnRequest,
+        events: mpsc::UnboundedSender<AgentStreamEvent>,
+        mut cancel: watch::Receiver<bool>,
+    ) -> BoxFuture<'a, Result<(), AgentError>> {
+        Box::pin(async move {
+            let binary = require_cli_binary_for_turn("codex", "Codex CLI", &events)?;
+            let run = async {
+                apply_managed_effort(&mut req).await;
+                app_server::stream_turn(&binary, req, &events).await
+            };
+            let result = tokio::select! {
+                biased;
+                _ = cancel.wait_for(|value| *value) => Err(AgentError::cancelled("Codex turn was cancelled")),
+                result = run => result,
+            };
+            result.inspect_err(|error| {
+                let _ = events.send(AgentStreamEvent::failed(error));
             })
         })
     }

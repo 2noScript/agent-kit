@@ -10,6 +10,12 @@ use crate::catalog::{
     catalog, mcp_agent, resolve_os_config_path, resolve_path_template, ConfigFormat, McpAgentSpec,
 };
 
+mod config;
+pub use config::{
+    list_mcp_targets, validate_mcp_http_url, validate_mcp_server_name, McpConfigError,
+    McpConfigTarget, McpInstallChanges, McpTarget,
+};
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct McpAgentInfo {

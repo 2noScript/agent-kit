@@ -85,15 +85,7 @@ pub trait AgentProvider: Send + Sync {
 
     /// Read provider quota or usage without a model discovery call.
     fn read_quota(&self) -> BoxFuture<'_, Result<Vec<AgentQuotaReading>, AgentError>> {
-        Box::pin(async move {
-            let snapshot = self
-                .inspect_quota(&AgentProviderConfig::default(), None)
-                .await;
-            Ok(vec![AgentQuotaReading {
-                name: None,
-                snapshot,
-            }])
-        })
+        Box::pin(async { Ok(Vec::new()) })
     }
 
     /// Execute one turn through this platform and stream normalized `AgentStreamEvent`s.
@@ -112,5 +104,15 @@ pub trait AgentProvider: Send + Sync {
         cancel: watch::Receiver<bool>,
     ) -> BoxFuture<'a, Result<(), AgentError>> {
         self.execute_turn(req, events, cancel)
+    }
+
+    /// Stream a managed turn using the provider's native text events when available.
+    fn stream_managed_turn<'a>(
+        &'a self,
+        req: AgentTurnRequest,
+        events: mpsc::UnboundedSender<AgentStreamEvent>,
+        cancel: watch::Receiver<bool>,
+    ) -> BoxFuture<'a, Result<(), AgentError>> {
+        self.execute_managed_turn(req, events, cancel)
     }
 }

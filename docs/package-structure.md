@@ -86,7 +86,7 @@ src/                           # (`src/agent_kit/` for Python)
   - Built-in HTTP LLM (`builtin_http`, OpenAI-compatible): `custom`
   - Lookup must fail fast with a clear error when given an unknown provider ID.
 - **Canonical MCP client IDs**:
-  - `claude-desktop`, `claude-code`, `cursor`, `vscode`, `zed`, `cline-cli`, `cline`, `codex`, `gemini-cli`, `github-copilot-cli`, `goose`, `antigravity`, `opencode`, `grok-cli`, `mcporter`
+  - `claude-desktop`, `claude-code`, `cursor`, `vscode`, `zed`, `cline-cli`, `cline`, `codex`, `gemini-cli`, `github-copilot-cli`, `goose`, `antigravity`, `agy`, `opencode`, `grok-cli`, `mcporter`
 - **Serialized wire keys**: Use `camelCase` for cross-process JSON contracts (`providerId`, `defaultModel`, `remainingPercent`, `displayName`, `sessionId`, `settleMs`) so payloads match cleanly across Rust, TypeScript, and Python.
 - **Canonical session propagation**: Public request/event/result types use one field name — `session_id` (`sessionId` in TypeScript). Each adapter maps it to the transport requirement internally: CLI adapters forward it as resume flags (`--resume` / `resume` / `--session`), while HTTP `custom` sends it as the `X-Session-Id` header when non-empty.
 - **OpenCode**: Model discovery lists active chat models under `opencode/`. To continue a chat, save the CLI session ID from `SessionStarted` or the turn result and pass it back on the next turn. A new model or effort can be passed independently of the session. A new turn must report its OpenCode session ID. On resume, the adapter retains the requested ID if the CLI omits it and reports an error if the CLI returns a different ID.
@@ -94,7 +94,7 @@ src/                           # (`src/agent_kit/` for Python)
 - **Codex**: Model discovery lists visible entries from the CLI model catalog. Save the CLI `thread_id` as the SDK session ID. Pass it on the next turn to use `codex exec resume`; model and effort can be selected separately. On resume, the adapter retains the requested ID if the CLI omits it and reports an error if the CLI returns a different ID.
 - **Canonical `AgentClient` API contract** (`snake_case` in Rust/Python $\leftrightarrow$ `camelCase` in TypeScript/JS):
   - Provider discovery & readiness: `provider`, `inspect_provider` / `inspectProvider`, `list_providers` / `listProviders`, `list_models` / `listModels`, `inspect_quota` / `inspectQuota`
-  - External MCP config management (single `.mcp.json` `{ "mcpServers": { ... } }` format across 15 CLI/IDE/App targets; `install_mcp_server` / `installMcpServer` overwrites matching keys and returns `McpInstallResult` `{ installed, overwritten, warning }`): `list_mcp_agents` / `listMcpAgents`, `has_mcp_server` / `hasMcpServer`, `install_mcp_server` / `installMcpServer`, `uninstall_mcp_server` / `uninstallMcpServer`
+  - External MCP config management (single `.mcp.json` `{ "mcpServers": { ... } }` format across 16 CLI/IDE/App targets; `install_mcp_server` / `installMcpServer` overwrites matching keys and returns `McpInstallResult` `{ installed, overwritten, warning }`): `list_mcp_agents` / `listMcpAgents`, `has_mcp_server` / `hasMcpServer`, `install_mcp_server` / `installMcpServer`, `uninstall_mcp_server` / `uninstallMcpServer`
   - Execution & streaming (all return unified `AgentTurnResult` with guaranteed `session_id` / `sessionId`):
     - `complete_json` / `completeJson`
     - `stream_llm` / `streamLlm`, `run_llm` / `runLlm` (OpenAI-compatible `custom` SSE + native `AgentToolExecutor`)

@@ -1,9 +1,10 @@
 use std::io::{self, Write};
 
 use agent_kit::{
-    providers::types::{AgentQuotaUsage, ProviderAuthState},
+    providers::types::{AgentQuotaReading, ProviderAuthState, REASONING_EFFORTS},
     AgentError, AgentErrorCode,
 };
+use chrono::{DateTime, Utc};
 use clap::ValueEnum;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -90,32 +91,8 @@ pub struct LoginResult {
 pub struct QuotaReport {
     pub provider_id: Provider,
     pub available: bool,
-    pub quotas: Vec<QuotaEntry>,
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct QuotaEntry {
-    pub name: Option<String>,
-    pub available: bool,
-    pub source: String,
-    pub status: String,
-    pub remaining_percent: Option<f64>,
-    pub reset_at: Option<String>,
-    pub windows: Vec<QuotaWindow>,
-    pub usage: Option<AgentQuotaUsage>,
-    pub summary: String,
-    pub updated_at: i64,
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct QuotaWindow {
-    pub id: String,
-    pub name: String,
-    pub remaining_percent: Option<f64>,
-    pub status: String,
-    pub reset_at: Option<String>,
+    pub checked_at: DateTime<Utc>,
+    pub items: Vec<AgentQuotaReading>,
 }
 
 #[derive(Serialize)]
@@ -184,10 +161,7 @@ pub fn parse_session_id(id: &str) -> Result<Uuid, Failure> {
 }
 
 pub fn supported_effort(effort: &str) -> bool {
-    matches!(
-        effort,
-        "default" | "none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max" | "ultra"
-    )
+    effort == "default" || REASONING_EFFORTS.contains(&effort)
 }
 
 #[derive(Debug, Serialize)]

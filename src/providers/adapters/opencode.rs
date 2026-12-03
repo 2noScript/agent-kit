@@ -1,7 +1,7 @@
 use std::{
     env,
     path::{Path, PathBuf},
-    process::Stdio,
+    process::{Output, Stdio},
     time::Duration,
 };
 
@@ -19,11 +19,14 @@ use crate::providers::cli_common::{
 use crate::providers::provider::AgentProvider;
 use crate::providers::types::{
     compute_tokens_per_sec, AgentError, AgentModelOption, AgentProviderCapabilities,
-    AgentProviderConfig, AgentProviderDescriptor, AgentProviderReadiness, AgentQuotaSnapshot,
-    AgentQuotaUsage, AgentStreamEvent, AgentTurnRequest, ProviderAuthState, ProviderKind,
+    AgentProviderConfig, AgentProviderDescriptor, AgentProviderReadiness, AgentQuotaKind,
+    AgentQuotaReading, AgentQuotaSnapshot, AgentQuotaUsage, AgentStreamEvent, AgentTurnRequest,
+    ProviderAuthState, ProviderKind,
 };
 
 const OPENCODE_MODEL_PREFIX: &str = "opencode/";
+
+mod server_stream;
 
 #[derive(Default)]
 pub struct OpenCodeProvider;
@@ -36,13 +39,7 @@ impl OpenCodeProvider {
 
 // OpenCode's run command can create a session for an unknown ID. Check first.
 pub(crate) async fn verify_session(id: &str, cwd: &Path) -> Result<(), AgentError> {
-    if id.is_empty()
-        || !id
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
-    {
-        return Err(AgentError::invalid_request("Invalid OpenCode session ID"));
-    }
+    validate_session_id(id)?;
     let binary = resolve_cli_binary("opencode")
         .ok_or_else(|| AgentError::not_installed("opencode", "OpenCode CLI is not installed"))?;
     let mut cmd = Command::new(binary);
@@ -56,6 +53,21 @@ pub(crate) async fn verify_session(id: &str, cwd: &Path) -> Result<(), AgentErro
         .map_err(|_| AgentError::timeout("opencode", "OpenCode session lookup timed out"))?
         .map_err(|err| AgentError::from_cli_message("opencode", &err.to_string()))?;
 
+    check_session_response(id, out)
+}
+
+fn validate_session_id(id: &str) -> Result<(), AgentError> {
+    if id.is_empty()
+        || !id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+    {
+        return Err(AgentError::invalid_request("Invalid OpenCode session ID"));
+    }
+    Ok(())
+}
+
+fn check_session_response(id: &str, out: Output) -> Result<(), AgentError> {
     let stdout = String::from_utf8_lossy(&out.stdout);
     let stderr = String::from_utf8_lossy(&out.stderr);
     let parsed: Option<Value> = serde_json::from_str(stdout.trim()).ok();
@@ -76,18 +88,19 @@ pub(crate) async fn verify_session(id: &str, cwd: &Path) -> Result<(), AgentErro
             &format!("{stderr} {stdout}"),
         ));
     }
-    let matches = parsed.as_ref().is_some_and(|body| {
-        ["/id", "/sessionID", "/sessionId", "/data/id", "/session/id"]
-            .iter()
-            .any(|key| body.pointer(key).and_then(Value::as_str) == Some(id))
-    });
-    if !matches {
+    if !parsed.as_ref().is_some_and(|body| confirms_session(body, id)) {
         return Err(AgentError::upstream(
             "opencode",
             "OpenCode session lookup did not confirm the requested ID",
         ));
     }
     Ok(())
+}
+
+fn confirms_session(body: &Value, id: &str) -> bool {
+    ["/id", "/sessionID", "/sessionId", "/data/id", "/session/id"]
+        .iter()
+        .any(|key| body.pointer(key).and_then(Value::as_str) == Some(id))
 }
 
 fn format_opencode_model_arg(model: Option<&str>, effort: Option<&str>) -> Option<String> {
@@ -192,6 +205,7 @@ struct OpenCodeParseState {
     model_id: Option<String>,
     started_at: Option<std::time::Instant>,
     text_chunks: Vec<String>,
+    suppress_text_events: bool,
     error_message: Option<String>,
 }
 
@@ -322,13 +336,7 @@ impl AgentProvider for OpenCodeProvider {
         let model = (!cfg.model.trim().is_empty()).then(|| cfg.model.trim().to_string());
         Box::pin(async move {
             if let Some(binary) = resolve_cli_binary("opencode") {
-                if let Ok(out) = run_probe_command(
-                    &binary,
-                    &["stats", "--json", "--models", "--days", "1"],
-                    Duration::from_secs(5),
-                )
-                .await
-                {
+                if let Ok(out) = run_opencode_stats(&binary).await {
                     let stdout = String::from_utf8_lossy(&out.stdout);
                     if let Some(mut live) =
                         parse_opencode_stats_snapshot(&stdout, model.as_deref())
@@ -357,6 +365,46 @@ impl AgentProvider for OpenCodeProvider {
         })
     }
 
+    fn read_quota(&self) -> BoxFuture<'_, Result<Vec<AgentQuotaReading>, AgentError>> {
+        Box::pin(async {
+            let binary = resolve_cli_binary("opencode").ok_or_else(|| {
+                AgentError::not_installed("opencode", "OpenCode CLI is not installed")
+            })?;
+            let output = run_opencode_stats(&binary)
+                .await
+                .map_err(|error| AgentError::from_cli_message("opencode", &error))?;
+            if !output.status.success() {
+                let stderr = String::from_utf8_lossy(&output.stderr);
+                return Err(if stderr.trim().is_empty() {
+                    AgentError::upstream(
+                        "opencode",
+                        format!("OpenCode stats exited with {}", output.status),
+                    )
+                } else {
+                    AgentError::from_cli_message("opencode", &stderr)
+                });
+            }
+            let metrics: Value = serde_json::from_slice(&output.stdout).map_err(|error| {
+                AgentError::upstream("opencode", format!("Invalid OpenCode usage JSON: {error}"))
+            })?;
+            let Some(usage) = opencode_stats_usage(&metrics).into_non_empty() else {
+                return Ok(Vec::new());
+            };
+            Ok(vec![AgentQuotaReading {
+                id: "usage/1d".to_string(),
+                name: "1-day usage".to_string(),
+                kind: AgentQuotaKind::Usage,
+                source: Some("local_usage"),
+                period_seconds: Some(86400),
+                input_tokens: usage.input_tokens,
+                output_tokens: usage.output_tokens,
+                used_tokens: usage.used_tokens,
+                total_cost_usd: usage.total_cost_usd,
+                ..Default::default()
+            }])
+        })
+    }
+
     fn execute_managed_turn<'a>(
         &'a self,
         mut req: AgentTurnRequest,
@@ -371,14 +419,32 @@ impl AgentProvider for OpenCodeProvider {
                         let _ = events.send(AgentStreamEvent::failed(error));
                     })?;
             }
-            req.model = req.model.map(|model| {
-                if model.contains('/') {
-                    model
-                } else {
-                    format!("{OPENCODE_MODEL_PREFIX}{model}")
-                }
-            });
+            self.prepare_managed_model(&mut req).await;
             self.execute_turn(req, events, cancel).await
+        })
+    }
+
+    fn stream_managed_turn<'a>(
+        &'a self,
+        mut req: AgentTurnRequest,
+        events: mpsc::UnboundedSender<AgentStreamEvent>,
+        cancel: watch::Receiver<bool>,
+    ) -> BoxFuture<'a, Result<(), AgentError>> {
+        Box::pin(async move {
+            let binary = require_cli_binary_for_turn("opencode", "OpenCode CLI", &events)?;
+            let run = async {
+                self.prepare_managed_model(&mut req).await;
+                server_stream::stream_turn(&binary, req, &events, cancel.clone()).await
+            };
+            let mut stop = cancel.clone();
+            let result = tokio::select! {
+                biased;
+                _ = stop.wait_for(|value| *value) => Err(AgentError::cancelled("OpenCode turn was cancelled")),
+                result = run => result,
+            };
+            result.inspect_err(|error| {
+                let _ = events.send(AgentStreamEvent::failed(error));
+            })
         })
     }
 
@@ -390,79 +456,108 @@ impl AgentProvider for OpenCodeProvider {
     ) -> BoxFuture<'a, Result<(), AgentError>> {
         Box::pin(async move {
             let binary = require_cli_binary_for_turn("opencode", "OpenCode CLI", &events)?;
-
-            let composed_prompt = if req.system_context.trim().is_empty() {
-                req.prompt.clone()
-            } else {
-                format!("{}\n\nUser request:\n{}", req.system_context, req.prompt)
-            };
-
-            let mut cmd = Command::new(&binary);
-            cmd.current_dir(&req.working_dir)
-                .arg("run")
-                .arg("--format")
-                .arg("json");
-
-            if let Some(model_arg) =
-                format_opencode_model_arg(req.model.as_deref(), req.effort.as_deref())
-            {
-                cmd.arg("-m").arg(model_arg);
-            }
-            let requested_session_id = req
-                .session_id
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty());
-            if let Some(sess) = requested_session_id {
-                cmd.arg("--session").arg(sess);
-            }
-            cmd.arg(&composed_prompt);
-
-            let mut parse_state = OpenCodeParseState {
-                requested_session_id: requested_session_id.map(str::to_owned),
-                model_id: req.model.clone(),
-                started_at: Some(std::time::Instant::now()),
-                ..Default::default()
-            };
-            let cli_res = run_streaming_cli(cmd, cancel, |line| {
-                if let Ok(val) = serde_json::from_str::<Value>(line) {
-                    handle_opencode_json(&val, &mut parse_state, &events);
-                }
-            })
-            .await;
-
-            if let Some(err) = parse_state.error_message {
-                return fail_cli_turn(
-                    "opencode",
-                    parse_state.model_id.as_deref(),
-                    &err,
-                    &events,
-                );
-            }
-            if let Err(err) = cli_res {
-                return fail_cli_turn(
-                    "opencode",
-                    parse_state.model_id.as_deref(),
-                    &err,
-                    &events,
-                );
-            }
-
-            let Some(session_id) = parse_state.session_id.or(parse_state.requested_session_id) else {
-                return fail_cli_turn(
-                    "opencode",
-                    parse_state.model_id.as_deref(),
-                    "OpenCode finished without returning a session ID",
-                    &events,
-                );
-            };
-            let answer = parse_state.text_chunks.join("");
-            let _ = events.send(AgentStreamEvent::Completed {
-                answer,
-                session_id: Some(session_id),
-            });
-            Ok(())
+            Self::run_turn(&binary, req, &events, cancel, None).await
         })
+    }
+}
+
+impl OpenCodeProvider {
+    async fn prepare_managed_model(&self, req: &mut AgentTurnRequest) {
+        req.model = req.model.take().map(|model| {
+            if model.contains('/') {
+                model
+            } else {
+                format!("{OPENCODE_MODEL_PREFIX}{model}")
+            }
+        });
+        if let (None, Some(model)) = (&req.effort, req.model.as_deref()) {
+            if model.starts_with(OPENCODE_MODEL_PREFIX) && !model.contains('#') {
+                if let Ok(models) = self
+                    .list_selectable_models(&AgentProviderConfig::default())
+                    .await
+                {
+                    req.effort = models
+                        .iter()
+                        .find(|option| option.id == model)
+                        .and_then(AgentModelOption::lowest_effort)
+                        .map(str::to_owned);
+                }
+            }
+        }
+    }
+
+    async fn run_turn(
+        binary: &Path,
+        req: AgentTurnRequest,
+        events: &mpsc::UnboundedSender<AgentStreamEvent>,
+        cancel: watch::Receiver<bool>,
+        server: Option<&server_stream::Server>,
+    ) -> Result<(), AgentError> {
+        let composed_prompt = if req.system_context.trim().is_empty() {
+            req.prompt.clone()
+        } else {
+            format!("{}\n\nUser request:\n{}", req.system_context, req.prompt)
+        };
+
+        let mut cmd = Command::new(binary);
+        cmd.current_dir(&req.working_dir)
+            .arg("run")
+            .arg("--format")
+            .arg("json");
+        if let Some(server) = server {
+            server.attach(&mut cmd);
+        }
+
+        if let Some(model_arg) =
+            format_opencode_model_arg(req.model.as_deref(), req.effort.as_deref())
+        {
+            cmd.arg("-m").arg(model_arg);
+        }
+        let requested_session_id = req
+            .session_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        if let Some(sess) = requested_session_id {
+            cmd.arg("--session").arg(sess);
+        }
+        cmd.arg(&composed_prompt);
+
+        let mut parse_state = OpenCodeParseState {
+            requested_session_id: requested_session_id.map(str::to_owned),
+            model_id: req.model.clone(),
+            started_at: Some(std::time::Instant::now()),
+            suppress_text_events: server.is_some(),
+            ..Default::default()
+        };
+        let cli_res = run_streaming_cli(cmd, cancel, |line| {
+            if let Ok(val) = serde_json::from_str::<Value>(line) {
+                handle_opencode_json(&val, &mut parse_state, events);
+            }
+        })
+        .await;
+
+        if let Some(err) = parse_state.error_message {
+            return fail_cli_turn("opencode", parse_state.model_id.as_deref(), &err, events);
+        }
+        if let Err(err) = cli_res {
+            return fail_cli_turn("opencode", parse_state.model_id.as_deref(), &err, events);
+        }
+
+        let Some(session_id) = parse_state.session_id.or(parse_state.requested_session_id) else {
+            return fail_cli_turn(
+                "opencode",
+                parse_state.model_id.as_deref(),
+                "OpenCode finished without returning a session ID",
+                events,
+            );
+        };
+        let answer = parse_state.text_chunks.join("");
+        let _ = events.send(AgentStreamEvent::Completed {
+            answer,
+            session_id: Some(session_id),
+        });
+        Ok(())
     }
 }
 
@@ -501,9 +596,11 @@ fn handle_opencode_json(
                 .and_then(|v| v.as_str())
             {
                 state.text_chunks.push(txt.to_string());
-                let _ = events.send(AgentStreamEvent::AnswerDelta {
-                    text: state.text_chunks.join(""),
-                });
+                if !state.suppress_text_events {
+                    let _ = events.send(AgentStreamEvent::AnswerDelta {
+                        text: state.text_chunks.join(""),
+                    });
+                }
             }
         }
         "tool_use" => {
@@ -575,7 +672,33 @@ fn handle_opencode_json(
     }
 }
 
-fn parse_opencode_stats_snapshot(raw: &str, requested_model: Option<&str>) -> Option<AgentQuotaSnapshot> {
+async fn run_opencode_stats(binary: &Path) -> Result<Output, String> {
+    run_probe_command(
+        binary,
+        &["stats", "--json", "--models", "--days", "1"],
+        Duration::from_secs(5),
+    )
+    .await
+}
+
+fn opencode_stats_usage(metrics: &Value) -> AgentQuotaUsage {
+    let input_tokens = metrics.pointer("/tokens/input").and_then(Value::as_u64);
+    let output_tokens = metrics.pointer("/tokens/output").and_then(Value::as_u64);
+    AgentQuotaUsage {
+        used_tokens: input_tokens
+            .zip(output_tokens)
+            .and_then(|(input, output)| input.checked_add(output)),
+        input_tokens,
+        output_tokens,
+        total_cost_usd: metrics.get("cost").and_then(Value::as_f64),
+        ..Default::default()
+    }
+}
+
+fn parse_opencode_stats_snapshot(
+    raw: &str,
+    requested_model: Option<&str>,
+) -> Option<AgentQuotaSnapshot> {
     let parsed: Value = serde_json::from_str(raw.trim()).ok()?;
     let target_model = requested_model.map(str::trim).filter(|s| !s.is_empty());
 
@@ -596,33 +719,21 @@ fn parse_opencode_stats_snapshot(raw: &str, requested_model: Option<&str>) -> Op
     });
 
     let metrics = matched_model.unwrap_or(&parsed);
-    let tokens_obj = metrics.get("tokens")?;
-    let input_tokens = tokens_obj.get("input").and_then(|v| v.as_u64());
-    let output_tokens = tokens_obj.get("output").and_then(|v| v.as_u64());
-    let used_tokens = match (input_tokens, output_tokens) {
-        (Some(i), Some(o)) if i + o > 0 => Some(i + o),
-        (Some(i), None) if i > 0 => Some(i),
-        (None, Some(o)) if o > 0 => Some(o),
-        _ => None,
-    }?;
-    let cost_val = metrics.get("cost").and_then(|v| v.as_f64());
-    let total_cost_usd = cost_val.filter(|c| *c > 0.0).or(cost_val);
+    let mut usage = opencode_stats_usage(metrics);
+    let used_tokens = match (usage.input_tokens, usage.output_tokens) {
+        (Some(_), Some(_)) => usage.used_tokens,
+        (input, output) => input.or(output),
+    }
+    .filter(|count| *count > 0)?;
+    usage.used_tokens = Some(used_tokens);
 
     let mut summary_parts = vec![format!("24h: {used_tokens} tok")];
-    if let Some(cost) = total_cost_usd.filter(|c| *c > 0.0) {
+    if let Some(cost) = usage.total_cost_usd.filter(|c| *c > 0.0) {
         summary_parts.push(format!("${cost:.4}"));
     }
     if let Some(sessions) = parsed.get("sessions").and_then(|v| v.as_u64()).filter(|s| *s > 0) {
         summary_parts.push(format!("{sessions} sessions"));
     }
-
-    let usage = AgentQuotaUsage {
-        used_tokens: Some(used_tokens),
-        input_tokens,
-        output_tokens,
-        tokens_per_sec: None,
-        total_cost_usd,
-    };
 
     Some(AgentQuotaSnapshot::from_usage(
         "opencode",

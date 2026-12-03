@@ -1,6 +1,7 @@
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
 pub use crate::error::{AgentError, AgentErrorCode};
@@ -105,6 +106,26 @@ pub struct AgentModelOption {
     pub quota: Option<AgentQuotaSnapshot>,
 }
 
+impl AgentModelOption {
+    pub(crate) fn lowest_effort(&self) -> Option<&'static str> {
+        lowest_reasoning_effort(self.effort_levels.iter().map(String::as_str))
+    }
+}
+
+pub const REASONING_EFFORTS: &[&str] = &[
+    "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra",
+];
+
+pub(crate) fn lowest_reasoning_effort<'a>(
+    levels: impl IntoIterator<Item = &'a str>,
+) -> Option<&'static str> {
+    levels
+        .into_iter()
+        .filter_map(|level| REASONING_EFFORTS.iter().position(|&effort| effort == level))
+        .min()
+        .map(|index| REASONING_EFFORTS[index])
+}
+
 /// Unified quota / rate-limit / token telemetry snapshot returned by `inspect_quota` and stream events.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -129,9 +150,30 @@ pub struct AgentQuotaSnapshot {
     pub updated_at: i64,
 }
 
+#[derive(Default, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AgentQuotaKind {
+    #[default]
+    Quota,
+    Usage,
+}
+
+/// Normalized quota or usage row for the CLI report.
+#[derive(Default, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct AgentQuotaReading {
-    pub name: Option<String>,
-    pub snapshot: AgentQuotaSnapshot,
+    pub id: String,
+    pub name: String,
+    pub kind: AgentQuotaKind,
+    pub source: Option<&'static str>,
+    pub period_seconds: Option<u64>,
+    pub remaining_percent: Option<f64>,
+    pub reset_at: Option<DateTime<Utc>>,
+    pub status: Option<String>,
+    pub input_tokens: Option<u64>,
+    pub output_tokens: Option<u64>,
+    pub used_tokens: Option<u64>,
+    pub total_cost_usd: Option<f64>,
 }
 
 impl AgentQuotaSnapshot {

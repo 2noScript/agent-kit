@@ -25,6 +25,7 @@ pub async fn run(
     data_dir: &Path,
     mut request: ChatRequest,
     output: &mut Output<impl Write>,
+    stream: bool,
     cancel: watch::Receiver<bool>,
 ) -> Result<(), Failure> {
     validate(&mut request)?;
@@ -69,7 +70,8 @@ pub async fn run(
             // Keep each provider's normal restrictions.
             ..AgentTurnRequest::new(prompt)
         };
-        let (provider_session_id, answer) = execute(adapter, req, expected, output, cancel).await?;
+        let (provider_session_id, answer) =
+            execute(adapter, req, expected, output, stream, cancel).await?;
         store.complete(&turn, provider, &profile, &provider_session_id, &answer)?;
         Ok(answer)
     }
@@ -207,12 +209,17 @@ async fn execute(
     req: AgentTurnRequest,
     expected: Option<&str>,
     output: &mut Output<impl Write>,
+    stream: bool,
     mut cancel: watch::Receiver<bool>,
 ) -> Result<(String, String), Failure> {
     let check_cancel = cancel.clone();
     let run = async {
         let (tx, mut rx) = mpsc::unbounded_channel();
-        let process = adapter.execute_managed_turn(req, tx, check_cancel);
+        let process = if stream {
+            adapter.stream_managed_turn(req, tx, check_cancel)
+        } else {
+            adapter.execute_managed_turn(req, tx, check_cancel)
+        };
         tokio::pin!(process);
         let mut observed = None;
         let mut completed = None;

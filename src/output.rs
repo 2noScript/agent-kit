@@ -1,7 +1,8 @@
+use std::fmt::Display;
 use std::io::{self, Write};
 use std::process::Stdio;
 
-use agent_kit::providers::types::ProviderAuthState;
+use agent_kit::providers::types::{AgentQuotaKind, ProviderAuthState};
 use chrono::{DateTime, Local, Utc};
 use serde::Serialize;
 
@@ -13,11 +14,22 @@ use crate::protocol::{
 pub struct Output<W> {
     writer: W,
     json: bool,
+    streamed_text: Option<String>,
 }
 
 impl<W: Write> Output<W> {
     pub fn new(writer: W, json: bool) -> Self {
-        Self { writer, json }
+        Self {
+            writer,
+            json,
+            streamed_text: None,
+        }
+    }
+
+    pub fn enable_text_stream(&mut self) {
+        if !self.json {
+            self.streamed_text = Some(String::new());
+        }
     }
 
     pub fn login_stdout(&self) -> Result<Stdio, Failure> {
@@ -49,6 +61,26 @@ impl<W: Write> Output<W> {
             return write_json_line(&mut self.writer, &event).map_err(Failure::output);
         }
 
+        if let Some(shown) = &mut self.streamed_text {
+            match event {
+                Event::AnswerDelta { text } => {
+                    return write_stream_text(&mut self.writer, shown, text)
+                        .and_then(|()| self.writer.flush())
+                        .map_err(Failure::output);
+                }
+                Event::Completed { session_id, answer } => {
+                    return finish_text_stream(&mut self.writer, shown, answer, session_id)
+                        .map_err(Failure::output);
+                }
+                Event::Failed { .. } if !shown.is_empty() && !shown.ends_with('\n') => {
+                    writeln!(self.writer)
+                        .and_then(|()| self.writer.flush())
+                        .map_err(Failure::output)?;
+                }
+                Event::Failed { .. } => {}
+            }
+        }
+
         match event {
             Event::AnswerDelta { .. } => Ok(()),
             Event::Completed { session_id, answer } => writeln!(
@@ -67,6 +99,47 @@ impl<W: Write> Output<W> {
 
 pub trait WriteText {
     fn write_text(&self, output: &mut impl Write) -> io::Result<()>;
+}
+
+fn write_stream_text(writer: &mut impl Write, shown: &mut String, text: &str) -> io::Result<()> {
+    if text.is_empty() {
+        return Ok(());
+    }
+    match text.strip_prefix(shown.as_str()) {
+        Some(suffix) => writer.write_all(suffix.as_bytes())?,
+        None => write!(writer, "{}{text}", blank_line_after(shown))?,
+    }
+    shown.clear();
+    shown.push_str(text);
+    Ok(())
+}
+
+fn finish_text_stream(
+    writer: &mut impl Write,
+    shown: &mut String,
+    answer: &str,
+    session_id: &str,
+) -> io::Result<()> {
+    let answer = answer.trim_end_matches('\n');
+    if answer != shown.trim_end_matches('\n') {
+        write_stream_text(writer, shown, answer)?;
+    }
+    writeln!(
+        writer,
+        "{}Session ID: {session_id}",
+        blank_line_after(shown)
+    )?;
+    writer.flush()
+}
+
+fn blank_line_after(text: &str) -> &'static str {
+    if text.ends_with("\n\n") {
+        ""
+    } else if text.ends_with('\n') {
+        "\n"
+    } else {
+        "\n\n"
+    }
 }
 
 fn stderr_as_stdio() -> io::Result<Stdio> {
@@ -147,39 +220,62 @@ impl WriteText for ProviderStatuses {
 impl WriteText for QuotaReport {
     fn write_text(&self, output: &mut impl Write) -> io::Result<()> {
         writeln!(output, "Quota and usage for {}", self.provider_id.id())?;
-        if self.quotas.is_empty() {
-            return writeln!(output, "No quota data available.");
-        }
-        for quota in &self.quotas {
-            if let Some(name) = &quota.name {
-                writeln!(output, "\n{name}")?;
-            }
-            writeln!(output, "{}", quota.summary)?;
-            if !quota.windows.is_empty() {
-                let rows: Vec<_> = quota
-                    .windows
-                    .iter()
-                    .map(|window| {
-                        [
-                            window.id.clone(),
-                            window.name.clone(),
-                            window
-                                .remaining_percent
-                                .map_or_else(|| "-".to_string(), |value| format!("{value:.1}%")),
-                            window.status.clone(),
-                            window.reset_at.clone().unwrap_or_else(|| "-".to_string()),
-                        ]
-                    })
-                    .collect();
-                write_table(
-                    output,
-                    ["WINDOW ID", "NAME", "REMAINING", "STATUS", "RESET AT"],
-                    &rows,
-                )?;
-            }
+        let rows: Vec<_> = self
+            .items
+            .iter()
+            .map(|item| {
+                let kind = match item.kind {
+                    AgentQuotaKind::Quota => "quota",
+                    AgentQuotaKind::Usage => "usage",
+                };
+                let reset_at = item
+                    .reset_at
+                    .map(|time| time.with_timezone(&Local).format("%Y-%m-%d %H:%M %:z"));
+                [
+                    item.id.clone(),
+                    item.name.clone(),
+                    kind.to_owned(),
+                    quota_cell(item.remaining_percent.map(|value| {
+                        if value > 0.0 && value < 0.01 {
+                            return "<0.01%".to_owned();
+                        }
+                        let rounded = format!("{value:.2}");
+                        format!("{}%", rounded.trim_end_matches('0').trim_end_matches('.'))
+                    })),
+                    quota_cell(reset_at),
+                    quota_cell(item.status.as_deref()),
+                    quota_cell(item.input_tokens),
+                    quota_cell(item.output_tokens),
+                    quota_cell(item.used_tokens),
+                    quota_cell(item.total_cost_usd),
+                ]
+            })
+            .collect();
+        write_table(
+            output,
+            [
+                "ID",
+                "NAME",
+                "KIND",
+                "REMAINING",
+                "RESET AT",
+                "STATUS",
+                "INPUT",
+                "OUTPUT",
+                "TOKENS",
+                "COST USD",
+            ],
+            &rows,
+        )?;
+        if rows.is_empty() {
+            writeln!(output, "No quota or usage data available.")?;
         }
         Ok(())
     }
+}
+
+fn quota_cell(value: Option<impl Display>) -> String {
+    value.map_or_else(|| "none".to_string(), |value| value.to_string())
 }
 
 impl WriteText for ModelList {
@@ -272,7 +368,7 @@ impl WriteText for HistoryPage {
     }
 }
 
-fn write_table<const N: usize>(
+pub(crate) fn write_table<const N: usize>(
     output: &mut impl Write,
     headers: [&str; N],
     rows: &[[impl AsRef<str>; N]],

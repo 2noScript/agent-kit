@@ -5,7 +5,7 @@ use std::process::Stdio;
 use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use futures_util::future::BoxFuture;
 use serde_json::Value;
 use tokio::process::Command;
@@ -19,11 +19,11 @@ use crate::providers::cli_common::{
 };
 use crate::providers::provider::AgentProvider;
 use crate::providers::types::{
-    compute_tokens_per_sec, quota_snapshot_from_rate_limit_info, quota_status_for_percent,
-    AgentError, AgentModelOption, AgentProviderCapabilities, AgentProviderConfig,
-    AgentProviderDescriptor, AgentProviderReadiness, AgentQuotaReading, AgentQuotaSnapshot,
-    AgentQuotaUsage, AgentQuotaWindow, AgentStreamEvent, AgentTurnRequest, ProviderAuthState,
-    ProviderKind,
+    compute_tokens_per_sec, lowest_reasoning_effort, quota_snapshot_from_rate_limit_info,
+    quota_status_for_percent, AgentError, AgentModelOption, AgentProviderCapabilities,
+    AgentProviderConfig, AgentProviderDescriptor, AgentProviderReadiness, AgentQuotaReading,
+    AgentQuotaSnapshot, AgentQuotaUsage, AgentQuotaWindow, AgentStreamEvent, AgentTurnRequest,
+    ProviderAuthState, ProviderKind,
 };
 
 const AGY_CACHE_TTL: Duration = Duration::from_secs(300);
@@ -39,6 +39,7 @@ pub(crate) struct AgyModelCatalog {
 
 #[derive(Clone)]
 pub(crate) struct AgyQuotaGroup {
+    pub id: String,
     pub name: String,
     pub model_tokens: Vec<String>,
     pub snapshot: AgentQuotaSnapshot,
@@ -444,12 +445,23 @@ pub(crate) fn parse_agy_quota_json(raw: &str) -> Result<AgyQuotaCatalog, String>
     let mut groups = Vec::with_capacity(groups_val.len());
 
     for group in groups_val {
-        let name = group
+        let provided_name = group
             .get("name")
             .and_then(|v| v.as_str())
-            .unwrap_or("Antigravity")
-            .trim()
-            .to_string();
+            .map(str::trim)
+            .filter(|name| !name.is_empty());
+        let id = group
+            .get("id")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+            .map(ToOwned::to_owned)
+            .or_else(|| {
+                let id = normalize_match_token(provided_name?).replace(' ', "-");
+                (!id.is_empty()).then_some(id)
+            })
+            .unwrap_or_else(|| "antigravity".to_owned());
+        let name = provided_name.unwrap_or("Antigravity").to_owned();
         let model_tokens =
             extract_group_model_tokens(group.get("description").and_then(|v| v.as_str()));
 
@@ -530,6 +542,7 @@ pub(crate) fn parse_agy_quota_json(raw: &str) -> Result<AgyQuotaCatalog, String>
         };
 
         groups.push(AgyQuotaGroup {
+            id,
             name,
             model_tokens,
             snapshot: AgentQuotaSnapshot {
@@ -842,9 +855,36 @@ impl AgentProvider for AntigravityProvider {
             Ok(catalog
                 .groups
                 .into_iter()
-                .map(|group| AgentQuotaReading {
-                    name: Some(group.name),
-                    snapshot: group.snapshot,
+                .flat_map(|group| {
+                    group.snapshot.windows.into_iter().map(move |window| {
+                        let (period, period_seconds) = match window.id.as_str() {
+                            "hourly" => ("1h", Some(3600)),
+                            "five_hour" => ("5h", Some(18000)),
+                            "daily" => ("1d", Some(86400)),
+                            "seven_day" => ("7d", Some(604800)),
+                            id => (id, None),
+                        };
+                        let id = format!("{}/{period}", group.id);
+                        let name = if window.label.is_empty() {
+                            id.clone()
+                        } else {
+                            format!("{} / {}", group.name, window.label)
+                        };
+                        AgentQuotaReading {
+                            id,
+                            name,
+                            source: Some("provider_api"),
+                            period_seconds,
+                            remaining_percent: window.remaining_percent,
+                            reset_at: window.reset_at.and_then(|reset| {
+                                DateTime::parse_from_rfc3339(&reset)
+                                    .ok()
+                                    .map(|time| time.to_utc())
+                            }),
+                            status: window.remaining_percent.map(|_| window.status),
+                            ..Default::default()
+                        }
+                    })
                 })
                 .collect())
         })
@@ -856,8 +896,29 @@ impl AgentProvider for AntigravityProvider {
         events: mpsc::UnboundedSender<AgentStreamEvent>,
         cancel: watch::Receiver<bool>,
     ) -> BoxFuture<'a, Result<(), AgentError>> {
+        Self::run_turn(req, events, cancel, false)
+    }
+
+    fn execute_managed_turn<'a>(
+        &'a self,
+        req: AgentTurnRequest,
+        events: mpsc::UnboundedSender<AgentStreamEvent>,
+        cancel: watch::Receiver<bool>,
+    ) -> BoxFuture<'a, Result<(), AgentError>> {
+        Self::run_turn(req, events, cancel, true)
+    }
+}
+
+impl AntigravityProvider {
+    fn run_turn(
+        req: AgentTurnRequest,
+        events: mpsc::UnboundedSender<AgentStreamEvent>,
+        cancel: watch::Receiver<bool>,
+        use_lowest_effort: bool,
+    ) -> BoxFuture<'static, Result<(), AgentError>> {
         Box::pin(async move {
-            let binary = require_cli_binary_for_turn("antigravity", "Antigravity CLI (`agy`)", &events)?;
+            let binary =
+                require_cli_binary_for_turn("antigravity", "Antigravity CLI (`agy`)", &events)?;
 
             let composed_prompt = if req.system_context.trim().is_empty() {
                 req.prompt.clone()
@@ -882,11 +943,15 @@ impl AgentProvider for AntigravityProvider {
                 cmd.arg("--dangerously-skip-permissions");
             }
             let catalog = load_agy_catalog(&binary, false).await.ok();
-            let (resolved_model, resolved_effort) = resolve_agy_model_and_effort(
-                catalog.as_ref(),
-                req.model.as_deref(),
-                req.effort.as_deref(),
-            );
+            let effort = req.effort.as_deref().or_else(|| {
+                if !use_lowest_effort {
+                    return None;
+                }
+                let variants = catalog.as_ref()?.variants.get(req.model.as_deref()?)?;
+                lowest_reasoning_effort(variants.iter().map(|(level, _)| level.as_str()))
+            });
+            let (resolved_model, resolved_effort) =
+                resolve_agy_model_and_effort(catalog.as_ref(), req.model.as_deref(), effort);
             if let Some(model) = resolved_model {
                 cmd.arg("--model").arg(model);
             }
@@ -942,7 +1007,8 @@ impl AgentProvider for AntigravityProvider {
                 .filter(|s| !s.trim().is_empty())
                 .unwrap_or(parse_state.latest_text);
 
-            let Some(session_id) = parse_state.session_id.or(parse_state.requested_session_id) else {
+            let Some(session_id) = parse_state.session_id.or(parse_state.requested_session_id)
+            else {
                 return fail_cli_turn(
                     "antigravity",
                     parse_state.model_id.as_deref(),

@@ -10,7 +10,7 @@ use clap::{Arg, ArgAction, Args, Parser, Subcommand};
 
 use crate::protocol::{ChatRequest, Failure, Provider};
 
-const MAX_REQUEST_BYTES: u64 = 1024 * 1024;
+pub(crate) const MAX_REQUEST_BYTES: u64 = 1024 * 1024;
 
 #[derive(Parser)]
 #[command(
@@ -65,7 +65,7 @@ pub enum Command {
     /// Run one turn. With no arguments, read the request as JSON from stdin.
     #[command(
         visible_alias = "c",
-        override_usage = "agkit chat [OPTIONS] --provider <PROVIDER> --model <MODEL> <PROMPT>\n       agkit chat [--data-dir <PATH>] [--json] < request.json"
+        override_usage = "agkit chat [OPTIONS] --provider <PROVIDER> --model <MODEL> <PROMPT>\n       agkit chat [--data-dir <PATH>] [--json] [--stream] < request.json"
     )]
     Chat(ChatArgs),
     /// Discover providers supported by chat.
@@ -86,12 +86,60 @@ pub enum Command {
         #[command(subcommand)]
         command: QuotaCommand,
     },
+    /// Manage MCP server registrations in local clients.
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    #[command(visible_alias = "mc")]
+    Mcp {
+        #[command(subcommand)]
+        command: McpCommand,
+    },
     /// Read sessions and chat history.
     #[command(visible_alias = "s")]
     Sessions {
         #[command(subcommand)]
         command: SessionsCommand,
     },
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+#[derive(Subcommand)]
+pub enum McpCommand {
+    /// List supported MCP targets and local detection status.
+    #[command(visible_alias = "l")]
+    List,
+    /// Check whether an MCP server is registered in the target configuration.
+    #[command(visible_alias = "s")]
+    Status(McpServerArgs),
+    /// Register MCP servers from a file, JSON stdin, or interactive prompts.
+    #[command(visible_alias = "i")]
+    Install {
+        /// MCP client ID from `agkit mcp list`.
+        #[arg(short = 't', long, value_name = "ID")]
+        target: String,
+        /// Read a .mcp.json file. Use - to read JSON from stdin.
+        #[arg(short = 'f', long, value_name = "PATH", conflicts_with = "json_input")]
+        file: Option<PathBuf>,
+        /// Read one JSON configuration from stdin.
+        #[arg(long)]
+        json_input: bool,
+        /// Replace an existing server when its configuration differs.
+        #[arg(long)]
+        replace: bool,
+    },
+    /// Remove a named MCP server from the target configuration.
+    #[command(visible_alias = "r")]
+    Remove(McpServerArgs),
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+#[derive(Args)]
+pub struct McpServerArgs {
+    /// MCP client ID from `agkit mcp list`.
+    #[arg(short = 't', long, value_name = "ID")]
+    pub target: String,
+    /// Name of the MCP server in the client configuration.
+    #[arg(short = 'n', long)]
+    pub name: String,
 }
 
 #[derive(Subcommand)]
@@ -223,8 +271,12 @@ pub struct ChatArgs {
     /// Model ID to use with the selected provider.
     #[arg(short = 'm', long, requires = "provider")]
     model: Option<String>,
+    /// Reasoning effort for this turn. Uses the lowest known level if omitted.
     #[arg(long, requires = "provider")]
     effort: Option<String>,
+    /// Stream answer text as it arrives from the provider.
+    #[arg(long)]
+    pub stream: bool,
     #[arg(requires = "provider")]
     prompt: Option<String>,
 }

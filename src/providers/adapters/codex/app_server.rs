@@ -1,0 +1,256 @@
+use std::{collections::VecDeque, io, path::Path, process::Stdio, time::Duration};
+
+use serde_json::{json, Value};
+use tokio::{
+    io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines},
+    process::{Child, ChildStdin, ChildStdout, Command},
+    sync::mpsc,
+};
+
+use super::{augmented_path_env, AgentError, AgentStreamEvent, AgentTurnRequest};
+
+const STARTUP_TIMEOUT: Duration = Duration::from_secs(25);
+
+pub(super) fn command(binary: &Path) -> Command {
+    let mut cmd = Command::new(binary);
+    cmd.args(["app-server", "--listen", "stdio://"])
+        .env("PATH", augmented_path_env())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .kill_on_drop(true);
+    cmd
+}
+
+struct AppServer {
+    child: Child,
+    input: ChildStdin,
+    output: Lines<BufReader<ChildStdout>>,
+    queued: VecDeque<Value>,
+}
+
+impl AppServer {
+    fn start(binary: &Path, cwd: &Path) -> Result<Self, AgentError> {
+        let mut child = command(binary).current_dir(cwd).spawn().map_err(io_error)?;
+        let input = child
+            .stdin
+            .take()
+            .ok_or_else(|| upstream("App Server stdin is unavailable"))?;
+        let output = child
+            .stdout
+            .take()
+            .ok_or_else(|| upstream("App Server stdout is unavailable"))?;
+        Ok(Self {
+            child,
+            input,
+            output: BufReader::new(output).lines(),
+            queued: VecDeque::new(),
+        })
+    }
+
+    async fn send(&mut self, frame: Value) -> Result<(), AgentError> {
+        let line = format!("{frame}\n");
+        self.input
+            .write_all(line.as_bytes())
+            .await
+            .map_err(io_error)
+    }
+
+    async fn next_frame(&mut self) -> Result<Value, AgentError> {
+        while let Some(line) = self.output.next_line().await.map_err(io_error)? {
+            if let Ok(frame) = serde_json::from_str::<Value>(&line) {
+                if let (Some(id), Some(method)) =
+                    (frame.get("id"), frame.get("method").and_then(Value::as_str))
+                {
+                    let reply = if method == "item/permissions/requestApproval" {
+                        json!({"id": id, "result": {"permissions":{}, "scope":"turn"}})
+                    } else if method.ends_with("/requestApproval") {
+                        json!({"id": id, "result": {"decision": "decline"}})
+                    } else {
+                        json!({"id": id, "error": {"code": -32601, "message": "Interactive requests are unavailable in agkit chat"}})
+                    };
+                    self.send(reply).await?;
+                    continue;
+                }
+                return Ok(frame);
+            }
+        }
+        Err(upstream("App Server closed before the turn finished"))
+    }
+
+    async fn call(&mut self, id: u64, method: &str, params: Value) -> Result<Value, AgentError> {
+        self.send(json!({"id": id, "method": method, "params": params}))
+            .await?;
+        loop {
+            let mut frame = self.next_frame().await?;
+            if frame.get("id").and_then(Value::as_u64) == Some(id) {
+                if let Some(error) = frame.pointer("/error/message").and_then(Value::as_str) {
+                    return Err(AgentError::from_cli_message("codex", error));
+                }
+                return frame
+                    .as_object_mut()
+                    .and_then(|obj| obj.remove("result"))
+                    .ok_or_else(|| upstream("App Server response is missing a result"));
+            }
+            if frame.get("method").is_some() && method == "turn/start" {
+                self.queued.push_back(frame);
+            }
+        }
+    }
+
+    async fn next_event(&mut self) -> Result<Value, AgentError> {
+        match self.queued.pop_front() {
+            Some(event) => Ok(event),
+            None => self.next_frame().await,
+        }
+    }
+}
+
+pub(super) async fn stream_turn(
+    binary: &Path,
+    req: AgentTurnRequest,
+    events: &mpsc::UnboundedSender<AgentStreamEvent>,
+) -> Result<(), AgentError> {
+    let mut server = AppServer::start(binary, &req.working_dir)?;
+    let (thread_id, turn_id) =
+        tokio::time::timeout(STARTUP_TIMEOUT, start_turn(&mut server, &req, events))
+            .await
+            .map_err(|_| {
+                AgentError::timeout("codex", "App Server did not start the turn in time")
+            })??;
+    let mut answer = String::new();
+    let mut item_id = None;
+    loop {
+        let event = server.next_event().await?;
+        let Some(params) = event.get("params") else {
+            continue;
+        };
+        if params.get("threadId").and_then(Value::as_str) != Some(thread_id.as_str()) {
+            continue;
+        }
+        let id = params
+            .get("turnId")
+            .or_else(|| params.pointer("/turn/id"))
+            .and_then(Value::as_str);
+        if id != Some(turn_id.as_str()) {
+            continue;
+        }
+
+        match event.get("method").and_then(Value::as_str) {
+            Some("item/agentMessage/delta") => {
+                let Some(delta) = params.get("delta").and_then(Value::as_str) else {
+                    continue;
+                };
+                let incoming = params.get("itemId").and_then(Value::as_str);
+                if incoming != item_id.as_deref() {
+                    item_id = incoming.map(str::to_owned);
+                    answer.clear();
+                }
+                answer.push_str(delta);
+                let _ = events.send(AgentStreamEvent::AnswerDelta {
+                    text: answer.clone(),
+                });
+            }
+            Some("item/completed")
+                if params.pointer("/item/type").and_then(Value::as_str) == Some("agentMessage") =>
+            {
+                if let Some(text) = params.pointer("/item/text").and_then(Value::as_str) {
+                    if answer != text {
+                        answer = text.to_owned();
+                        let _ = events.send(AgentStreamEvent::AnswerDelta {
+                            text: answer.clone(),
+                        });
+                    }
+                }
+            }
+            Some("turn/completed") => {
+                match params.pointer("/turn/status").and_then(Value::as_str) {
+                    Some("completed") => {
+                        let _ = events.send(AgentStreamEvent::Completed {
+                            answer,
+                            session_id: Some(thread_id),
+                        });
+                        let _ = server.child.kill().await;
+                        return Ok(());
+                    }
+                    Some("interrupted") => {
+                        return Err(AgentError::cancelled("Codex turn was interrupted"))
+                    }
+                    _ => {
+                        let message = params
+                            .pointer("/turn/error/message")
+                            .and_then(Value::as_str)
+                            .unwrap_or("Codex turn did not complete successfully");
+                        return Err(AgentError::from_cli_message("codex", message));
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+async fn start_turn(
+    server: &mut AppServer,
+    req: &AgentTurnRequest,
+    events: &mpsc::UnboundedSender<AgentStreamEvent>,
+) -> Result<(String, String), AgentError> {
+    server.call(1, "initialize", json!({"clientInfo": {
+        "name": env!("CARGO_PKG_NAME"), "title":"Agent Kit", "version": env!("CARGO_PKG_VERSION")
+    }})).await?;
+    server.send(json!({"method":"initialized"})).await?;
+
+    let mut params =
+        json!({"cwd":req.working_dir, "approvalPolicy":"never", "sandbox":"workspace-write"});
+    if let Some(model) = &req.model {
+        params["model"] = json!(model);
+    }
+    let method = if let Some(session) = &req.session_id {
+        params["threadId"] = json!(session);
+        "thread/resume"
+    } else {
+        "thread/start"
+    };
+    let thread = server.call(2, method, params).await?;
+    let thread_id = thread
+        .pointer("/thread/id")
+        .and_then(Value::as_str)
+        .filter(|id| !id.is_empty())
+        .ok_or_else(|| upstream("App Server returned no thread ID"))?;
+    if req
+        .session_id
+        .as_deref()
+        .is_some_and(|session| session != thread_id)
+    {
+        return Err(upstream(
+            "Codex returned a different session than requested",
+        ));
+    }
+    let _ = events.send(AgentStreamEvent::SessionStarted {
+        session_id: thread_id.to_string(),
+    });
+
+    let prompt = if req.system_context.is_empty() {
+        req.prompt.clone()
+    } else {
+        format!("{}\n\nUser request:\n{}", req.system_context, req.prompt)
+    };
+    let mut params = json!({"threadId": thread_id, "input":[{"type":"text","text":prompt}], "cwd":req.working_dir });
+    if let Some(effort) = req.effort.as_deref().filter(|effort| *effort != "default") {
+        params["effort"] = json!(effort);
+    }
+    let turn = server.call(3, "turn/start", params).await?;
+    let turn_id = turn
+        .pointer("/turn/id")
+        .and_then(Value::as_str)
+        .ok_or_else(|| upstream("App Server returned no turn ID"))?;
+    Ok((thread_id.to_string(), turn_id.to_string()))
+}
+
+fn upstream(message: impl Into<String>) -> AgentError {
+    AgentError::upstream("codex", message)
+}
+
+fn io_error(error: io::Error) -> AgentError {
+    upstream(error.to_string())
+}

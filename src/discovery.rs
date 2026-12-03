@@ -1,8 +1,9 @@
 use crate::protocol::{
     supported_effort, Failure, ModelEntry, ModelList, Provider, ProviderEntry, ProviderList,
-    ProviderStatus, ProviderStatuses, QuotaEntry, QuotaReport, QuotaWindow,
+    ProviderStatus, ProviderStatuses, QuotaReport,
 };
 use agent_kit::providers::{get_provider, provider::AgentProvider, types::AgentProviderConfig};
+use chrono::Utc;
 use clap::ValueEnum;
 use futures_util::future::try_join_all;
 
@@ -67,41 +68,14 @@ pub async fn list_models(provider: Provider) -> Result<ModelList, Failure> {
 }
 
 pub async fn show_quota(provider: Provider) -> Result<QuotaReport, Failure> {
-    let readings = adapter_for(provider)?
+    let items = adapter_for(provider)?
         .read_quota()
         .await
         .map_err(|error| Failure::provider(error, false))?;
-    let quotas: Vec<_> = readings
-        .into_iter()
-        .map(|reading| {
-            let snapshot = reading.snapshot;
-            QuotaEntry {
-                name: reading.name,
-                available: snapshot.available,
-                source: snapshot.source,
-                status: snapshot.status,
-                remaining_percent: snapshot.remaining_percent,
-                reset_at: snapshot.reset_at,
-                windows: snapshot
-                    .windows
-                    .into_iter()
-                    .map(|window| QuotaWindow {
-                        id: window.id,
-                        name: window.label,
-                        remaining_percent: window.remaining_percent,
-                        status: window.status,
-                        reset_at: window.reset_at,
-                    })
-                    .collect(),
-                usage: snapshot.usage,
-                summary: snapshot.summary,
-                updated_at: snapshot.updated_at,
-            }
-        })
-        .collect();
     Ok(QuotaReport {
         provider_id: provider,
-        available: quotas.iter().any(|entry| entry.available),
-        quotas,
+        available: !items.is_empty(),
+        checked_at: Utc::now(),
+        items,
     })
 }

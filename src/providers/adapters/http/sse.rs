@@ -1,33 +1,48 @@
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct SseEvent {
+pub(in crate::providers::adapters) struct SseEvent {
     pub event: Option<String>,
     pub data: String,
 }
 
 /// Incremental UTF-8 Server-Sent Events (SSE) frame decoder.
 #[derive(Default)]
-pub(super) struct SseDecoder {
-    buffer: String,
+pub(in crate::providers::adapters) struct SseDecoder {
+    buffer: Vec<u8>,
+    scan: usize,
+    line_start: usize,
 }
 
 impl SseDecoder {
-    pub(super) fn push(&mut self, chunk: &[u8]) -> Vec<SseEvent> {
-        let text = String::from_utf8_lossy(chunk).replace("\r\n", "\n");
-        self.buffer.push_str(&text);
+    pub(in crate::providers::adapters) fn push(&mut self, chunk: &[u8]) -> Vec<SseEvent> {
+        self.buffer.extend_from_slice(chunk);
         let mut events = Vec::new();
-        while let Some(sep) = self.buffer.find("\n\n") {
-            let raw_block = self.buffer[..sep].to_string();
-            self.buffer.drain(..sep + 2);
-            if let Some(ev) = parse_block(&raw_block) {
-                events.push(ev);
+        let mut frame_start = 0;
+        for (offset, &byte) in self.buffer[self.scan..].iter().enumerate() {
+            if byte == b'\n' {
+                let end = self.scan + offset;
+                let line = &self.buffer[self.line_start..end];
+                if line.is_empty() || line == b"\r" {
+                    if let Some(event) = parse_block(&String::from_utf8_lossy(
+                        &self.buffer[frame_start..self.line_start],
+                    )) {
+                        events.push(event);
+                    }
+                    frame_start = end + 1;
+                }
+                self.line_start = end + 1;
             }
         }
+        self.buffer.drain(..frame_start);
+        self.line_start -= frame_start;
+        self.scan = self.buffer.len();
         events
     }
 
     pub(super) fn finish(&mut self) -> Vec<SseEvent> {
-        let rem = std::mem::take(&mut self.buffer);
-        parse_block(&rem).into_iter().collect()
+        let rem = std::mem::take(self);
+        parse_block(&String::from_utf8_lossy(&rem.buffer))
+            .into_iter()
+            .collect()
     }
 }
 
@@ -70,5 +85,15 @@ mod tests {
         assert_eq!(part2[0].data, "{\"type\":\"text_delta\"}");
         assert_eq!(part2[1].event, None);
         assert_eq!(part2[1].data, "[DONE]");
+    }
+
+    #[test]
+    fn decodes_utf8_and_crlf_split_across_transport_chunks() {
+        let mut decoder = SseDecoder::default();
+        assert!(decoder.push(b"data: ch\xc3").is_empty());
+        assert!(decoder.push(b"\xa0o\r\n\r").is_empty());
+        let frames = decoder.push(b"\ndata: next\n\n");
+        assert_eq!(frames[0].data, "chào");
+        assert_eq!(frames[1].data, "next");
     }
 }

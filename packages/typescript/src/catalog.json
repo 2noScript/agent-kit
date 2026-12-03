@@ -372,6 +372,40 @@
       "tomlFields": {}
     },
     {
+      "id": "agy",
+      "displayName": "Antigravity CLI",
+      "category": "cli",
+      "configKey": "mcpServers",
+      "format": "json",
+      "configPaths": {
+        "macos": {
+          "base": "home",
+          "path": ".gemini/config/mcp_config.json"
+        },
+        "windows": {
+          "base": "home",
+          "path": ".gemini/config/mcp_config.json"
+        },
+        "linux": {
+          "base": "home",
+          "path": ".gemini/config/mcp_config.json"
+        }
+      },
+      "detectPaths": [
+        {
+          "base": "home",
+          "path": ".gemini/antigravity-cli"
+        },
+        {
+          "base": "home",
+          "path": ".gemini/config/mcp_config.json"
+        }
+      ],
+      "remoteUrlKey": "serverUrl",
+      "remoteFields": {},
+      "tomlFields": {}
+    },
+    {
       "id": "opencode",
       "displayName": "OpenCode",
       "category": "cli",

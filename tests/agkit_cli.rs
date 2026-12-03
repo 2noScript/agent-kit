@@ -2,10 +2,11 @@
 
 use std::{
     fs,
-    io::Write,
+    io::{Read, Write},
     os::unix::fs::{symlink, PermissionsExt},
     path::{Path, PathBuf},
     process::{Child, Command, Output, Stdio},
+    sync::mpsc,
     thread,
     time::{Duration, Instant},
 };
@@ -235,6 +236,66 @@ fn selects_json_output_with_a_global_flag_and_keeps_errors_separate() {
 }
 
 #[test]
+fn stream_prints_before_the_provider_finishes_without_repeating_the_final_answer() {
+    let f = Fixture::new();
+    for (provider, json_output) in [("agy", false), ("codex", false), ("codex", true)] {
+        let gate = f.root.join(format!("stream-gate-{provider}-{json_output}"));
+        let mut command = if json_output {
+            f.json_command()
+        } else {
+            f.command()
+        };
+        let mut child = command
+            .args(["chat", "--stream", "-p", provider, "-m", "model-a", "hello"])
+            .env("AGKIT_FIXTURE_MODE", "stream")
+            .env("AGKIT_STREAM_GATE", &gate)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut stdout = child.stdout.take().unwrap();
+        let expected = if json_output {
+            "{\"type\":\"answer_delta\",\"text\":\"Xin chào\"}\n"
+        } else {
+            "Xin chào"
+        };
+        let (send, receive) = mpsc::channel();
+        let reader = thread::spawn(move || {
+            let mut first = vec![0u8; expected.len()];
+            stdout.read_exact(&mut first).unwrap();
+            send.send(first).unwrap();
+            let mut rest = String::new();
+            stdout.read_to_string(&mut rest).unwrap();
+            rest
+        });
+        let first = receive.recv_timeout(Duration::from_secs(4));
+        let waiting = child.try_wait().unwrap().is_none();
+        fs::write(&gate, "continue").unwrap();
+        let output = child.wait_with_output().unwrap();
+        assert!(output.status.success(), "{output:?}");
+        assert!(waiting);
+        assert_eq!(first.unwrap(), expected.as_bytes());
+        let rest = reader.join().unwrap();
+        if json_output {
+            let events: Vec<Value> = rest
+                .lines()
+                .map(|line| serde_json::from_str(line).unwrap())
+                .collect();
+            assert_eq!(events.len(), 2);
+            assert_eq!(
+                events[0],
+                json!({"type":"answer_delta","text":"Xin chào bạn"})
+            );
+            assert_eq!(events[1]["type"], "completed");
+            assert_eq!(events[1]["answer"], "Xin chào bạn");
+        } else {
+            let session = rest.strip_prefix(" bạn\n\nSession ID: ").unwrap();
+            assert!(Uuid::parse_str(session.trim()).is_ok());
+        }
+    }
+}
+
+#[test]
 fn lists_supported_providers_with_short_and_mixed_commands() {
     let f = Fixture::new();
     for args in [
@@ -331,9 +392,78 @@ fn lists_selectable_models_and_preserves_provider_errors() {
     );
     assert_eq!(turn["answer"], "OpenCode answer");
     let audit = f.audit();
-    assert_eq!(audit[0].2, model);
-    assert_eq!(audit[1].2, model);
+    assert_eq!(audit[0].2, "opencode/model-x#medium");
+    assert_eq!(audit[1].2, "opencode/model-x#medium");
     assert_eq!(audit[2].2, "opencode/model-x#medium");
+}
+
+#[test]
+fn chat_defaults_to_the_lowest_supported_effort_for_the_selected_model() {
+    let f = Fixture::new();
+    let calls = f.root.join("effort-calls.txt");
+    for (provider, model, effort) in [
+        ("codex", "model-a", None),
+        ("codex", "model-a", Some("high")),
+        ("codex", "model-a", Some("default")),
+        ("agy", "model-a", None),
+        ("agy", "model-a", Some("default")),
+        ("opencode", "model-x", None),
+        ("opencode", "model-x#high", None),
+        ("opencode", "model-free", None),
+    ] {
+        let mut cmd = f.json_command();
+        cmd.args(["chat", "-p", provider, "-m", model]);
+        if let Some(effort) = effort {
+            cmd.args(["--effort", effort]);
+        }
+        let output = cmd
+            .arg("hello")
+            .env("AGKIT_FIXTURE_MODE", "effort_catalog")
+            .env("AGKIT_PROVIDER_CALLS", &calls)
+            .output()
+            .unwrap();
+        terminal(output, true);
+    }
+
+    let log = fs::read_to_string(calls).unwrap();
+    let codex: Vec<_> = log
+        .lines()
+        .filter(|line| line.starts_with("codex exec "))
+        .collect();
+    assert!(codex[0].contains(r#"model_reasoning_effort="minimal""#));
+    assert!(codex[1].contains(r#"model_reasoning_effort="high""#));
+    assert!(!codex[2].contains("model_reasoning_effort"));
+    assert_eq!(
+        log.lines()
+            .filter(|line| *line == "codex debug models")
+            .count(),
+        1
+    );
+    assert_eq!(log.lines().filter(|line| *line == "agy models").count(), 2);
+    assert_eq!(
+        log.lines()
+            .filter(|line| *line == "opencode api GET /api/model")
+            .count(),
+        2
+    );
+    let models: Vec<_> = f
+        .audit()
+        .into_iter()
+        .map(|(_, _, model, _)| model)
+        .collect();
+    assert_eq!(
+        models,
+        [
+            "model-a",
+            "model-a",
+            "model-a",
+            "model-a-low",
+            "model-a-medium",
+            "opencode/model-x#none",
+            "opencode/model-x#high",
+            "opencode/model-free"
+        ]
+    );
 }
 
 #[test]
@@ -551,49 +681,92 @@ fn quota_show_reads_only_native_quota_or_usage() {
             .env("AGKIT_FIXTURE_MODE", mode)
             .output()
             .unwrap();
-        read_json(output, code)
+        let result = read_json(output, code);
+        if code == 0 {
+            let checked_at = result["checkedAt"].as_str().unwrap();
+            assert!(checked_at.ends_with('Z'));
+            chrono::DateTime::parse_from_rfc3339(checked_at).unwrap();
+            assert_eq!(result.as_object().unwrap().len(), 4);
+        }
+        result
     };
 
     let agy = read(&["quota", "show", "--provider", "agy"], "", 0);
     assert_eq!(agy["providerId"], "agy");
     assert_eq!(agy["available"], true);
-    let groups = agy["quotas"].as_array().unwrap();
-    assert_eq!(groups.len(), 2);
-    assert_eq!(groups[0]["name"], "Gemini");
-    assert_eq!(groups[0]["windows"][0]["name"], "5h");
-    assert_eq!(groups[0]["windows"][0]["remainingPercent"], 42.0);
-    assert_eq!(groups[1]["name"], "Other models");
-    assert_eq!(groups[1]["remainingPercent"], 75.0);
+    let items = agy["items"].as_array().unwrap();
+    assert_eq!(items.len(), 2);
+    assert_eq!(items[0]["id"], "gemini/5h");
+    assert_eq!(items[0]["name"], "Gemini / 5h");
+    assert_eq!(items[0]["remainingPercent"], 42.0);
+    assert_eq!(items[0]["resetAt"], "2026-01-01T00:00:00Z");
+    assert_eq!(items[1]["id"], "third-party/5h");
+    assert_eq!(items[1]["remainingPercent"], 75.0);
 
-    let text = f
-        .command()
-        .args(["q", "s", "-p", "agy"])
-        .env("AGKIT_PROVIDER_CALLS", &calls)
-        .output()
-        .unwrap();
-    assert!(text.status.success(), "{text:?}");
-    let text = String::from_utf8(text.stdout).unwrap();
-    assert!(text.contains("Gemini"));
-    assert!(text.contains("WINDOW ID"));
-    assert!(text.contains("42.0%"));
+    for (provider, cell) in [("agy", "42%"), ("codex", "0%"), ("opencode", "0.012")] {
+        let output = f
+            .command()
+            .args(["q", "s", "-p", provider])
+            .env("AGKIT_PROVIDER_CALLS", &calls)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        let text = String::from_utf8(output.stdout).unwrap();
+        assert_eq!(
+            text.lines()
+                .nth(1)
+                .unwrap()
+                .split_whitespace()
+                .collect::<Vec<_>>(),
+            [
+                "ID",
+                "NAME",
+                "KIND",
+                "REMAINING",
+                "RESET",
+                "AT",
+                "STATUS",
+                "INPUT",
+                "OUTPUT",
+                "TOKENS",
+                "COST",
+                "USD"
+            ]
+        );
+        assert!(text.split_whitespace().any(|value| value == cell));
+        assert!(text.split_whitespace().any(|value| value == "none"));
+    }
 
     let codex = read(&["q", "s", "-p", "codex"], "", 0);
     assert_eq!(codex["providerId"], "codex");
-    assert_eq!(codex["quotas"][0]["source"], "provider_api");
-    assert_eq!(codex["quotas"][0]["remainingPercent"], 80.0);
+    assert_eq!(
+        codex["items"][0],
+        json!({
+            "id":"5h", "name":"5 hours", "kind":"quota", "source":"provider_api",
+            "periodSeconds":18000, "remainingPercent":80.0, "resetAt":"2026-01-01T00:00:00Z",
+            "status":"ok", "inputTokens":null, "outputTokens":null, "usedTokens":null, "totalCostUsd":null
+        })
+    );
+    assert_eq!(codex["items"][1]["id"], "7d");
+    assert_eq!(codex["items"][1]["remainingPercent"], 0.0);
+    assert_eq!(codex["items"][1]["status"], "exhausted");
+    assert!(codex["items"][1]["resetAt"].is_null());
 
     let opencode = read(&["q", "s", "-p", "opencode"], "", 0);
     assert_eq!(opencode["providerId"], "opencode");
     assert_eq!(opencode["available"], true);
-    assert_eq!(opencode["quotas"][0]["source"], "local_usage");
-    assert_eq!(opencode["quotas"][0]["usage"]["usedTokens"], 200);
-    assert!(opencode["quotas"][0]["remainingPercent"].is_null());
+    assert_eq!(
+        opencode["items"],
+        json!([{
+            "id":"usage/1d", "name":"1-day usage", "kind":"usage", "source":"local_usage",
+            "periodSeconds":86400, "remainingPercent":null, "resetAt":null, "status":null,
+            "inputTokens":150, "outputTokens":50, "usedTokens":200, "totalCostUsd":0.012
+        }])
+    );
 
     let empty = read(&["q", "s", "-p", "agy"], "quota_empty", 0);
-    assert_eq!(
-        empty,
-        json!({"providerId":"agy","available":false,"quotas":[]})
-    );
+    assert_eq!(empty["available"], false);
+    assert_eq!(empty["items"], json!([]));
     let error = read(&["q", "s", "-p", "agy"], "quota_error", 1);
     assert_eq!(error["type"], "failed");
     assert_eq!(error["code"], "authentication");
@@ -605,11 +778,378 @@ fn quota_show_reads_only_native_quota_or_usage() {
             "agy -p /quota --output-format json\n",
             "codex app-server --listen stdio://\n",
             "opencode stats --json --models --days 1\n",
+            "codex app-server --listen stdio://\n",
+            "opencode stats --json --models --days 1\n",
             "agy -p /quota --output-format json\n",
             "agy -p /quota --output-format json\n",
         )
     );
     assert!(!f.root.join("data").exists());
+}
+
+#[test]
+fn quota_show_distinguishes_missing_values_from_zero_and_execution_errors() {
+    let f = Fixture::new();
+    let read = |provider, mode, code| {
+        let output = f
+            .json_command()
+            .args(["q", "s", "-p", provider])
+            .env("AGKIT_FIXTURE_MODE", mode)
+            .output()
+            .unwrap();
+        read_json(output, code)
+    };
+    let partial = read("opencode", "quota_partial", 0);
+    let usage = &partial["items"][0];
+    assert_eq!(partial["available"], true);
+    assert_eq!(usage["inputTokens"], 0);
+    assert_eq!(usage["totalCostUsd"], 0.0);
+    assert!(usage["outputTokens"].is_null());
+    assert!(usage["usedTokens"].is_null());
+
+    let empty = read("opencode", "quota_empty", 0);
+    assert_eq!(empty["available"], false);
+    assert_eq!(empty["items"], json!([]));
+    let output = f
+        .command()
+        .args(["q", "s", "-p", "opencode"])
+        .env("AGKIT_FIXTURE_MODE", "quota_empty")
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let text = String::from_utf8(output.stdout).unwrap();
+    assert!(text.lines().nth(1).unwrap().starts_with("ID  NAME"));
+    assert!(text.contains("No quota or usage data available."));
+
+    let reached = read("codex", "quota_reached", 0);
+    assert_eq!(reached["items"][0]["id"], "account");
+    assert_eq!(reached["items"][0]["status"], "exhausted");
+    assert!(reached["items"][0]["remainingPercent"].is_null());
+    let error = read("codex", "quota_error", 1);
+    assert_eq!(error["type"], "failed");
+    assert_eq!(error["code"], "authentication");
+}
+
+fn mcp_input(f: &Fixture, args: &[&str], input: &str) -> Output {
+    let mut child = f
+        .json_command()
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(input.as_bytes())
+        .unwrap();
+    child.wait_with_output().unwrap()
+}
+
+#[test]
+fn mcp_installs_from_file_and_stdin_and_preserves_config_until_replace() {
+    let f = Fixture::new();
+    let config = f.root.join(".config/opencode/opencode.json");
+    fs::create_dir_all(config.parent().unwrap()).unwrap();
+    fs::write(
+        &config,
+        r#"{"theme":"system","mcp":{"other":{"url":"https://other.example/mcp"}}}"#,
+    )
+    .unwrap();
+    let file = f.root.join(".mcp.json");
+    let first = json!({"mcpServers": {"my-app": {
+        "url":"https://server.example/mcp", "headers":{"Authorization":"fixture-secret"}
+    }}})
+    .to_string();
+    fs::write(&file, &first).unwrap();
+
+    let targets = read_json(f.json_command().args(["mcp", "list"]).output().unwrap(), 0);
+    assert_eq!(targets["targets"].as_array().unwrap().len(), 16);
+    assert!(targets["targets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|target| target
+            == &json!({
+                "id":"opencode", "name":"OpenCode", "category":"cli", "detected":true
+            })));
+
+    let output = f
+        .json_command()
+        .args(["mcp", "install", "--target", "opencode", "--file"])
+        .arg(&file)
+        .output()
+        .unwrap();
+    assert_eq!(
+        read_json(output, 0),
+        json!({
+            "targetId":"opencode", "installed":["my-app"], "overwritten":[], "unchanged":[]
+        })
+    );
+    let status = f
+        .json_command()
+        .args(["mc", "s", "-t", "opencode", "-n", "my-app"])
+        .output()
+        .unwrap();
+    assert_eq!(
+        read_json(status, 0),
+        json!({"targetId":"opencode","name":"my-app","configured":true})
+    );
+
+    let saved = fs::read_to_string(&config).unwrap();
+    let reread = mcp_input(&f, &["mc", "i", "-t", "opencode", "--json-input"], &first);
+    assert!(reread.stderr.is_empty());
+    assert_eq!(read_json(reread, 0)["unchanged"], json!(["my-app"]));
+    assert_eq!(fs::read_to_string(&config).unwrap(), saved);
+
+    let replacement = json!({"mcpServers": {
+        "my-app":{"command":"node", "args":["server path.js"], "env":{"KEY":"fixture-secret"}},
+        "new":{"url":"http://127.0.0.1:4100/mcp"}
+    }})
+    .to_string();
+    let output = mcp_input(&f, &["mc", "i", "-t", "opencode", "-f", "-"], &replacement);
+    assert_eq!(read_json(output, 1)["code"], "mcp_server_conflict");
+    assert_eq!(fs::read_to_string(&config).unwrap(), saved);
+
+    let output = mcp_input(
+        &f,
+        &["mc", "i", "-t", "opencode", "-f", "-", "--replace"],
+        &replacement,
+    );
+    assert_eq!(
+        read_json(output, 0),
+        json!({
+            "targetId":"opencode", "installed":["new"], "overwritten":["my-app"], "unchanged":[]
+        })
+    );
+    let native: Value = serde_json::from_slice(&fs::read(&config).unwrap()).unwrap();
+    assert_eq!(native["theme"], "system");
+    assert_eq!(native["mcp"]["other"]["url"], "https://other.example/mcp");
+    assert_eq!(
+        native["mcp"]["my-app"]["command"],
+        json!(["node", "server path.js"])
+    );
+    assert_eq!(
+        native["mcp"]["my-app"]["environment"]["KEY"],
+        "fixture-secret"
+    );
+
+    for removed in [true, false] {
+        let output = f
+            .json_command()
+            .args(["mc", "r", "-t", "opencode", "-n", "my-app"])
+            .output()
+            .unwrap();
+        assert_eq!(
+            read_json(output, 0),
+            json!({"targetId":"opencode","name":"my-app","removed":removed})
+        );
+    }
+}
+
+#[test]
+fn mcp_setup_rejects_invalid_input_and_refuses_to_overwrite_unreadable_config() {
+    let f = Fixture::new();
+    let args = ["mc", "i", "-t", "opencode", "--json-input"];
+    for input in [
+        "{",
+        r#"{"mcpServers":{"x":{"url":"wrong"}}}"#,
+        r#"{"mcpServers":{"x":{"url":"https://example.test/mcp"}," x ":{"command":"node"}}}"#,
+    ] {
+        assert_eq!(
+            read_json(mcp_input(&f, &args, input), 1)["code"],
+            "invalid_request"
+        );
+    }
+    let output = f
+        .json_command()
+        .args(["mc", "i", "-t", "opencode"])
+        .output()
+        .unwrap();
+    assert_eq!(read_json(output, 1)["code"], "invalid_request");
+    let output = f
+        .json_command()
+        .args(["mc", "i", "-t", "unknown-target"])
+        .output()
+        .unwrap();
+    assert_eq!(
+        read_json(output, 1)["message"],
+        "Unknown MCP target: unknown-target"
+    );
+    let output = f
+        .json_command()
+        .args(args)
+        .args(["-f", "-"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    assert!(output.stdout.is_empty());
+    assert!(!f.root.join(".config").exists());
+
+    let config = f.root.join(".config/opencode/opencode.json");
+    fs::create_dir_all(config.parent().unwrap()).unwrap();
+    let input = r#"{"mcpServers":{"x":{"url":"https://example.test/mcp"}}}"#;
+    for malformed in [
+        r#"{"mcp": {"x":"unfinished}"#,
+        r#"{"mcp": ["not a registry"]}"#,
+        r#"{"mcp": {}, "mcp": {}}"#,
+    ] {
+        fs::write(&config, malformed).unwrap();
+        let output = mcp_input(&f, &args, input);
+        assert_eq!(read_json(output, 1)["code"], "mcp_config_invalid");
+        let output = f
+            .json_command()
+            .args(["mc", "r", "-t", "opencode", "-n", "x"])
+            .output()
+            .unwrap();
+        assert_eq!(read_json(output, 1)["code"], "mcp_config_invalid");
+        assert_eq!(fs::read_to_string(&config).unwrap(), malformed);
+    }
+}
+
+#[test]
+fn mcp_uses_separate_configs_for_agy_and_antigravity_editor() {
+    let f = Fixture::new();
+    let editor = f.root.join(".gemini/antigravity/mcp_config.json");
+    let existing = r#"{"mcpServers":{"fixture":{"serverUrl":"https://editor.test/mcp"}}}"#;
+    fs::create_dir_all(editor.parent().unwrap()).unwrap();
+    fs::write(&editor, existing).unwrap();
+
+    let run = |args: &[&str]| read_json(f.json_command().args(args).output().unwrap(), 0);
+    assert_eq!(
+        run(&["mc", "s", "-t", "antigravity", "-n", "fixture"])["configured"],
+        true
+    );
+    assert_eq!(
+        run(&["mc", "s", "-t", "agy", "-n", "fixture"])["configured"],
+        false
+    );
+    let input = r#"{"mcpServers":{"fixture":{"url":"https://cli.test/mcp"}}}"#;
+    let output = mcp_input(&f, &["mc", "i", "-t", "agy", "--json-input"], input);
+    assert_eq!(read_json(output, 0)["targetId"], "agy");
+    let path = f.root.join(".gemini/config/mcp_config.json");
+    let native: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+    assert_eq!(
+        native["mcpServers"]["fixture"]["serverUrl"],
+        "https://cli.test/mcp"
+    );
+    assert_eq!(
+        run(&["mc", "s", "-t", "agy", "-n", "fixture"])["configured"],
+        true
+    );
+    assert_eq!(
+        run(&["mc", "r", "-t", "agy", "-n", "fixture"])["removed"],
+        true
+    );
+    assert_eq!(fs::read_to_string(editor).unwrap(), existing);
+}
+
+#[test]
+fn mcp_keeps_existing_jsonc_comments_and_unrelated_properties() {
+    let f = Fixture::new();
+    let config = f.root.join(".config/opencode/opencode.json");
+    fs::create_dir_all(config.parent().unwrap()).unwrap();
+    fs::write(&config, "{\n  // keep this comment\n  \"theme\": \"system\",\n  \"mcp\": {\n    \"other\": {\"url\": \"https://other.example/mcp\"},\n  },\n}\n").unwrap();
+    let output = mcp_input(
+        &f,
+        &["mc", "i", "-t", "opencode", "--json-input"],
+        r#"{"mcpServers":{"my-app":{"url":"https://server.example/mcp"}}}"#,
+    );
+    assert_eq!(read_json(output, 0)["installed"], json!(["my-app"]));
+    let output = f
+        .json_command()
+        .args(["mc", "r", "-t", "opencode", "-n", "my-app"])
+        .output()
+        .unwrap();
+    assert_eq!(read_json(output, 0)["removed"], true);
+    let saved = fs::read_to_string(&config).unwrap();
+    assert!(saved.contains("// keep this comment\n  \"theme\": \"system\","));
+    assert!(saved.contains("\"other\": {\"url\": \"https://other.example/mcp\"}"));
+}
+
+#[test]
+fn mcp_edits_toml_and_yaml_and_serializes_concurrent_installs() {
+    let f = Fixture::new();
+    let codex_path = f.root.join(".codex/config.toml");
+    fs::create_dir_all(codex_path.parent().unwrap()).unwrap();
+    fs::write(&codex_path, "# keep this\nmodel = 'some-model'\n").unwrap();
+    let install = |name: &str| {
+        let path = f.root.join(format!("{name}.json"));
+        fs::write(
+            &path,
+            json!({"mcpServers": {(name): {
+                "url":"https://example.test/mcp", "headers":{"X.Test":"keep-in-config"}
+            }}})
+            .to_string(),
+        )
+        .unwrap();
+        f.json_command()
+            .args(["mc", "i", "-t", "codex", "-f"])
+            .arg(path)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap()
+    };
+    let first = install("my.app");
+    let second = install("another");
+    assert_eq!(
+        read_json(first.wait_with_output().unwrap(), 0)["installed"],
+        json!(["my.app"])
+    );
+    assert_eq!(
+        read_json(second.wait_with_output().unwrap(), 0)["installed"],
+        json!(["another"])
+    );
+    let native = fs::read_to_string(&codex_path).unwrap();
+    assert!(native.contains("# keep this\nmodel = 'some-model'"));
+    for name in ["my.app", "another"] {
+        let output = f
+            .json_command()
+            .args(["mcp", "status", "-t", "codex", "-n", name])
+            .output()
+            .unwrap();
+        assert_eq!(read_json(output, 0)["configured"], true);
+    }
+    assert!(native.contains("\"X.Test\""));
+
+    let xdg = f.root.join("xdg");
+    let yaml = xdg.join("goose/config.yaml");
+    fs::create_dir_all(yaml.parent().unwrap()).unwrap();
+    fs::write(&yaml, "# existing settings\nmodel: fixture\nextensions:\n  local:\n    name: local\n    type: stdio\n    cmd: node\n").unwrap();
+    let file = f.root.join("goose.json");
+    fs::write(
+        &file,
+        r#"{"mcpServers":{"my-app":{"command":"node","args":["server path.js"]}}}"#,
+    )
+    .unwrap();
+    let run = |args: &[&str]| {
+        f.json_command()
+            .env("XDG_CONFIG_HOME", &xdg)
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let args = ["mc", "i", "-t", "goose", "-f", file.to_str().unwrap()];
+    assert_eq!(read_json(run(&args), 0)["installed"], json!(["my-app"]));
+    assert_eq!(read_json(run(&args), 0)["unchanged"], json!(["my-app"]));
+    let contents = fs::read_to_string(&yaml).unwrap();
+    assert!(contents.contains("# existing settings\nmodel: fixture"));
+    assert!(contents.contains("  local:"));
+    assert_eq!(
+        read_json(run(&["mc", "s", "-t", "goose", "-n", "my-app"]), 0)["configured"],
+        true
+    );
+    assert_eq!(
+        read_json(run(&["mc", "r", "-t", "goose", "-n", "my-app"]), 0)["removed"],
+        true
+    );
+    assert_eq!(
+        read_json(run(&["mc", "s", "-t", "goose", "-n", "local"]), 0)["configured"],
+        true
+    );
 }
 
 #[test]
@@ -627,6 +1167,10 @@ fn advertises_short_commands_at_each_level() {
             ("agkit providers login", "agkit p log"),
             ("agkit models list", "agkit m l"),
             ("agkit quota show", "agkit q s"),
+            ("agkit mcp list", "agkit mc l"),
+            ("agkit mcp status", "agkit mc s"),
+            ("agkit mcp install", "agkit mc i"),
+            ("agkit mcp remove", "agkit mc r"),
             ("agkit sessions list", "agkit s l"),
             ("agkit sessions history", "agkit s hist"),
         ] {

@@ -1,6 +1,6 @@
 mod protocols;
 mod quota;
-mod sse;
+pub(in crate::providers::adapters) mod sse;
 
 use futures_util::future::BoxFuture;
 use futures_util::StreamExt;

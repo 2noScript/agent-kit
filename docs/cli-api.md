@@ -22,27 +22,40 @@ agkit [cờ chung] [nhóm] <lệnh> [cờ của lệnh] [đối số]
 
 Khi thêm lệnh, cập nhật cú pháp đầy đủ và rút gọn trong tài liệu này. Kiểm tra hai cách gọi cho kết quả tương đương và tên ngắn xuất hiện trong `--help` ở đúng cấp.
 
+## Tích hợp từ các package ngôn ngữ
+
+Các package TypeScript và Python gọi binary `agkit` để dùng API CLI. Package đóng gói đầu vào, gọi tiến trình và đọc kết quả. Rust xử lý catalog, adapter, phiên chat và cấu hình MCP.
+
+- Gửi một đối tượng JSON của `chat` qua stdin rồi đóng stdin. Với `--json`, đọc từng sự kiện JSONL và kết thúc lượt ở `completed` hoặc `failed`.
+- Với API tra cứu, đọc một đối tượng JSON từ stdout khi dùng `--json`. Với `mcp install --json-input`, gửi một đối tượng cấu hình qua stdin. Dùng mã thoát để nhận biết kết quả thực thi.
+- [ ] Chuyển các package sang gọi `agkit` qua hợp đồng CLI, giữ chữ ký API SDK trong quá trình chuyển đổi.
+- [ ] Sau khi các package đã lấy dữ liệu qua `agkit`, để `specs/catalog.json` là file catalog duy nhất trong mã nguồn. Bản build Rust nhúng trực tiếp file này. Bỏ các bản sao catalog và bước đồng bộ sau khi các package đã chuyển xong.
+
 ## Lệnh
 
 ☑ Đã triển khai và kiểm thử. ☐ Đang chờ triển khai hoặc kiểm thử.
 
 | Trạng thái | Lệnh đầy đủ | Dạng ngắn | Kết quả hoặc hành vi |
 | --- | --- | --- | --- |
-| ☑ | `agkit chat --provider <provider> --model <model> <prompt>` | `agkit c -p <provider> -m <model> <prompt>` | Chạy một lượt. In câu trả lời và ID phiên, hoặc stream JSONL với `--json`. Cả hai tên lệnh cũng nhận JSON qua stdin khi chỉ truyền cờ chung. |
+| ☑ | `agkit chat --provider <provider> --model <model> [--stream] <prompt>` | `agkit c -p <provider> -m <model> [--stream] <prompt>` | Chạy một lượt. `--stream` nhận từng đoạn văn bản từ provider. `--json` xuất sự kiện JSONL. Cả hai tên lệnh cũng nhận JSON qua stdin. |
 | ☑ | `agkit providers list` | `agkit p l` | `{ providers }`. Mỗi provider có `providerId` và `name`. |
 | ☑ | `agkit models list --provider <provider>` | `agkit m l -p <provider>` | `{ providerId, models }`. Mỗi model có `id`, `name` và `effortLevels`. |
 | ☑ | `agkit sessions list [--limit <n>] [--cursor <cursor>]` | `agkit s l` | `{ sessions, nextCursor }`. Mỗi phiên có `sessionId`, `createdAtMs` và `updatedAtMs`. |
 | ☑ | `agkit sessions history --session-id <id> [--limit <n>] [--before-sequence <n>]` | `agkit s hist --session-id <id>` | `{ sessionId, turns, nextBeforeSequence }` với các lượt đã kết thúc. |
 | ☑ | `agkit providers status [-p <provider>]` | `agkit p s [-p <provider>]` | `{ providers }` với trạng thái cài đặt và đăng nhập. |
 | ☑ | `agkit providers login -p <provider> [--yes]` | `agkit p log -p <provider> [-y]` | Mở luồng đăng nhập tương tác của CLI gốc. Hỏi xác nhận nếu có thể ghi đè thông tin xác thực. |
-| ☑ | `agkit quota show -p <provider>` | `agkit q s -p <provider>` | `{ providerId, available, quotas }` với quota hoặc số liệu sử dụng. |
+| ☑ | `agkit quota show -p <provider>` | `agkit q s -p <provider>` | `{ providerId, available, checkedAt, items }`. Mỗi dòng quota hoặc số liệu sử dụng có cùng bộ trường. |
+| ☑ | `agkit mcp list` | `agkit mc l` | `{ targets }` với danh sách client MCP hỗ trợ và trạng thái phát hiện trên máy. |
+| ☑ | `agkit mcp status --target <id> --name <name>` | `agkit mc s -t <id> -n <name>` | `{ targetId, name, configured }` với trạng thái đăng ký trong cấu hình của client. |
+| ☑ | `agkit mcp install --target <id> [--file <path> \| --json-input] [--replace]` | `agkit mc i -t <id> [-f <path> \| --json-input] [--replace]` | Nhập một server tương tác hoặc đọc cấu hình qua file hay stdin. Kết quả gồm `{ targetId, installed, overwritten, unchanged }`. |
+| ☑ | `agkit mcp remove --target <id> --name <name>` | `agkit mc r -t <id> -n <name>` | `{ targetId, name, removed }` sau khi gỡ server khỏi cấu hình client. |
 | ☑ | `agkit --help` | `agkit -h` | Hiện trợ giúp chung và danh sách tên đầy đủ, tên ngắn của các lệnh. Có thể dùng `agkit help`. |
 | ☑ | `agkit <lệnh> --help` | `agkit <lệnh> -h` | Hiện cú pháp và các cờ của lệnh, ví dụ `agkit chat --help`. |
 | ☑ | `agkit --version` | `agkit -v` | In phiên bản của binary. |
 
 ## Định dạng đầu ra
 
-- Mặc định, các danh sách provider, trạng thái, model và phiên in bảng có tiêu đề cột. `quota show` in tóm tắt và bảng hạn mức khi có dữ liệu theo kỳ. `sessions history` hiển thị nội dung theo từng lượt. `chat` in câu trả lời sau khi hoàn tất, kèm `Session ID` để tiếp tục phiên. Lỗi khi thực thi được in trên stderr.
+- Mặc định, các danh sách provider, trạng thái, model, quota và phiên in bảng có tiêu đề cột. `sessions history` hiển thị nội dung theo từng lượt. `chat` in câu trả lời khi hoàn tất hoặc in từng đoạn khi có `--stream`. Cả hai chế độ text in `Session ID` khi lượt hoàn tất. Lỗi khi thực thi được in trên stderr.
 - Với `--json`, các lệnh tra cứu in một đối tượng JSON trên một dòng. `chat` in một sự kiện JSON trên mỗi dòng. Lỗi khi thực thi trả `{"type":"failed","code":"…","message":"…"}` trên stdout. Log chẩn đoán vẫn đi qua stderr.
 - Định dạng do `--json` quyết định cho cả đầu vào bằng cờ lẫn stdin. `--help` và `--version` in văn bản. Lỗi cú pháp luôn ghi trên stderr và trả mã `2`.
 
@@ -60,14 +73,18 @@ agkit --json models list -p codex
 | `<prompt>` | `prompt` | Bắt buộc ở cả hai chế độ | Nội dung của lượt chat, phải có văn bản. |
 | `--session-id <id>` | `sessionId` | Tùy chọn | ID từ sự kiện `completed` của một lượt trước. |
 | `--effort <effort>` | `effort` | Tùy chọn | Mức suy luận cho lượt này. |
+| `--stream` | | Tùy chọn | Nhận và hiển thị từng đoạn khi provider gửi về. Cờ này dùng được cả khi truyền yêu cầu qua stdin. |
 | `--data-dir <path>` | | Tùy chọn ở cả hai chế độ | Thư mục dữ liệu của `agkit`. Truyền qua cờ kể cả khi dùng JSON. |
 
 Các giá trị `effort` được CLI chấp nhận gồm `default`, `none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max` và `ultra`. Khả năng áp dụng tùy provider và model.
+
+Khi bỏ `--effort` hoặc bỏ trường `effort` trong JSON, `chat` chọn mức thấp nhất có trong danh mục của model theo thứ tự `none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`, `ultra`. Nếu model không công bố mức suy luận hoặc không tra được mức phù hợp, dùng hành vi mặc định của provider. Biến thể ghi trực tiếp trong ID model vẫn được dùng. Truyền `--effort default` để chủ động chọn hành vi mặc định của provider.
 
 Bỏ `sessionId` để tạo phiên mới. Khi tiếp tục, dùng lại ID do `agkit` trả về và cùng thư mục dữ liệu. Có thể đổi provider hoặc model giữa các lượt.
 
 ```sh
 agkit chat --provider codex --model "<model-id>" "Ghi nhớ từ cedar"
+agkit chat --stream -p opencode -m mimo-v2.6-flash-free "Kể về cách pha trà"
 printf '%s\n' '{"providerId":"codex","prompt":"Ghi nhớ từ cedar"}' | agkit --json chat
 ```
 
@@ -76,6 +93,8 @@ printf '%s\n' '{"providerId":"codex","prompt":"Ghi nhớ từ cedar"}' | agkit -
 ## Sự kiện JSONL của `chat`
 
 Khi dùng `--json`, một lượt có thể phát nhiều `answer_delta` và kết thúc bằng `completed` hoặc `failed`.
+
+Dùng `--json chat --stream` để nhận delta gốc qua JSONL. Codex dùng App Server, OpenCode dùng sự kiện từ server loopback riêng của lượt chat và Antigravity dùng `agy --output-format stream-json`. Mỗi adapter trả cùng hợp đồng bên dưới. Có thể dùng `--session-id` để tiếp tục lượt chat với `--stream`.
 
 | `type` | Trường dữ liệu |
 | --- | --- |
@@ -138,14 +157,125 @@ agkit --json providers login -p codex --yes
 
 `agkit quota show -p <provider>` yêu cầu một ID provider. Lệnh lấy quota hoặc thống kê sử dụng qua adapter. Codex đọc rate limit qua app-server, Antigravity gọi `agy -p /quota --output-format json`, còn OpenCode đọc thống kê sử dụng cục bộ trong 24 giờ.
 
-- `available` cho biết có dữ liệu quota hoặc sử dụng. Mỗi mục `quotas` có `name`, `available`, `source`, `status`, `remainingPercent`, `resetAt`, `windows`, `usage`, `summary` và `updatedAt` theo Unix epoch giây. `name` có giá trị khi adapter trả nhóm riêng. Antigravity trả từng nhóm quota mà CLI gốc cung cấp.
-- Mỗi mục `windows` có `id`, `name`, `remainingPercent`, `status` và `resetAt`. Giá trị phần trăm chưa được cung cấp là `null`. Dữ liệu OpenCode có `source: "local_usage"` và nằm trong `usage`. Nó chỉ phản ánh mức sử dụng đã ghi nhận, nên `remainingPercent` là `null` và `status` của hạn mức là `unavailable`.
-- Khi adapter trả về kết quả thiếu dữ liệu, `available` là `false`. Khi adapter báo lỗi thực thi thì CLI trả `failed` theo hợp đồng mã thoát.
-
 ```sh
 agkit quota show -p agy
 agkit --json q s -p opencode
 ```
+
+#### Chuẩn đầu ra quota
+
+- [x] Triển khai và kiểm thử một bộ trường quota dùng chung cho mọi provider.
+
+Mỗi dòng có cùng bộ trường. `kind` là `quota` cho một hạn mức và `usage` cho số liệu sử dụng trong một kỳ thống kê. Codex có thể trả hai dòng hạn mức `5h` và `7d`. Antigravity trả một dòng cho mỗi kỳ trong từng nhóm, ví dụ `gemini/5h`. Hạn mức chung cho tài khoản dùng ID `account`. OpenCode điền các trường token và chi phí trong dòng `usage`.
+
+**Text mặc định**
+
+```text
+Quota and usage for codex
+ID  NAME     KIND   REMAINING  RESET AT                STATUS  INPUT  OUTPUT  TOKENS  COST USD
+--  -------  -----  ---------  ----------------------  ------  -----  ------  ------  --------
+5h  5 hours  quota  80%        2026-12-03 19:00 +07:00  ok      none   none    none    none
+7d  7 days   quota  65%        none                    ok      none   none    none    none
+```
+
+```text
+Quota and usage for opencode
+ID        NAME         KIND   REMAINING  RESET AT  STATUS  INPUT  OUTPUT  TOKENS  COST USD
+--------  -----------  -----  ---------  --------  ------  -----  ------  ------  --------
+usage/1d  1-day usage  usage  none       none      none    150    50      200     0.01
+```
+
+Luôn dùng cùng thứ tự cột. Các cột `INPUT` và `OUTPUT` tính theo token. Ô thiếu dữ liệu hiển thị `none`. Giờ reset hiển thị theo múi giờ máy chạy, kèm độ lệch UTC. Khi danh sách rỗng, in `No quota or usage data available.` dưới tiêu đề bảng.
+
+**JSON với `--json`**
+
+| Trường | Kiểu | Quy ước |
+| --- | --- | --- |
+| `providerId` | string | ID CLI gốc, ví dụ `codex`, `agy`, `opencode`. |
+| `available` | boolean | `true` khi `items` có ít nhất một dòng. |
+| `checkedAt` | string | Thời điểm hoàn tất truy vấn, định dạng RFC 3339 UTC với hậu tố `Z`. |
+| `items` | array | Danh sách dòng quota và số liệu sử dụng theo bộ trường bên dưới. |
+
+| Trường trong `items` | Kiểu | Quy ước |
+| --- | --- | --- |
+| `id` | string | Khóa ổn định trong phạm vi provider. Thêm nhóm vào ID khi nhiều nhóm có cùng kỳ. |
+| `name` | string | Tên hiển thị, ví dụ `Gemini / 5 hours`. Dùng `id` khi thiếu tên từ nguồn. |
+| `kind` | string | `quota` hoặc `usage`. |
+| `source` | string hoặc `null` | `provider_api` với hạn mức lấy từ provider, `local_usage` với thống kê cục bộ của OpenCode. |
+| `periodSeconds` | integer hoặc `null` | Độ dài kỳ theo giây khi đã biết. Với OpenCode, kỳ một ngày tương ứng `86400`. |
+| `remainingPercent` | number hoặc `null` | Phần trăm hạn mức còn lại từ `0` đến `100`. |
+| `resetAt` | string hoặc `null` | Giờ reset theo RFC 3339 UTC với hậu tố `Z`. |
+| `status` | string hoặc `null` | `ok`, `warning`, `exhausted`, `unavailable` hoặc `null` khi chưa biết hay không áp dụng. |
+| `inputTokens`, `outputTokens`, `usedTokens` | integer hoặc `null` | Token đầu vào, đầu ra và tổng token. |
+| `totalCostUsd` | number hoặc `null` | Chi phí tính theo USD. |
+
+- Mọi khóa trên đều có mặt ở mỗi dòng. Dùng JSON `null` cho trường thiếu hoặc không áp dụng và số `0` cho giá trị bằng 0 đã ghi nhận.
+- Giữ trạng thái hạn mức do provider báo khi có. Khi chỉ có phần trăm, `0` là `exhausted`, trên `0` đến `20` là `warning`, trên `20` là `ok`.
+- Truy vấn thành công mà không có dòng dữ liệu trả `available: false`, `items: []` và mã thoát `0`. Lỗi thực thi giữ đối tượng `failed` và mã thoát khác `0` theo chuẩn CLI.
+
+```json
+{
+  "providerId": "codex",
+  "available": true,
+  "checkedAt": "2026-12-03T09:00:00Z",
+  "items": [
+    {
+      "id": "5h",
+      "name": "5 hours",
+      "kind": "quota",
+      "source": "provider_api",
+      "periodSeconds": 18000,
+      "remainingPercent": 80,
+      "resetAt": "2026-12-03T12:00:00Z",
+      "status": "ok",
+      "inputTokens": null,
+      "outputTokens": null,
+      "usedTokens": null,
+      "totalCostUsd": null
+    },
+    {
+      "id": "7d",
+      "name": "7 days",
+      "kind": "quota",
+      "source": "provider_api",
+      "periodSeconds": 604800,
+      "remainingPercent": 65,
+      "resetAt": null,
+      "status": "ok",
+      "inputTokens": null,
+      "outputTokens": null,
+      "usedTokens": null,
+      "totalCostUsd": null
+    }
+  ]
+}
+```
+
+```json
+{
+  "providerId": "opencode",
+  "available": true,
+  "checkedAt": "2026-12-03T09:00:00Z",
+  "items": [
+    {
+      "id": "usage/1d",
+      "name": "1-day usage",
+      "kind": "usage",
+      "source": "local_usage",
+      "periodSeconds": 86400,
+      "remainingPercent": null,
+      "resetAt": null,
+      "status": null,
+      "inputTokens": 150,
+      "outputTokens": 50,
+      "usedTokens": 200,
+      "totalCostUsd": 0.01
+    }
+  ]
+}
+```
+
+Adapter chuẩn hóa ID, kỳ, số liệu và thời điểm từ CLI gốc. Agent Kit gọi adapter đã chọn. Lớp CLI in bảng hoặc JSON từ cùng kết quả. Hợp đồng quota hiện có của SDK giữ nguyên.
 
 ### Đọc phiên và lịch sử
 
@@ -153,6 +283,29 @@ agkit --json q s -p opencode
 - `sessions list` sắp theo `createdAtMs` giảm dần, rồi theo `sessionId` giảm dần nếu thời điểm tạo trùng nhau. Truyền lại `nextCursor` nguyên vẹn vào `--cursor`. Cursor sai định dạng trả `invalid_request`. Khóa sắp xếp giữ nguyên khi phiên có lượt mới. Danh sách chỉ trả metadata của phiên.
 - `sessions history` trả lượt mới nhất trước. `--before-sequence` là cận trên loại trừ. Mỗi lượt có `sequence`, `providerId`, `model`, `effort`, `status`, `prompt`, `answer`, `error`, `startedAtMs` và `finishedAtMs`. `model` và `effort` phản ánh giá trị yêu cầu đã lưu. `model`, `effort`, `answer` và `error` có thể là `null`. `error` có dạng `{ code, message }` khi có lỗi. Các trạng thái trả về gồm `completed`, `failed`, `cancelled` và `interrupted`.
 - `--limit` mặc định là 20 và nhận từ 1 đến 100. `nextCursor` hoặc `nextBeforeSequence` là `null` ở trang cuối. Các lệnh đọc không khởi chạy provider và không thay đổi lượt hoặc mốc lịch sử. Dữ liệu trả ra chỉ dùng ID phiên của `agkit` và các trường công khai trong hợp đồng.
+
+### Cấu hình MCP
+
+Catalog có 16 client MCP. Lớp cấu hình Rust đọc và ghi định dạng gốc của từng client. Ví dụ Goose lưu server theo tên dưới khóa `extensions` trong YAML. [Tài liệu cấu hình Goose](https://github.com/aaif-goose/goose/blob/main/documentation/docs/guides/config-files.md)
+
+- `mcp list` trả mỗi client với `id`, `name`, `category` và `detected`. Bảng mặc định đặt `ID` và `NAME` ở hai cột đầu. `mcp status` đọc cấu hình của một client và kiểm tra một tên server. `configured` phản ánh cấu hình trên đĩa.
+- `--target` dùng ID chính thức của client trong catalog, ví dụ `codex`, `vscode` hoặc `antigravity`. `--name` là tên server trong `mcpServers`. Cấu hình từ file và stdin có cùng dạng `{ "mcpServers": { ... } }`. HTTP dùng `url` và `headers` tùy chọn. Stdio dùng `command`, `args` và `env` tùy chọn.
+- Dùng `-t agy` cho Antigravity CLI với cấu hình `~/.gemini/config/mcp_config.json`. Dùng `-t antigravity` cho Antigravity Editor với cấu hình `~/.gemini/antigravity/mcp_config.json`.
+- `-f <path>` đọc cấu hình từ file. `--json-input` hoặc `-f -` đọc một đối tượng JSON qua stdin đến EOF, rồi kiểm tra cấu hình và thực hiện lệnh. Thư viện có thể gọi trực tiếp tiến trình `agkit`, ghi đối tượng JSON vào stdin rồi đóng stdin. Chọn một trong `--file` và `--json-input`. Giới hạn đầu vào JSON là 1 MiB. JSON không hợp lệ trả `invalid_request`.
+- Khi không chọn nguồn đầu vào và stdin là terminal, `install` hỏi từng trường theo thứ tự. Hỏi tên MCP server trước, rồi hỏi kiểu kết nối `http` hoặc `stdio`. Chọn `http` thì hỏi URL. Chọn `stdio` thì hỏi lệnh khởi chạy, rồi hỏi từng đối số, mỗi đối số một dòng. Enter ở dòng đối số trống để kết thúc.
+- Kiểm tra mỗi câu trả lời ngay tại bước nhập. Nếu giá trị không hợp lệ, hiện lý do và hỏi lại đúng trường đó, giữ các câu trả lời hợp lệ trước đó. Mỗi lượt nhập tương tác chuẩn bị cấu hình cho một server. Sau khi nhập đủ, lệnh dùng cùng bước kiểm tra và lưu như đầu vào từ file.
+- Lời nhắc tương tác đi qua stderr. `--json` chỉ điều khiển đầu ra và có thể kết hợp với `--json-input`. Khi stdin không phải terminal, truyền `--file` hoặc `--json-input`. Thiếu cả hai cờ trả `invalid_request` kèm hướng dẫn.
+- `install` thêm server mới và trả tên trong `installed`. Cấu hình trùng hoàn toàn trả tên trong `unchanged`. Nếu cấu hình cùng tên khác nội dung, mặc định trả `mcp_server_conflict` trước khi ghi. `--replace` cho phép ghi đè và trả tên trong `overwritten`. `remove` trả `removed: false` và mã thoát `0` khi tên server đã vắng mặt.
+- Kiểm tra toàn bộ dữ liệu đầu vào và cấu hình hiện có trước khi ghi. Cấu hình đích sai định dạng trả `mcp_config_invalid`. Ghi nguyên tử để giữ file cũ nếu quá trình ghi bị gián đoạn. Kết quả text và JSON chỉ hiển thị thông tin client, tên server và trạng thái thao tác.
+
+```sh
+agkit mcp list
+agkit mc i -t codex
+agkit mcp install -t codex -f .mcp.json
+printf '%s\n' '{"mcpServers":{"my-app":{"url":"http://127.0.0.1:4100/mcp"}}}' \
+  | agkit --json mc i -t codex --json-input
+agkit --json mc s -t codex -n my-app
+```
 
 ### Thiết kế sau
 

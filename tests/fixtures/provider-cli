@@ -6,6 +6,15 @@ fi
 if [ "$provider" = agy ] && [ -n "${AGKIT_AGY_CALLS:-}" ]; then
     printf '%s\n' "$*" >> "$AGKIT_AGY_CALLS"
 fi
+wait_for_stream_gate() {
+    remaining=250
+    while [ ! -f "$AGKIT_STREAM_GATE" ] && [ "$remaining" -gt 0 ]; do
+        sleep 0.02
+        remaining=$((remaining - 1))
+    done
+    [ -f "$AGKIT_STREAM_GATE" ]
+}
+
 case "$provider:$*" in
     'codex:login'|'opencode:auth login'|'agy:acp --login')
         printf 'Follow the %s sign-in prompt\n' "$provider"
@@ -31,8 +40,28 @@ fi
 if [ "$provider" = codex ] && [ "$*" = 'app-server --listen stdio://' ]; then
     while IFS= read -r request; do
         case "$request" in
+            *'"method":"initialize"'*)
+                printf '%s\n' '{"id":1,"result":{}}'
+                ;;
+            *'"method":"thread/start"'*|*'"method":"thread/resume"'*)
+                printf '%s\n' '{"id":2,"result":{"thread":{"id":"thread-fixture"}}}'
+                ;;
+            *'"method":"turn/start"'*)
+                printf '%s\n' '{"id":3,"result":{"turn":{"id":"turn-fixture"}}}'
+                printf '%s\n' '{"method":"item/agentMessage/delta","params":{"threadId":"other-thread","turnId":"turn-fixture","itemId":"fake","delta":"Wrong session"}}'
+                printf '%s\n' '{"method":"item/agentMessage/delta","params":{"threadId":"thread-fixture","turnId":"turn-fixture","itemId":"item-fixture","delta":"Xin chào"}}'
+                wait_for_stream_gate || exit 1
+                printf '%s\n' '{"method":"item/agentMessage/delta","params":{"threadId":"thread-fixture","turnId":"turn-fixture","itemId":"item-fixture","delta":" bạn"}}'
+                printf '%s\n' '{"method":"item/completed","params":{"threadId":"thread-fixture","turnId":"turn-fixture","item":{"id":"item-fixture","type":"agentMessage","text":"Xin chào bạn"}}}'
+                printf '%s\n' '{"method":"turn/completed","params":{"threadId":"thread-fixture","turn":{"id":"turn-fixture","status":"completed"}}}'
+                exit 0
+                ;;
             *'"method":"account/rateLimits/read"'*)
-                printf '%s\n' '{"jsonrpc":"2.0","id":2,"result":{"rateLimits":{"primary":{"usedPercent":20,"windowDurationMins":300}}}}'
+                case "${AGKIT_FIXTURE_MODE:-}" in
+                    quota_reached) printf '%s\n' '{"jsonrpc":"2.0","id":2,"result":{"rateLimits":{"rateLimitReachedType":"primary"}}}' ;;
+                    quota_error) printf '%s\n' '{"jsonrpc":"2.0","id":2,"error":{"code":-32000,"message":"Not logged in"}}' ;;
+                    *) printf '%s\n' '{"jsonrpc":"2.0","id":2,"result":{"rateLimits":{"primary":{"usedPercent":20,"windowDurationMins":300,"resetsAt":1767225600},"secondary":{"usedPercent":100,"windowDurationMins":10080}}}}' ;;
+                esac
                 exit 0
                 ;;
         esac
@@ -40,23 +69,33 @@ if [ "$provider" = codex ] && [ "$*" = 'app-server --listen stdio://' ]; then
     exit 1
 fi
 if [ "$provider" = codex ] && [ "$1" = debug ] && [ "$2" = models ]; then
-    printf '%s\n' '{"models":[{"slug":"model-a","display_name":"Model A","supported_reasoning_levels":[{"effort":"low"},{"effort":"unsupported"}]},{"slug":"hidden","visibility":"hide"}]}'
+    case "${AGKIT_FIXTURE_MODE:-}" in
+        effort_catalog) printf '%s\n' '{"models":[{"slug":"model-a","supported_reasoning_levels":[{"effort":"high"},{"effort":"minimal"},{"effort":"low"}]}]}' ;;
+        *) printf '%s\n' '{"models":[{"slug":"model-a","display_name":"Model A","supported_reasoning_levels":[{"effort":"low"},{"effort":"unsupported"}]},{"slug":"hidden","visibility":"hide"}]}' ;;
+    esac
     exit 0
 fi
 if [ "$provider" = agy ] && [ "$1" = models ]; then
-    printf 'model-a\tModel A\nmodel-b\tModel B\n'
+    case "${AGKIT_FIXTURE_MODE:-}" in
+        effort_catalog) printf 'model-a-high\tModel A (High)\nmodel-a-medium\tModel A (Medium)\nmodel-a-low\tModel A (Low)\n' ;;
+        *) printf 'model-a\tModel A\nmodel-b\tModel B\n' ;;
+    esac
     exit 0
 fi
 if [ "$provider" = agy ] && [ "$*" = '-p /quota --output-format json' ]; then
     case "${AGKIT_FIXTURE_MODE:-}" in
         quota_empty) printf '%s\n' '{"groups":[]}' ;;
         quota_error) printf '%s\n' '401 Unauthorized' >&2; exit 1 ;;
-        *) printf '%s\n' '{"groups":[{"name":"Gemini","buckets":[{"window":"5h","remaining_fraction":0.42}]},{"name":"Other models","buckets":[{"window":"weekly","remaining_fraction":0.75}]}]}' ;;
+        *) printf '%s\n' '{"groups":[{"name":"Gemini","buckets":[{"window":"5h","remaining_fraction":0.42,"reset_time":"2026-01-01T07:00:00+07:00"}]},{"id":"third-party","name":"Other models","buckets":[{"window":"5h","remaining_fraction":0.75}]}]}' ;;
     esac
     exit 0
 fi
 if [ "$provider" = opencode ] && [ "$*" = 'stats --json --models --days 1' ]; then
-    printf '%s\n' '{"sessions":2,"tokens":{"input":150,"output":50},"cost":0.012}'
+    case "${AGKIT_FIXTURE_MODE:-}" in
+        quota_empty) printf '%s\n' '{"sessions":0}' ;;
+        quota_partial) printf '%s\n' '{"tokens":{"input":0},"cost":0}' ;;
+        *) printf '%s\n' '{"sessions":2,"tokens":{"input":150,"output":50},"cost":0.012}' ;;
+    esac
     exit 0
 fi
 if [ "$provider" = opencode ] && [ "$1" = api ]; then
@@ -65,7 +104,10 @@ if [ "$provider" = opencode ] && [ "$1" = api ]; then
             printf '%s\n' '401 Unauthorized' >&2
             exit 1
         fi
-        printf '%s\n' '{"data":[{"id":"model-x","providerID":"opencode","name":"Model X","variants":[{"id":"medium"}]}]}'
+        case "${AGKIT_FIXTURE_MODE:-}" in
+            effort_catalog) printf '%s\n' '{"data":[{"id":"model-x","providerID":"opencode","variants":[{"id":"default"},{"id":"high"},{"id":"none"},{"id":"low"}]},{"id":"model-free","providerID":"opencode","variants":[]}]}' ;;
+            *) printf '%s\n' '{"data":[{"id":"model-x","providerID":"opencode","name":"Model X","variants":[{"id":"medium"}]}]}' ;;
+        esac
         exit 0
     fi
     [ "$2" = GET ] && [ "$3" = /api/session/ses_fixture ] || exit 2
@@ -128,6 +170,13 @@ case "$provider" in
         ;;
     agy)
         [ -z "$id" ] || printf '{"event":"init","conversation_id":"%s","init":{}}\n' "$id"
-        printf '%s\n' '{"event":"result","result":{"status":"SUCCESS","response":"Antigravity answer"}}'
+        if [ "$mode" = stream ]; then
+            printf '%s\n' '{"event":"step_update","step_update":{"step_type":"agent_response","text_delta":"Xin chào"}}'
+            wait_for_stream_gate || exit 1
+            printf '%s\n' '{"event":"step_update","step_update":{"step_type":"agent_response","text_delta":" bạn"}}'
+            printf '%s\n' '{"event":"result","result":{"status":"SUCCESS","response":"Xin chào bạn\n"}}'
+        else
+            printf '%s\n' '{"event":"result","result":{"status":"SUCCESS","response":"Antigravity answer"}}'
+        fi
         ;;
 esac
