@@ -361,6 +361,8 @@ Dùng `--interactive` với Codex, OpenCode 2 hoặc Antigravity (`agy`). Khi ag
 
 Với `--json` hoặc khi stdin của lượt chat được chuyển hướng, ứng dụng đọc `input_required` để hiện câu hỏi. Mỗi câu hỏi có `id`, `header`, `question`, `options`, `allowOther` và `multiple`. Các lựa chọn có `value`, `label` và `description`. Gửi `value` khi chọn một mục. Nếu có `maxSelections`, số mục chọn phải nằm trong giới hạn đó.
 
+Khi Codex cần phê duyệt một lời gọi MCP trong lượt tương tác, `input_required` chứa tên server, tên công cụ và các lựa chọn `accept` (cho phép một lần) hoặc `decline` (từ chối). Với MCP server thông thường, lựa chọn `allowSession` cho phép mọi công cụ của server đó trong cùng `sessionId` và profile Codex. Agent Kit lưu quyền trong SQLite cùng phiên và xóa quyền khi xóa phiên. Gửi quyết định qua `chat answer` bằng `requestId` và `question.id` của sự kiện.
+
 ```sh
 # Tiến trình chat. Đọc JSONL trên stdout và giữ tiến trình mở.
 printf '%s\n' '{"providerId":"agy","model":"gemini-4-hydrogen","prompt":"Dùng ask_question để hỏi tôi chọn Cedar hoặc Oak.","interactive":true}' |

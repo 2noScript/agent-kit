@@ -21,7 +21,7 @@ pub use sessions::{HistoryTurn, ProviderSession, Turn};
 pub use steering::SteerStatus;
 
 const DATABASE_FILE: &str = "agkit.sqlite3";
-const SCHEMA_VERSION: i64 = 5;
+const SCHEMA_VERSION: i64 = 6;
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 
 fn validate_page(limit: u16) -> Result<(), Failure> {
@@ -105,6 +105,13 @@ impl Store {
             transaction
                 .execute_batch(include_str!(
                     "../../../migrations/005_create_session_imports.sql"
+                ))
+                .map_err(Failure::storage)?;
+        }
+        if version < 6 {
+            transaction
+                .execute_batch(include_str!(
+                    "../../../migrations/006_create_session_mcp_approvals.sql"
                 ))
                 .map_err(Failure::storage)?;
         }

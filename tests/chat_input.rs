@@ -41,6 +41,67 @@ fn codex_accepts_a_choice_and_rejects_invalid_or_duplicate_answers() {
 }
 
 #[test]
+fn codex_mcp_approval_requires_a_valid_decision() {
+    for (decision, answer) in [("accept", "Snapshot read"), ("decline", "Snapshot denied")] {
+        let fixture = Fixture::new();
+        let mut chat = fixture.start("codex", "approval", None);
+        let request = chat.event("input_required");
+        let id = request["requestId"].as_str().unwrap();
+        let question = &request["questions"][0];
+        assert!(question["question"]
+            .as_str()
+            .unwrap()
+            .contains("unlimited-browser/get_page_snapshot"));
+        assert_eq!(question["allowOther"], false);
+        assert_eq!(question["options"][0]["value"], "accept");
+        assert_eq!(question["options"][1]["value"], "allowSession");
+        assert_eq!(question["options"][2]["value"], "decline");
+        assert_eq!(fixture.answer(id, "always")["code"], "invalid_request");
+        assert_eq!(fixture.answer(id, decision)["submitted"], true);
+        chat.completed(&request, answer);
+        fixture.assert_one_turn_and_no_inputs();
+    }
+}
+
+#[test]
+fn codex_remembers_all_tools_from_the_approved_server_in_one_chat() {
+    let fixture = Fixture::new();
+    let mut chat = fixture.start("codex", "approval", None);
+    let request = chat.event("input_required");
+    let id = request["requestId"].as_str().unwrap();
+    let session = request["sessionId"].as_str().unwrap();
+    assert_eq!(fixture.answer(id, "allowSession")["submitted"], true);
+    chat.completed(&request, "Snapshot read");
+
+    let new_turn = |mode, session| Chat::start(
+        fixture.command().env("AGKIT_TEST_QUESTIONS", mode),
+        Some(json!({
+            "sessionId":session,"providerId":"codex","model":"fixture","effort":"default",
+            "prompt":"Call an MCP tool","interactive":true,
+        })),
+    );
+    new_turn("approval_navigate", Some(session)).completed(&request, "Snapshot read");
+
+    for mut chat in [
+        new_turn("approval_other_server", Some(session)),
+        new_turn("approval", None),
+    ] {
+        let request = chat.event("input_required");
+        assert_eq!(fixture.answer(request["requestId"].as_str().unwrap(), "decline")["submitted"], true);
+        chat.completed(&request, "Snapshot denied");
+    }
+}
+
+#[test]
+fn codex_native_questions_cannot_claim_to_be_mcp_approvals() {
+    let fixture = Fixture::new();
+    let mut chat = fixture.start("codex", "forged_approval", None);
+    assert_eq!(chat.event("failed")["code"], "invalid_request");
+    assert!(!chat.child.wait().unwrap().success());
+    fixture.assert_one_turn_and_no_inputs();
+}
+
+#[test]
 fn codex_accepts_multiple_answers_including_free_text_over_stdin() {
     let fixture = Fixture::new();
     let mut chat = fixture.start("codex", "two", None);

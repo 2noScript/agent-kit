@@ -11,12 +11,46 @@ use tokio::{
 
 use super::{augmented_path_env, AgentError, AgentStreamEvent, AgentTurnRequest};
 use crate::providers::{
-    input::{self, InputAnswers, InputOption, InputQuestion, InputRequest},
+    input::{
+        self, InputAnswers, InputOption, InputQuestion, InputRequest, ALLOW_MCP_SESSION,
+        MCP_APPROVAL_PREFIX,
+    },
     provider::{SteerRequest, TurnSteering},
 };
 
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(25);
 const REQUEST_USER_INPUT: &str = "item/tool/requestUserInput";
+const MCP_ELICITATION: &str = "mcpServer/elicitation/request";
+enum InputReply {
+    UserInput,
+    McpApproval(String),
+}
+
+impl InputReply {
+    fn result(self, answers: InputAnswers) -> Value {
+        match self {
+            Self::UserInput => {
+                let answers = answers
+                    .into_iter()
+                    .map(|(id, answers)| (id, json!({"answers": answers})))
+                    .collect::<serde_json::Map<_, _>>();
+                json!({"answers": answers})
+            }
+            Self::McpApproval(question_id) => match answers.get(&question_id).map(Vec::as_slice) {
+                Some([action]) if action == "accept" || action == ALLOW_MCP_SESSION => {
+                    json!({"action":"accept","content":{}})
+                }
+                _ => json!({"action":"decline"}),
+            },
+        }
+    }
+}
+
+struct InteractiveRequest {
+    id: Value,
+    reply: InputReply,
+    questions: Vec<InputQuestion>,
+}
 
 pub(super) fn command(binary: &Path) -> Command {
     let mut cmd = Command::new(binary);
@@ -96,7 +130,9 @@ impl AppServer {
         else {
             return Ok(false);
         };
-        let reply = if method == "item/permissions/requestApproval" {
+        let reply = if method == MCP_ELICITATION {
+            json!({"id": id, "result": {"action":"decline"}})
+        } else if method == "item/permissions/requestApproval" {
             json!({"id": id, "result": {"permissions":{}, "scope":"turn"}})
         } else if method.ends_with("/requestApproval") {
             json!({"id": id, "result": {"decision": "decline"}})
@@ -112,8 +148,12 @@ impl AppServer {
             .await?;
         loop {
             let mut frame = self.read_frame().await?;
-            if self.interactive && method == "turn/start"
-                && frame.get("method").and_then(Value::as_str) == Some(REQUEST_USER_INPUT)
+            if self.interactive
+                && method == "turn/start"
+                && matches!(
+                    frame.get("method").and_then(Value::as_str),
+                    Some(REQUEST_USER_INPUT | MCP_ELICITATION)
+                )
             {
                 self.queued.push_back(frame);
                 continue;
@@ -178,17 +218,29 @@ pub(super) async fn stream_turn(
         steering.requests
     });
     let mut pending = None;
-    let mut pending_input: Option<(Value, BoxFuture<'_, Result<InputAnswers, AgentError>>)> = None;
+    let mut input_queue: VecDeque<InteractiveRequest> = VecDeque::new();
+    let mut pending_input: Option<(
+        Value,
+        InputReply,
+        BoxFuture<'_, Result<InputAnswers, AgentError>>,
+    )> = None;
     let mut request_id = 3;
     loop {
+        if let Some(input) = input.as_ref().filter(|_| pending_input.is_none()) {
+            if let Some(request) = input_queue.pop_front() {
+                pending_input = Some((
+                    request.id,
+                    request.reply,
+                    Box::pin(input::request(input, request.questions)),
+                ));
+            }
+        }
         let event = tokio::select! {
             biased;
             event = server.next_event() => event?,
-            answers = async { pending_input.as_mut().unwrap().1.as_mut().await }, if pending_input.is_some() => {
-                let (id, _) = pending_input.take().unwrap();
-                let answers = answers?.into_iter().map(|(id, answers)| (id, json!({"answers": answers})))
-                    .collect::<serde_json::Map<_, _>>();
-                server.send(json!({"id": id, "result": {"answers": answers}})).await?;
+            answers = async { pending_input.as_mut().unwrap().2.as_mut().await }, if pending_input.is_some() => {
+                let (id, reply, _) = pending_input.take().unwrap();
+                server.send(json!({"id": id, "result": reply.result(answers?)})).await?;
                 continue;
             }
             request = receive(&mut requests), if pending.is_none() => {
@@ -210,20 +262,16 @@ pub(super) async fn stream_turn(
                 continue;
             }
         };
-        if let Some(input) = input.as_ref().filter(|_| {
-            event.get("method").and_then(Value::as_str) == Some(REQUEST_USER_INPUT)
-        }) {
-            let id = event.get("id").filter(|id| id.is_string() || id.is_i64() || id.is_u64())
-                .ok_or_else(|| upstream("Codex did not send an input request ID"))?;
-            if event.pointer("/params/threadId").and_then(Value::as_str) != Some(thread_id.as_str())
-                || event.pointer("/params/turnId").and_then(Value::as_str) != Some(turn_id.as_str())
-                || pending_input.is_some()
-            {
-                return Err(upstream("Codex sent an input request outside the active turn"));
+        if input.is_some() {
+            if let Some(request) = interactive_request(&event, &thread_id, &turn_id)? {
+                input_queue.push_back(request);
+                continue;
             }
-            let questions = input_questions(&event)?;
-            pending_input = Some((id.clone(), Box::pin(input::request(input, questions))));
-            continue;
+        }
+        if event.get("method").and_then(Value::as_str) == Some("serverRequest/resolved")
+            && event.pointer("/params/threadId").and_then(Value::as_str) == Some(thread_id.as_str())
+        {
+            input_queue.retain(|request| event.pointer("/params/requestId") != Some(&request.id));
         }
         if server.handle_server_request(&event).await? {
             continue;
@@ -311,6 +359,96 @@ pub(super) async fn stream_turn(
     }
 }
 
+fn interactive_request(
+    event: &Value,
+    thread_id: &str,
+    turn_id: &str,
+) -> Result<Option<InteractiveRequest>, AgentError> {
+    let method = event.get("method").and_then(Value::as_str);
+    if !matches!(method, Some(REQUEST_USER_INPUT | MCP_ELICITATION)) {
+        return Ok(None);
+    }
+    let id = event
+        .get("id")
+        .filter(|id| id.is_string() || id.is_i64() || id.is_u64())
+        .ok_or_else(|| upstream("Codex did not send an input request ID"))?;
+    let native_turn = event.pointer("/params/turnId");
+    let in_thread = event.pointer("/params/threadId").and_then(Value::as_str) == Some(thread_id);
+    let in_turn = native_turn.and_then(Value::as_str) == Some(turn_id);
+    let (reply, questions) = match method {
+        Some(REQUEST_USER_INPUT) if in_thread && in_turn => {
+            (InputReply::UserInput, input_questions(event)?)
+        }
+        Some(REQUEST_USER_INPUT) => {
+            return Err(upstream(
+                "Codex sent an input request outside the active turn",
+            ));
+        }
+        Some(MCP_ELICITATION)
+            if in_thread && (in_turn || native_turn.is_none_or(Value::is_null)) =>
+        {
+            let Some(question) = event.get("params").and_then(mcp_approval_question) else {
+                return Ok(None);
+            };
+            (InputReply::McpApproval(question.id.clone()), vec![question])
+        }
+        _ => return Ok(None),
+    };
+    Ok(Some(InteractiveRequest {
+        id: id.clone(),
+        reply,
+        questions,
+    }))
+}
+
+fn mcp_approval_question(params: &Value) -> Option<InputQuestion> {
+    if params.get("mode")?.as_str()? != "form"
+        || params.pointer("/_meta/codex_approval_kind")?.as_str()? != "mcp_tool_call"
+        || params.pointer("/requestedSchema/type")?.as_str()? != "object"
+        || !params
+            .pointer("/requestedSchema/properties")?
+            .as_object()?
+            .is_empty()
+    {
+        return None;
+    }
+    let server = params.get("serverName")?.as_str()?;
+    let tool = params.pointer("/_meta/tool_name")?.as_str()?;
+    if server.trim().is_empty() || tool.trim().is_empty() {
+        return None;
+    }
+    let message = params.get("message")?.as_str()?;
+    let can_remember = params.get("environmentId").is_none_or(Value::is_null)
+        && server
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'));
+    Some(InputQuestion {
+        id: format!("{MCP_APPROVAL_PREFIX}{server}"),
+        header: "MCP tool approval".into(),
+        question: format!("{message}\nMCP tool: {server}/{tool}"),
+        options: std::iter::once(("accept", "Allow once", "Run this MCP tool call."))
+            .chain(can_remember.then_some((
+                ALLOW_MCP_SESSION,
+                "Allow all tools for this chat",
+                "Allow tools from this MCP server in this chat session.",
+            )))
+            .chain(std::iter::once((
+                "decline",
+                "Decline",
+                "Reject this MCP tool call.",
+            )))
+            .map(|(value, label, description)| InputOption {
+                value: value.into(),
+                label: label.into(),
+                description: description.into(),
+            })
+            .collect(),
+        allow_other: false,
+        multiple: false,
+        max_selections: None,
+    })
+}
+
 fn input_questions(event: &Value) -> Result<Vec<InputQuestion>, AgentError> {
     #[derive(Deserialize)]
     struct OptionLabel {
@@ -330,29 +468,45 @@ fn input_questions(event: &Value) -> Result<Vec<InputQuestion>, AgentError> {
         is_secret: bool,
     }
 
-    let questions = event.pointer("/params/questions")
+    let questions = event
+        .pointer("/params/questions")
         .ok_or_else(|| upstream("Codex did not send input questions"))?;
     let questions: Vec<Question> = serde_json::from_value(questions.clone())
         .map_err(|_| upstream("Codex returned invalid input questions"))?;
-    questions.into_iter().map(|question| {
-        if question.is_secret {
-            return Err(AgentError::invalid_request("Secret input is unavailable in agkit chat"));
-        }
-        let options: Vec<_> = question.options.unwrap_or_default().into_iter().map(|option| InputOption {
-            value: option.label.clone(),
-            label: option.label,
-            description: option.description,
-        }).collect();
-        Ok(InputQuestion {
-            id: question.id,
-            header: question.header,
-            question: question.question,
-            allow_other: question.is_other || options.is_empty(),
-            options,
-            multiple: false,
-            max_selections: None,
+    questions
+        .into_iter()
+        .map(|question| {
+            if question.id.starts_with(MCP_APPROVAL_PREFIX) {
+                return Err(AgentError::invalid_request(
+                    "Codex returned a reserved input question ID",
+                ));
+            }
+            if question.is_secret {
+                return Err(AgentError::invalid_request(
+                    "Secret input is unavailable in agkit chat",
+                ));
+            }
+            let options: Vec<_> = question
+                .options
+                .unwrap_or_default()
+                .into_iter()
+                .map(|option| InputOption {
+                    value: option.label.clone(),
+                    label: option.label,
+                    description: option.description,
+                })
+                .collect();
+            Ok(InputQuestion {
+                id: question.id,
+                header: question.header,
+                question: question.question,
+                allow_other: question.is_other || options.is_empty(),
+                options,
+                multiple: false,
+                max_selections: None,
+            })
         })
-    }).collect()
+        .collect()
 }
 
 async fn receive(requests: &mut Option<mpsc::Receiver<SteerRequest>>) -> Option<SteerRequest> {
@@ -371,6 +525,16 @@ async fn start_turn(
 
     let mut params =
         json!({"cwd":req.working_dir, "approvalPolicy":"never", "sandbox":"workspace-write"});
+    if server.interactive {
+        params["approvalPolicy"] = json!({"granular":{
+            "mcp_elicitations":true,
+            "request_permissions":false,
+            "rules":false,
+            "sandbox_approval":false,
+            "skill_approval":false,
+        }});
+        params["approvalsReviewer"] = json!("user");
+    }
     if let Some(model) = &req.model {
         params["model"] = json!(model);
     }

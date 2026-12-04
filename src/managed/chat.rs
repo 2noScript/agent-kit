@@ -16,7 +16,10 @@ use super::{
     sessions::profile_key,
     steering,
     storage::{HistoryTurn, ProviderSession, Store, Turn},
-    types::{parse_session_id, supported_effort, ChatEvent, ChatRequest, ChatSetup, Failure},
+    types::{
+        parse_session_id, supported_effort, ChatEvent, ChatProvider, ChatRequest, ChatSetup,
+        Failure,
+    },
 };
 
 const MAX_PROMPT_BYTES: usize = 24 * 1024;
@@ -93,7 +96,7 @@ pub async fn run(
             ..AgentTurnRequest::new(prompt)
         };
         let (provider_session_id, answer) = execute(
-            adapter, req, expected, events, &request, &store, &turn, cancel,
+            adapter, req, expected, events, &request, &store, &turn, &profile, cancel,
         )
         .await?;
         store.complete(&turn, provider, &profile, &provider_session_id, &answer)?;
@@ -218,6 +221,7 @@ async fn execute(
     mode: &ChatRequest,
     store: &Store,
     turn: &Turn,
+    profile: &str,
     mut cancel: watch::Receiver<bool>,
 ) -> Result<(String, String), Failure> {
     let check_cancel = cancel.clone();
@@ -250,6 +254,7 @@ async fn execute(
         let mut ready_pending = mode.steerable;
         let mut bridge_pending = mode.steerable;
         let mut input_open = mode.interactive;
+        let approval_profile = matches!(mode.provider_id, ChatProvider::Codex).then_some(profile);
         let mut waiting: Option<futures_util::future::LocalBoxFuture<'_, Result<(), Failure>>> =
             None;
         let mut observed = None;
@@ -275,7 +280,7 @@ async fn execute(
                 },
                 request = input_rx.recv(), if input_open && waiting.is_none() => {
                     match request {
-                        Some(request) => waiting = Some(Box::pin(input::begin(store, turn, events, request)?)),
+                        Some(request) => waiting = Some(Box::pin(input::begin(store, turn, events, approval_profile, request))),
                         None => input_open = false,
                     }
                 }

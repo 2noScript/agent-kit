@@ -11,6 +11,38 @@ pub struct PendingInput<'a> {
 }
 
 impl Store {
+    pub fn mcp_session_approved(
+        &self,
+        turn: &Turn,
+        profile: &str,
+        server: &str,
+    ) -> Result<bool, Failure> {
+        self.connection
+            .query_row(
+                "SELECT EXISTS (SELECT 1 FROM session_mcp_approvals
+                 WHERE session_id = ?1 AND profile_key = ?2 AND server_name = ?3)",
+                params![turn.session_id, profile, server],
+                |row| row.get(0),
+            )
+            .map_err(Failure::storage)
+    }
+
+    pub fn approve_mcp_session(
+        &self,
+        turn: &Turn,
+        profile: &str,
+        server: &str,
+    ) -> Result<(), Failure> {
+        self.connection
+            .execute(
+                "INSERT INTO session_mcp_approvals (session_id, profile_key, server_name)
+                 VALUES (?1, ?2, ?3) ON CONFLICT DO NOTHING",
+                params![turn.session_id, profile, server],
+            )
+            .map_err(Failure::storage)?;
+        Ok(())
+    }
+
     pub fn register_input(
         &self,
         id: &str,

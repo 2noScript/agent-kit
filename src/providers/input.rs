@@ -7,6 +7,10 @@ use super::types::AgentError;
 
 pub type InputAnswers = BTreeMap<String, Vec<String>>;
 
+// Reserved for Codex adapter-generated approvals. Native user questions cannot use this prefix.
+pub(crate) const MCP_APPROVAL_PREFIX: &str = "agkit:mcp:";
+pub(crate) const ALLOW_MCP_SESSION: &str = "allowSession";
+
 #[derive(Clone, Deserialize, Serialize)]
 #[cfg_attr(feature = "uniffi-bindings", derive(uniffi::Record))]
 #[serde(rename_all = "camelCase")]

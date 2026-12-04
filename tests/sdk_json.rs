@@ -213,6 +213,24 @@ async fn embedded_json_api_covers_cli_commands_and_streaming() {
     );
     assert!(turn.read_event().await.is_none());
 
+    env::set_var("AGKIT_TEST_QUESTIONS", "approval");
+    let turn = client.chat(json!({
+        "sessionId":question["sessionId"],"providerId":"codex","model":"fixture",
+        "prompt":"Read the active page","effort":"default","interactive":true,
+    }));
+    let approval = event(&turn, "input_required").await;
+    assert_eq!(approval["sessionId"], question["sessionId"]);
+    let approval_id = approval["questions"][0]["id"].as_str().unwrap();
+    assert_eq!(invoke(&client, json!({
+        "command":"chat answer","requestId":approval["requestId"],"answers":{(approval_id):["allowSession"]},
+    })).await, json!({"requestId":approval["requestId"],"submitted":true}));
+    assert_eq!(event(&turn, "completed").await["answer"], "Snapshot read");
+    let turn = client.chat(json!({
+        "sessionId":question["sessionId"],"providerId":"codex","model":"fixture",
+        "prompt":"Read again","effort":"default","interactive":true,
+    }));
+    assert_eq!(event(&turn, "completed").await["answer"], "Snapshot read");
+
     for request in [
         json!({"command":"sessions list","limit":0}),
         json!({"command":"providers status","providerId":"antigravity"}),

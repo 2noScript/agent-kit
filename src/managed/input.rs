@@ -1,6 +1,8 @@
-use std::{collections::HashSet, future::Future, path::Path, time::Duration};
+use std::{collections::HashSet, path::Path, time::Duration};
 
-use crate::providers::input::{InputAnswers, InputQuestion, InputRequest};
+use crate::providers::input::{
+    InputAnswers, InputQuestion, InputRequest, ALLOW_MCP_SESSION, MCP_APPROVAL_PREFIX,
+};
 use chrono::Utc;
 use tokio::sync::mpsc;
 use uuid::Uuid;
@@ -23,14 +25,36 @@ pub fn parse_request_id(id: &str) -> Result<Uuid, Failure> {
     })
 }
 
-pub fn begin<'a>(
-    store: &'a Store,
+pub async fn begin(
+    store: &Store,
     turn: &Turn,
     events: &mpsc::UnboundedSender<ChatEvent>,
+    approval_profile: Option<&str>,
     request: InputRequest,
-) -> Result<impl Future<Output = Result<(), Failure>> + 'a, Failure> {
+) -> Result<(), Failure> {
     let InputRequest { questions, reply } = request;
     validate_questions(&questions)?;
+    let approval = match (approval_profile, questions.as_slice()) {
+        (Some(profile), [question])
+            if question
+                .options
+                .iter()
+                .any(|option| option.value == ALLOW_MCP_SESSION) =>
+        {
+            question
+                .id
+                .strip_prefix(MCP_APPROVAL_PREFIX)
+                .map(|server| (profile, server.to_owned(), question.id.clone()))
+        }
+        _ => None,
+    };
+    if let Some((profile, server, question_id)) = &approval {
+        if store.mcp_session_approved(turn, profile, server)? {
+            return reply
+                .send([(question_id.clone(), vec!["accept".into()])].into())
+                .map_err(|_| input_closed());
+        }
+    }
     let id = Uuid::new_v4().to_string();
     let expires_at_ms = Utc::now().timestamp_millis() + INPUT_TIMEOUT.as_millis() as i64;
     let pending = store.register_input(&id, turn, &questions, expires_at_ms)?;
@@ -44,17 +68,19 @@ pub fn begin<'a>(
             expires_at_ms,
         },
     )?;
-    let deadline = tokio::time::Instant::now() + INPUT_TIMEOUT;
-    Ok(async move {
-        let answers = tokio::time::timeout_at(deadline, wait_for_submission(pending))
-            .await
-            .map_err(|_| {
-                Failure::new("input_timeout", "The provider's input request timed out")
-            })??;
-        reply
-            .send(answers)
-            .map_err(|_| Failure::new("input_not_pending", "The provider closed the input request"))
-    })
+    let answers = tokio::time::timeout(INPUT_TIMEOUT, wait_for_submission(pending))
+        .await
+        .map_err(|_| Failure::new("input_timeout", "The provider's input request timed out"))??;
+    if let Some((profile, server, question_id)) = &approval {
+        if !reply.is_closed()
+            && matches!(answers.get(question_id).map(Vec::as_slice), Some([choice]) if choice == ALLOW_MCP_SESSION)
+        {
+            store.approve_mcp_session(turn, profile, server)?;
+        }
+    }
+    reply
+        .send(answers)
+        .map_err(|_| Failure::new("input_not_pending", "The provider closed the input request"))
 }
 
 pub fn submit(data_dir: &Path, id: Uuid, reply: InputReply) -> Result<InputResult, Failure> {
