@@ -13,6 +13,10 @@ use std::{
 
 use rusqlite::Connection;
 use serde_json::{json, Value};
+
+#[path = "fixtures/json_response.rs"]
+mod json_response;
+use json_response::response_data;
 use uuid::Uuid;
 
 struct Fixture {
@@ -119,12 +123,12 @@ fn terminal(output: Output, success: bool) -> Value {
     let events: Vec<Value> = std::str::from_utf8(&output.stdout)
         .unwrap()
         .lines()
-        .map(|line| serde_json::from_str(line).unwrap())
+        .map(|line| response_data(serde_json::from_str(line).unwrap()))
         .collect();
     assert_eq!(
         events
             .iter()
-            .filter(|event| matches!(event["type"].as_str(), Some("completed" | "failed")))
+            .filter(|event| event["type"] == "completed" || event["status"] == "failed")
             .count(),
         1
     );
@@ -139,7 +143,7 @@ fn read_json(output: Output, code: i32) -> Value {
     assert_eq!(output.status.code(), Some(code), "{output:?}");
     let stdout = String::from_utf8(output.stdout).unwrap();
     assert_eq!(stdout.lines().count(), 1, "{stdout}");
-    serde_json::from_str(&stdout).unwrap()
+    response_data(serde_json::from_str(&stdout).unwrap())
 }
 
 #[test]
@@ -209,8 +213,16 @@ fn selects_json_output_with_a_global_flag_and_keeps_errors_separate() {
     let json = f.command().args(args).arg("--json").output().unwrap();
     assert!(json.stderr.is_empty());
     let error = read_json(json, 1);
-    assert_eq!(error["type"], "failed");
+    assert_eq!(error["status"], "failed");
     assert_eq!(error["code"], "unknown_session");
+
+    let invalid = f.command().args(["--json", "models", "list"]).output().unwrap();
+    assert!(invalid.stderr.is_empty());
+    assert_eq!(read_json(invalid, 2)["code"], "invalid_request");
+    let help = f.command().args(["chat", "--help", "--json"]).output().unwrap();
+    assert!(read_json(help, 0)["text"].as_str().unwrap().contains("Usage: agkit chat"));
+    let version = f.command().args(["--json", "--version"]).output().unwrap();
+    assert_eq!(read_json(version, 0), json!({"version":env!("CARGO_PKG_VERSION")}));
 
     let output = f.command().args(["p", "--json", "l"]).output().unwrap();
     assert!(output.stderr.is_empty());
@@ -229,7 +241,7 @@ fn selects_json_output_with_a_global_flag_and_keeps_errors_separate() {
     let stdout = String::from_utf8(chat.stdout).unwrap();
     let events: Vec<Value> = stdout
         .lines()
-        .map(|line| serde_json::from_str(line).unwrap())
+        .map(|line| response_data(serde_json::from_str(line).unwrap()))
         .collect();
     assert!(events.iter().any(|event| event["type"] == "answer_delta"));
     assert_eq!(events.last().unwrap()["type"], "completed");
@@ -255,7 +267,7 @@ fn stream_prints_before_the_provider_finishes_without_repeating_the_final_answer
             .unwrap();
         let mut stdout = child.stdout.take().unwrap();
         let expected = if json_output {
-            "{\"type\":\"answer_delta\",\"text\":\"Xin chào\"}\n"
+            "{\"status\":\"running\",\"code\":\"in_progress\",\"message\":null,\"data\":{\"type\":\"answer_delta\",\"text\":\"Xin chào\"}}\n"
         } else {
             "Xin chào"
         };
@@ -279,7 +291,7 @@ fn stream_prints_before_the_provider_finishes_without_repeating_the_final_answer
         if json_output {
             let events: Vec<Value> = rest
                 .lines()
-                .map(|line| serde_json::from_str(line).unwrap())
+                .map(|line| response_data(serde_json::from_str(line).unwrap()))
                 .collect();
             assert_eq!(events.len(), 2);
             assert_eq!(
@@ -360,8 +372,7 @@ fn lists_selectable_models_and_preserves_provider_errors() {
     }
     for args in [&["m", "l"][..], &["m", "l", "-p", "antigravity"][..]] {
         let invalid = f.json_command().args(args).output().unwrap();
-        assert_eq!(invalid.status.code(), Some(2));
-        assert!(invalid.stdout.is_empty());
+        assert_eq!(read_json(invalid, 2)["code"], "invalid_request");
     }
     let output = f
         .json_command()
@@ -370,7 +381,7 @@ fn lists_selectable_models_and_preserves_provider_errors() {
         .output()
         .unwrap();
     let error = read_json(output, 1);
-    assert_eq!(error["type"], "failed");
+    assert_eq!(error["status"], "failed");
     assert_eq!(error["code"], "authentication");
     assert!(!f.root.join("data").exists());
 
@@ -600,8 +611,7 @@ fn providers_login_forwards_input_and_keeps_json_separate_from_prompts() {
             .env("AGKIT_PROVIDER_CALLS", &calls)
             .output()
             .unwrap();
-        assert_eq!(output.status.code(), Some(2));
-        assert!(output.stdout.is_empty());
+        assert_eq!(read_json(output, 2)["code"], "invalid_request");
     }
     assert_eq!(
         fs::read_to_string(calls).unwrap(),
@@ -625,7 +635,7 @@ fn providers_login_requires_confirmation_for_existing_or_unverified_auth() {
             .output()
             .unwrap();
         let failure = read_json(output, 1);
-        assert_eq!(failure["type"], "failed");
+        assert_eq!(failure["status"], "failed");
         assert_eq!(failure["code"], "confirmation_required");
         let message = failure["message"].as_str().unwrap();
         assert!(message.contains(detail));
@@ -664,7 +674,7 @@ fn providers_login_reports_native_failure_and_cancellation() {
         assert!(String::from_utf8_lossy(&output.stderr).contains("Follow the agy sign-in prompt"));
         assert_eq!(
             read_json(output, exit),
-            json!({"type":"failed","code":code,"message":message})
+            json!({"status":"failed","code":code,"message":message,"data":null})
         );
     }
 }
@@ -768,7 +778,7 @@ fn quota_show_reads_only_native_quota_or_usage() {
     assert_eq!(empty["available"], false);
     assert_eq!(empty["items"], json!([]));
     let error = read(&["q", "s", "-p", "agy"], "quota_error", 1);
-    assert_eq!(error["type"], "failed");
+    assert_eq!(error["status"], "failed");
     assert_eq!(error["code"], "authentication");
 
     assert_eq!(
@@ -826,7 +836,7 @@ fn quota_show_distinguishes_missing_values_from_zero_and_execution_errors() {
     assert_eq!(reached["items"][0]["status"], "exhausted");
     assert!(reached["items"][0]["remainingPercent"].is_null());
     let error = read("codex", "quota_error", 1);
-    assert_eq!(error["type"], "failed");
+    assert_eq!(error["status"], "failed");
     assert_eq!(error["code"], "authentication");
 }
 
@@ -984,8 +994,7 @@ fn mcp_setup_rejects_invalid_input_and_refuses_to_overwrite_unreadable_config() 
         .args(["-f", "-"])
         .output()
         .unwrap();
-    assert_eq!(output.status.code(), Some(2));
-    assert!(output.stdout.is_empty());
+    assert_eq!(read_json(output, 2)["code"], "invalid_request");
     assert!(!f.root.join(".config").exists());
 
     let config = f.root.join(".config/opencode/opencode.json");
@@ -1279,7 +1288,7 @@ fn deletes_linked_provider_sessions_and_retries_only_unfinished_work() {
     let active = read_json(delete(&["-y"], "agy_active"), 1);
     assert!(active["message"].as_str().unwrap().contains("agy"));
     let failure = read_json(delete(&["-y"], "delete_error"), 1);
-    assert_eq!(failure["type"], "failed");
+    assert_eq!(failure["status"], "failed");
     assert_eq!(failure["code"], "permission_denied");
     assert!(failure["message"].as_str().unwrap().contains("codex"));
     assert!(workspace.join("keep-until-deleted").exists());
@@ -1386,8 +1395,7 @@ fn lists_sessions_with_stable_cursor_and_isolated_data_dirs() {
             .args(["s", "l", "--limit", limit])
             .output()
             .unwrap();
-        assert_eq!(invalid.status.code(), Some(2));
-        assert!(invalid.stdout.is_empty());
+        assert_eq!(read_json(invalid, 2)["code"], "invalid_request");
     }
     let other = Fixture::new();
     let output = other.json_command().args(["s", "l"]).output().unwrap();

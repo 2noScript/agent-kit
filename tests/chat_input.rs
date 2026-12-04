@@ -13,6 +13,10 @@ use std::{
 
 use rusqlite::Connection;
 use serde_json::{json, Value};
+
+#[path = "fixtures/json_response.rs"]
+mod json_response;
+use json_response::response_data;
 use tempfile::TempDir;
 
 #[path = "fixtures/chat-input/opencode.rs"]
@@ -220,8 +224,9 @@ impl Fixture {
 }
 
 fn parse_output(output: Output) -> Value {
-    serde_json::from_slice(&output.stdout)
-        .unwrap_or_else(|error| panic!("{error}: {}", String::from_utf8_lossy(&output.stderr)))
+    let response = serde_json::from_slice(&output.stdout)
+        .unwrap_or_else(|error| panic!("{error}: {}", String::from_utf8_lossy(&output.stderr)));
+    response_data(response)
 }
 
 struct Chat {
@@ -251,7 +256,7 @@ impl Chat {
             for line in reader.lines() {
                 let line = line.unwrap();
                 if send
-                    .send(serde_json::from_str::<Value>(&line).unwrap())
+                    .send(response_data(serde_json::from_str(&line).unwrap()))
                     .is_err()
                 {
                     break;
@@ -264,10 +269,10 @@ impl Chat {
     fn event(&self, kind: &str) -> Value {
         loop {
             let event = self.events.recv_timeout(Duration::from_secs(8)).unwrap();
-            if event["type"] == kind {
+            if event["type"] == kind || (kind == "failed" && event["status"] == "failed") {
                 return event;
             }
-            assert_ne!(event["type"], "failed", "{event}");
+            assert_ne!(event["status"], "failed", "{event}");
         }
     }
 

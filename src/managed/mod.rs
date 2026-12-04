@@ -90,9 +90,9 @@ impl AgkitClient {
     }
 
     /// Execute a command object and return the same result object as the CLI.
-    pub async fn request(&self, request: JsonValue) -> JsonValue {
+    pub async fn run(&self, input: JsonValue) -> JsonValue {
         let result = async {
-            let request = api::decode(request)?;
+            let request = api::decode(input)?;
             let (reply, response) = oneshot::channel();
             runtime()?
                 .jobs
@@ -102,10 +102,10 @@ impl AgkitClient {
                     reply,
                 })
                 .map_err(|_| runtime_error())?;
-            response.await.map_err(|_| runtime_error())
+            response.await.map_err(|_| runtime_error())?
         }
         .await;
-        result.unwrap_or_else(api::failure_json)
+        api::response_json(result)
     }
 
     /// Start a chat from the request object accepted by the CLI.
@@ -190,7 +190,7 @@ enum Job {
     Json {
         data_dir: PathBuf,
         request: api::Request,
-        reply: oneshot::Sender<JsonValue>,
+        reply: oneshot::Sender<Result<JsonValue, Failure>>,
     },
 }
 
@@ -230,7 +230,7 @@ fn runtime() -> Result<&'static Runtime, Failure> {
                                         tokio::select! {
                                             _ = reply.closed() => {},
                                             result = api::dispatch(&data_dir, request) => {
-                                                let _ = reply.send(result.unwrap_or_else(api::failure_json));
+                                                let _ = reply.send(result);
                                             }
                                         }
                                     }

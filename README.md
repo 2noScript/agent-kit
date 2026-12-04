@@ -156,14 +156,15 @@ the source changes.
 
 ## JSON input
 
-Output is readable text by default. Use `--json` for app integration. Chat
-accepts one JSON request on stdin and returns one JSON event per line with the flag.
+Output is readable text by default. Use `--json` to receive `status`, `code`,
+`message`, and `data`. Chat accepts one JSON request on stdin and returns one
+response per line.
 
 ```sh
 printf '%s\n' '{"providerId":"codex","prompt":"Remember cedar."}' | agkit --json chat
 ```
 
-Use `sessionId` from the `completed` event in later requests. See the
+Use `data.sessionId` from the `completed` event in later requests. See the
 [CLI API reference](docs/cli-api.md) for all flags, events, and exit codes.
 
 ## Build from source

@@ -1,6 +1,7 @@
 use std::fmt::Display;
 use std::io::{self, Write};
 
+use agent_kit::api::Response;
 use agent_kit::providers::types::{AgentQuotaKind, ProviderAuthState};
 use chrono::{DateTime, Local, Utc};
 use serde::Serialize;
@@ -37,7 +38,7 @@ impl<W: Write> Output<W> {
 
     pub fn query(&mut self, value: &(impl Serialize + WriteText)) -> Result<(), Failure> {
         if self.json {
-            write_json_line(&mut self.writer, value)
+            write_json_line(&mut self.writer, &Response::success(value))
         } else {
             value
                 .write_text(&mut self.writer)
@@ -48,7 +49,8 @@ impl<W: Write> Output<W> {
 
     pub fn event(&mut self, event: &Event) -> Result<(), Failure> {
         if self.json {
-            return write_json_line(&mut self.writer, event).map_err(Failure::output);
+            return write_json_line(&mut self.writer, &Response::event(event))
+                .map_err(Failure::output);
         }
 
         if let Some(shown) = &mut self.streamed_text {

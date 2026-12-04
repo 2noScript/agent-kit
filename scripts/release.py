@@ -35,13 +35,19 @@ def smoke_test(directory, executable, version):
     def run(*args):
         return subprocess.check_output([binary, *args], text=True, timeout=30)
 
+    def run_json(*args):
+        response = json.loads(run("--json", *args))
+        if response["status"] != "success" or response["code"] != "ok":
+            raise ValueError(f"Packaged agkit returned {response}")
+        return response["data"]
+
     if run("--version").strip() != f"agkit {version}":
         raise ValueError("Packaged agkit version does not match Cargo.toml")
     if "Usage: agkit" not in run("--help"):
         raise ValueError("Packaged agkit did not display CLI help")
-    if not json.loads(run("--json", "p", "l"))["providers"]:
+    if not run_json("p", "l")["providers"]:
         raise ValueError("Packaged agkit has an empty provider catalog")
-    if json.loads(run("--data-dir", str(directory / "data"), "--json", "s", "l"))["sessions"]:
+    if run_json("--data-dir", str(directory / "data"), "s", "l")["sessions"]:
         raise ValueError("Packaged agkit did not initialize an empty session store")
 
 

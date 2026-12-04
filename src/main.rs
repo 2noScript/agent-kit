@@ -5,13 +5,14 @@ mod mcp;
 mod output;
 mod protocol;
 
-use std::{io, process::ExitCode};
+use std::{env, io, process::ExitCode};
 
 use agent_kit::{
-    api::{self, discovery},
+    api::{self, discovery, Response},
     managed::{self, AgkitClient},
 };
-use clap::Parser;
+use clap::{error::ErrorKind, Parser};
+use serde_json::json;
 
 use cli::{
     ChatCommand, Cli, Command, ModelsCommand, ProvidersCommand, QuotaCommand, SessionsCommand,
@@ -21,7 +22,18 @@ use protocol::{Event, Failure};
 
 #[tokio::main]
 async fn main() -> ExitCode {
-    let args = Cli::parse();
+    let arguments: Vec<_> = env::args_os().collect();
+    let args = match Cli::try_parse_from(&arguments) {
+        Ok(args) => args,
+        Err(error) => {
+            let json = arguments.iter().skip(1).take_while(|argument| *argument != "--")
+                .any(|argument| argument == "--json");
+            if json {
+                return print_parse_response(error);
+            }
+            error.exit();
+        }
+    };
     let mut output = Output::new(io::stdout().lock(), args.json);
     let result = async {
         match args.command {
@@ -146,6 +158,20 @@ async fn main() -> ExitCode {
             });
             ExitCode::from(if error.code == "cancelled" { 130 } else { 1 })
         }
+    }
+}
+
+fn print_parse_response(error: clap::Error) -> ExitCode {
+    let message = error.to_string();
+    let (response, exit) = match error.kind() {
+        ErrorKind::DisplayHelp => (Response::success(json!({"text": message})), 0),
+        ErrorKind::DisplayVersion => (Response::success(json!({"version": env!("CARGO_PKG_VERSION")})), 0),
+        _ => (Response::failure("invalid_request", message.trim_end()), 2),
+    };
+    if protocol::write_json_line(&mut io::stdout().lock(), &response).is_ok() {
+        ExitCode::from(exit)
+    } else {
+        ExitCode::FAILURE
     }
 }
 

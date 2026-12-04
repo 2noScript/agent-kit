@@ -60,7 +60,7 @@ Giữ `agent-kit` là package gốc để các dependency dùng `path` hoặc Gi
 | API Rust | Hành vi |
 | --- | --- |
 | `AgkitClient::open(None)` | Dùng kho dữ liệu mặc định của CLI. Python gọi `AgkitClient()` và TypeScript gọi `new AgkitClient()`. |
-| `AgkitClient::request(object).await` | Gọi thao tác và nhận kết quả dưới dạng object theo hợp đồng JSON của CLI. |
+| `AgkitClient::run(object).await` | Gọi thao tác và nhận kết quả dưới dạng object theo hợp đồng JSON của CLI. |
 | `AgkitClient::chat(object)` | Bắt đầu lượt chat từ object và đọc từng sự kiện JSON qua `read_event` hoặc `readEvent`. |
 | `AgkitClient::start_chat(request)` | Bắt đầu lượt và trả về `ChatTurn`. `session_id` có thể dùng lại để tiếp tục phiên. |
 | `ChatTurn::next_event().await` | Đọc từng sự kiện theo thứ tự. Sau sự kiện cuối `Completed` hoặc `Failed`, lần đọc tiếp theo trả `None`. |

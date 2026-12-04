@@ -13,6 +13,10 @@ use std::{
 
 use rusqlite::Connection;
 use serde_json::{json, Value};
+
+#[path = "fixtures/json_response.rs"]
+mod json_response;
+use json_response::response_data;
 use tempfile::TempDir;
 use uuid::Uuid;
 
@@ -242,7 +246,7 @@ impl RunningChat {
         let (send, events) = mpsc::channel();
         thread::spawn(move || {
             for line in stdout.lines() {
-                let event = serde_json::from_str(&line.unwrap()).unwrap();
+                let event = response_data(serde_json::from_str(&line.unwrap()).unwrap());
                 if send.send(event).is_err() {
                     return;
                 }
@@ -292,7 +296,7 @@ impl Drop for RunningChat {
 
 fn assert_accepted(ids: &TurnIds, output: Output) {
     assert_eq!(output.status.code(), Some(0), "{output:?}");
-    let result: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let result = response_data(serde_json::from_slice(&output.stdout).unwrap());
     assert_eq!(
         result,
         json!({"sessionId":ids.session,"turnId":ids.turn,"accepted":true})
@@ -301,7 +305,7 @@ fn assert_accepted(ids: &TurnIds, output: Output) {
 
 fn assert_failed(output: Output, code: &str) {
     assert_eq!(output.status.code(), Some(1), "{output:?}");
-    let error: Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert_eq!(error["type"], "failed");
+    let error = response_data(serde_json::from_slice(&output.stdout).unwrap());
+    assert_eq!(error["status"], "failed");
     assert_eq!(error["code"], code, "{error}");
 }

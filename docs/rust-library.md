@@ -26,7 +26,7 @@ Use `agent_kit::managed::AgkitClient` when the application needs the same persis
 
 The same API is exported as `agent_kit.AgkitClient` in Python and `AgkitClient` from `@2noscript/agent-kit` on Node.js. [Build and install the generated packages](library-bindings.md).
 
-Use `request` for command objects and `chat` with `read_event` for streaming event objects. `AgkitClient::open(None)` opens the same data directory as the CLI. [SDK JSON commands](cli-api.md#tích-hợp-qua-sdk-bằng-json)
+Use `run` for command objects and `chat` with `read_event` for streaming event objects. `AgkitClient::open(None)` opens the same data directory as the CLI. [SDK JSON commands](cli-api.md#tích-hợp-qua-sdk-bằng-json)
 
 ### 1. Inspect a provider & run a local CLI turn
 

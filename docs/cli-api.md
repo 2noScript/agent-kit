@@ -13,7 +13,7 @@ agkit [cờ chung] [nhóm] <lệnh> [cờ của lệnh] [đối số]
 3. Dùng chữ thường cho tên lệnh và cờ mới. Với lệnh và nhóm lệnh nghiệp vụ, khai báo tên ngắn cố định, duy nhất trong cùng cấp. Mỗi cấp vẫn là một đối số riêng, ví dụ `agkit p l` tương ứng với `agkit providers list`.
 4. Tên đầy đủ và tên ngắn dùng cùng bộ xử lý, tham số, đầu ra và mã thoát. Cho phép kết hợp tên đầy đủ với tên ngắn, ví dụ `agkit p list` và `agkit providers l`. Hiển thị tên ngắn cạnh tên đầy đủ trong `--help`.
 5. Giá trị của cờ giữ nguyên khi viết tắt lệnh. Ví dụ `agkit m l -p codex` vẫn dùng ID provider `codex`.
-6. Mỗi lệnh nghiệp vụ in văn bản dễ đọc mặc định. Khi có cờ chung `--json`, stdout chỉ chứa dữ liệu JSON của lệnh. Cả hai chế độ dùng chung phần xử lý và mã thoát.
+6. Mỗi lệnh nghiệp vụ in văn bản dễ đọc mặc định. Khi có cờ chung `--json`, stdout chỉ chứa phản hồi JSON theo [kiểu đầu ra](#kiểu-đầu-ra). Cả hai chế độ dùng chung phần xử lý và mã thoát.
 7. Bảng trên terminal đặt cột ID trước, cột tên ngay sau nếu có, rồi đến các thông tin khác.
 8. CLI nhận đầu vào và định dạng kết quả. Agent Kit điều phối các lượt, lưu phiên và chọn adapter. Mỗi adapter sở hữu quy tắc riêng của provider, gồm định dạng ID model, nhận diện profile và kiểm tra resume.
 9. `providerId` của `agkit` là tên lệnh CLI gốc. Dùng `agy` cho Antigravity. Agent Kit ánh xạ tên này sang ID adapter hiện có khi mở lại phiên đã lưu.
@@ -26,8 +26,8 @@ Khi thêm lệnh, cập nhật cú pháp đầy đủ và rút gọn trong tài 
 
 Ứng dụng ở bất kỳ ngôn ngữ nào có thể gọi binary `agkit`. Ứng dụng đóng gói đầu vào, gọi tiến trình và đọc kết quả. Rust xử lý adapter, phiên chat, cấu hình MCP và nhúng trực tiếp [catalog duy nhất](../src/catalog.json).
 
-- Gửi một đối tượng JSON của `chat` qua stdin rồi đóng stdin. Với `--json`, đọc từng sự kiện JSONL trên stdout đến `completed` hoặc `failed`.
-- Dùng `"interactive": true` trong yêu cầu chat để nhận `input_required`. Từ tiến trình khác, gửi `requestId` và `answers` qua stdin cho `chat answer --stdin` với cùng thư mục dữ liệu.
+- Gửi một đối tượng JSON của `chat` qua stdin rồi đóng stdin. Với `--json`, đọc từng dòng JSONL trên stdout đến `status: "success"` hoặc `status: "failed"`.
+- Dùng `"interactive": true` trong yêu cầu chat để nhận `data.type: "input_required"`. Từ tiến trình khác, gửi `data.requestId` của sự kiện dưới tên `requestId`, kèm `answers`, qua stdin cho `chat answer --stdin` với cùng thư mục dữ liệu.
 - Với API tra cứu, đọc một đối tượng JSON từ stdout khi dùng `--json`. Với `mcp install --json-input`, gửi một đối tượng cấu hình qua stdin. Dùng mã thoát để nhận biết kết quả thực thi.
 
 ## Tích hợp qua SDK bằng JSON
@@ -38,7 +38,7 @@ Khởi tạo bằng `new AgkitClient()` trong TypeScript, `AgkitClient()` trong 
 
 ### Kiểu đầu vào
 
-`client.request(input)` nhận một object gồm `method` và các trường của thao tác ngay cùng cấp. `client.chat(input)` nhận trực tiếp các trường của lượt chat. Dùng key `camelCase` và chỉ truyền các trường đã định nghĩa. Mỗi object có giới hạn 1 MiB khi mã hóa JSON. SDK trả object cùng cấu trúc với kết quả CLI. Lỗi thực thi trả `{"type":"failed","code":"…","message":"…"}`.
+`client.run(input)` nhận `command` là tên lệnh đầy đủ của CLI sau `agkit`, ví dụ `"models list"` cho `agkit models list -p codex`. Mỗi từ cách nhau một dấu cách, còn tham số của lệnh nằm ở các trường riêng ngay cùng cấp. Dùng `"version"` và `"help"` cho hai thao tác thông tin. `client.chat(input)` nhận trực tiếp các trường của lượt chat. Dùng key `camelCase` và chỉ truyền các trường đã định nghĩa. Mỗi object có giới hạn 1 MiB khi mã hóa JSON.
 
 Các kiểu dưới đây mô tả hợp đồng để dùng trong code ứng dụng. Binding TypeScript nhận `Record<string, unknown>` và Rust kiểm tra payload khi gọi hàm.
 
@@ -54,32 +54,32 @@ type McpServer =
   | { command: string; args?: string[]; env?: Record<string, string>; url?: never };
 
 type RequestInput =
-  | { method: "providers.list" }
-  | { method: "providers.status"; providerId?: ProviderId | null }
-  | { method: "providers.login"; providerId: ProviderId; yes?: boolean }
-  | { method: "models.list"; providerId: ProviderId }
-  | { method: "quota.show"; providerId: ProviderId }
-  | { method: "sessions.list"; limit?: number; cursor?: string | null }
+  | { command: "providers list" }
+  | { command: "providers status"; providerId?: ProviderId | null }
+  | { command: "providers login"; providerId: ProviderId; yes?: boolean }
+  | { command: "models list"; providerId: ProviderId }
+  | { command: "quota show"; providerId: ProviderId }
+  | { command: "sessions list"; limit?: number; cursor?: string | null }
   | {
-      method: "sessions.history";
+      command: "sessions history";
       sessionId: string;
       limit?: number;
       beforeSequence?: number | null;
     }
-  | { method: "sessions.delete"; sessionId: string; yes?: boolean }
-  | { method: "chat.steer"; sessionId: string; turnId?: string | null; prompt: string }
-  | { method: "chat.answer"; requestId: string; answers: Record<string, string[]> }
-  | { method: "mcp.list" }
-  | { method: "mcp.status"; targetId: string; name: string }
+  | { command: "sessions delete"; sessionId: string; yes?: boolean }
+  | { command: "chat steer"; sessionId: string; turnId?: string | null; prompt: string }
+  | { command: "chat answer"; requestId: string; answers: Record<string, string[]> }
+  | { command: "mcp list" }
+  | { command: "mcp status"; targetId: string; name: string }
   | {
-      method: "mcp.install";
+      command: "mcp install";
       targetId: string;
       config: { mcpServers: Record<string, McpServer> };
       replace?: boolean;
     }
-  | { method: "mcp.remove"; targetId: string; name: string }
-  | { method: "version" }
-  | { method: "help" };
+  | { command: "mcp remove"; targetId: string; name: string }
+  | { command: "version" }
+  | { command: "help" };
 
 type ChatInput = {
   providerId: ProviderId;
@@ -93,11 +93,125 @@ type ChatInput = {
 };
 ```
 
-- `providerId` dùng `agy` cho Antigravity. `targetId` lấy theo `id` từ `mcp.list`. Cấu hình `mcpServers` phải có ít nhất một server và mỗi server chọn `url` hoặc `command`.
+- `providerId` dùng `agy` cho Antigravity. `targetId` lấy theo `id` từ `mcp list`. Cấu hình `mcpServers` phải có ít nhất một server và mỗi server chọn `url` hoặc `command`.
 - `limit` mặc định là 20, nhận số nguyên từ 1 đến 100. Dùng `nextCursor` của trang trước cho `cursor`, hoặc `nextBeforeSequence` cho `beforeSequence` khi đọc lịch sử.
-- `sessions.delete` yêu cầu `yes: true`. `providers.login` gọi luồng đăng nhập của provider gốc và trả `confirmation_required` khi cần xác nhận đăng nhập lại. Bật `replace: true` khi muốn ghi đè mục MCP đã tồn tại.
+- `sessions delete` yêu cầu `yes: true`. `providers login` gọi luồng đăng nhập của provider gốc và trả `confirmation_required` khi cần xác nhận đăng nhập lại. Bật `replace: true` khi muốn ghi đè mục MCP đã tồn tại.
 - Bỏ `sessionId` khi tạo phiên mới. Khi tiếp tục hoặc steer, dùng ID do `agkit` trả về. Mặc định các cờ `stream`, `interactive` và `steerable` là `false`. Quy tắc chọn model và effort dùng chung với [đầu vào chat](#đầu-vào-của-chat).
-- `chat.steer` dùng `sessionId` và có thể ghim lượt bằng `turnId` từ sự kiện `started`. `chat.answer` dùng `requestId` từ `input_required`. Với mỗi `question.id`, truyền mảng `options[].value` đã chọn. Câu hỏi cho nhập tự do nhận chuỗi do người dùng nhập.
+- `chat steer` dùng `sessionId` và có thể ghim lượt bằng `turnId` từ sự kiện `started`. `chat answer` dùng `requestId` từ `input_required`. Với mỗi `question.id`, truyền mảng `options[].value` đã chọn. Câu hỏi cho nhập tự do nhận chuỗi do người dùng nhập.
+
+### Kiểu đầu ra
+
+`run()`, `readEvent()` và CLI với `--json` dùng chung bốn trường `status`, `code`, `message`, `data`. `status` cho biết kết quả hoặc tiến độ. `code` là mã dạng chuỗi để ứng dụng xử lý. `message` chứa thông báo khi lỗi. `data` chứa dữ liệu của thao tác hoặc sự kiện. Trong `data`, trường kiểu `T | null` có mặt với giá trị `null` khi thiếu dữ liệu. Danh sách rỗng trả `[]`. Trường có dấu `?` có thể vắng mặt.
+
+Ví dụ hai kết quả của `sessions delete`.
+
+```json
+{"status":"success","code":"ok","message":null,"data":{"sessionId":"…","deleted":true}}
+```
+
+```json
+{"status":"failed","code":"confirmation_required","message":"Send yes: true to delete the session and its linked provider sessions","data":null}
+```
+
+```ts
+type ErrorDetail = { code: string; message: string };
+type Success<T> = { status: "success"; code: "ok"; message: null; data: T };
+type Running<T> = { status: "running"; code: "in_progress"; message: null; data: T };
+type Failure = { status: "failed"; data: null } & ErrorDetail;
+
+type ProviderEntry = { providerId: ProviderId; name: string };
+type AuthState =
+  | "ready" | "not_installed" | "not_authenticated" | "needs_api_key" | "unavailable";
+type ProviderStatus = ProviderEntry & {
+  installed: boolean;
+  authState: AuthState | null;
+  binaryPath: string | null;
+};
+
+type ModelEntry = { id: string; name: string; effortLevels: string[] };
+type QuotaItem = {
+  id: string;
+  name: string;
+  kind: "quota" | "usage";
+  source: string | null;
+  periodSeconds: number | null;
+  remainingPercent: number | null;
+  resetAt: string | null;
+  status: string | null;
+  inputTokens: number | null;
+  outputTokens: number | null;
+  usedTokens: number | null;
+  totalCostUsd: number | null;
+};
+
+type SessionSummary = { sessionId: string; createdAtMs: number; updatedAtMs: number };
+type FinishedTurn = {
+  sequence: number;
+  providerId: ProviderId;
+  model: string | null;
+  effort: string | null;
+  status: "completed" | "failed" | "cancelled" | "interrupted";
+  prompt: string;
+  answer: string | null;
+  error: ErrorDetail | null;
+  startedAtMs: number;
+  finishedAtMs: number;
+};
+
+type McpTarget = { id: string; name: string; category: string; detected: boolean };
+
+type RequestResults = {
+  "providers list": { providers: ProviderEntry[] };
+  "providers status": { providers: ProviderStatus[] };
+  "providers login": ProviderEntry & { completed: boolean };
+  "models list": { providerId: ProviderId; models: ModelEntry[] };
+  "quota show": { providerId: ProviderId; available: boolean; checkedAt: string; items: QuotaItem[] };
+  "sessions list": { sessions: SessionSummary[]; nextCursor: string | null };
+  "sessions history": { sessionId: string; turns: FinishedTurn[]; nextBeforeSequence: number | null };
+  "sessions delete": { sessionId: string; deleted: boolean };
+  "chat steer": { sessionId: string; turnId: string; accepted: boolean };
+  "chat answer": { requestId: string; submitted: boolean };
+  "mcp list": { targets: McpTarget[] };
+  "mcp status": { targetId: string; name: string; configured: boolean };
+  "mcp install": { targetId: string; installed: string[]; overwritten: string[]; unchanged: string[] };
+  "mcp remove": { targetId: string; name: string; removed: boolean };
+  version: { version: string };
+  help: { stream: "chat"; commands: RequestInput["command"][] };
+};
+
+type RequestOutput<C extends RequestInput["command"]> = Success<RequestResults[C]> | Failure;
+
+type InputQuestion = {
+  id: string;
+  header: string;
+  question: string;
+  options: { value: string; label: string; description: string }[];
+  allowOther: boolean;
+  multiple: boolean;
+  maxSelections?: number;
+};
+
+type ChatProgress =
+  | { type: "started"; sessionId: string; turnId: string }
+  | { type: "answer_delta"; text: string }
+  | {
+      type: "input_required";
+      sessionId: string;
+      turnId: string;
+      requestId: string;
+      questions: InputQuestion[];
+      expiresAtMs: number;
+    };
+
+type ChatOutputEvent =
+  | Running<ChatProgress>
+  | Success<{ type: "completed"; sessionId: string; answer: string }>
+  | Failure;
+```
+
+- SDK trả `confirmation_required` nếu `sessions delete` thiếu xác nhận. CLI trả `data.deleted: false` và `status: "success"` nếu người dùng từ chối tại lời nhắc, vì lệnh đã xử lý xong lựa chọn.
+- `readEvent()` đọc một `ChatOutputEvent` mỗi lần. Sau phản hồi có `status` là `success` hoặc `failed`, lần đọc tiếp theo trả `undefined` trong TypeScript hoặc `None` trong Python và Rust.
+- Các kiểu trên là kiểu tham chiếu để dùng trong ứng dụng. Binding TypeScript trả `Record<string, unknown>`. `agkit --version --json` trả `data.version`. `agkit --help --json` trả nội dung trợ giúp trong `data.text`. `run({ command: "help" })` liệt kê tên lệnh trong `data.commands`.
 
 ### Gọi từ code
 
@@ -105,10 +219,16 @@ type ChatInput = {
 import { AgkitClient } from "@2noscript/agent-kit";
 
 const client = new AgkitClient();
-const models = await client.request({
-  method: "models.list",
+const result = (await client.run({
+  command: "models list",
   providerId: "codex",
-} satisfies RequestInput);
+} satisfies RequestInput)) as RequestOutput<"models list">;
+
+if (result.status === "failed") {
+  console.error(result.code, result.message);
+} else {
+  console.log(result.data.models);
+}
 
 const turn = client.chat({
   providerId: "codex",
@@ -119,13 +239,13 @@ const turn = client.chat({
 const firstEvent = await turn.readEvent();
 ```
 
-Trong Python, truyền `dict` với `await client.request({"method": "models.list", "providerId": "codex"})`. Trong Rust, truyền `serde_json::Value` với `client.request(json!({"method": "models.list", "providerId": "codex"})).await`. Hai ngôn ngữ dùng `read_event()` để đọc stream. Khi có `input_required`, gửi `chat.answer` qua `request(...)` rồi tiếp tục đọc lượt ban đầu đến `completed` hoặc `failed`.
+Trong Python, truyền `dict` với `await client.run({"command": "models list", "providerId": "codex"})`. Trong Rust, truyền `serde_json::Value` với `client.run(json!({"command": "models list", "providerId": "codex"})).await`. Hai ngôn ngữ dùng `read_event()` để đọc stream. Khi `data.type` là `input_required`, gửi `chat answer` qua `run(...)` rồi tiếp tục đọc luồng ban đầu đến `status: "success"` hoặc `status: "failed"`.
 
 ## Lệnh
 
 ☑ Đã triển khai và kiểm thử. ☐ Đang chờ triển khai hoặc kiểm thử.
 
-| Trạng thái | Lệnh đầy đủ | Dạng ngắn | Kết quả hoặc hành vi |
+| Trạng thái | Lệnh đầy đủ | Dạng ngắn | Dữ liệu kết quả hoặc hành vi |
 | --- | --- | --- | --- |
 | ☑ | `agkit chat --provider <provider> --model <model> [--stream] [--interactive] <prompt>` | `agkit c -p <provider> -m <model> [--stream] [--interactive] <prompt>` | Chạy một lượt. `--stream` nhận văn bản từ provider theo từng đoạn. `--interactive` cho phép provider hỏi người dùng. `--json` xuất sự kiện JSONL. Cả hai tên lệnh cũng nhận JSON qua stdin. |
 | ☑ | `agkit chat steer --session-id <id> [--turn-id <id>] <prompt>` | `agkit c st --session-id <id> [--turn-id <id>] <prompt>` | Gửi chỉ dẫn vào lượt đang chạy với `--steerable`. Thành công trả `{ sessionId, turnId, accepted }`. |
@@ -149,8 +269,8 @@ Trong Python, truyền `dict` với `await client.request({"method": "models.lis
 ## Định dạng đầu ra
 
 - Mặc định, các danh sách provider, trạng thái, model, quota và phiên in bảng có tiêu đề cột. `sessions history` hiển thị nội dung theo từng lượt. `chat` in câu trả lời khi hoàn tất hoặc in từng đoạn khi có `--stream`. Cả hai chế độ text in `Session ID` khi lượt hoàn tất. Lỗi khi thực thi được in trên stderr.
-- Với `--json`, các lệnh tra cứu in một đối tượng JSON trên một dòng. `chat` in một sự kiện JSON trên mỗi dòng. Lỗi khi thực thi trả `{"type":"failed","code":"…","message":"…"}` trên stdout. Log chẩn đoán vẫn đi qua stderr.
-- `--json` chọn định dạng đầu ra cho cả hai cách nhập bằng cờ và stdin. `--help` và `--version` in văn bản. Lỗi cú pháp luôn ghi trên stderr và trả mã `2`.
+- Với `--json`, một lệnh trả một phản hồi JSON trên stdout. `chat` in một phản hồi cho mỗi sự kiện trên một dòng. Lỗi trả `status: "failed"` cùng `code`, `message` và `data: null`. Log chẩn đoán đi qua stderr.
+- `--json` áp dụng cả khi nhập bằng cờ và stdin. Lỗi cú pháp trả mã thoát `2` và `code: "invalid_request"` ở chế độ JSON. Ở chế độ mặc định, trợ giúp và phiên bản in văn bản, còn lỗi cú pháp in trên stderr.
 
 ```sh
 agkit models list -p codex
@@ -187,22 +307,22 @@ printf '%s\n' '{"providerId":"codex","prompt":"Ghi nhớ từ cedar"}' | agkit -
 
 ## Sự kiện JSONL của `chat`
 
-Khi dùng `--json`, một lượt có thể phát nhiều `answer_delta` và kết thúc bằng `completed` hoặc `failed`.
+Khi dùng `--json`, một lượt có thể phát nhiều phản hồi `running` và kết thúc bằng đúng một phản hồi `success` hoặc `failed`.
 
 Dùng `--json chat --stream` để nhận delta gốc qua JSONL. Codex dùng App Server, OpenCode dùng sự kiện từ server loopback riêng của lượt chat và Antigravity dùng `agy --output-format stream-json`. Mỗi adapter trả cùng hợp đồng bên dưới. Có thể dùng `--session-id` để tiếp tục lượt chat với `--stream`.
 
-| `type` | Trường dữ liệu |
-| --- | --- |
-| `started` | `sessionId` và `turnId` của lượt đã sẵn sàng nhận steer. Chỉ có khi dùng `--steerable`. |
-| `answer_delta` | `text` là toàn bộ câu trả lời tích lũy đến thời điểm đó. |
-| `input_required` | `sessionId`, `turnId`, `requestId`, `questions` và hạn trả lời `expiresAtMs` theo Unix milliseconds. Chỉ phát khi bật chế độ tương tác và provider thực sự hỏi. |
-| `completed` | `sessionId` là ID để tiếp tục phiên, `answer` là câu trả lời cuối. |
-| `failed` | `code` là mã lỗi, `message` là thông báo lỗi. |
+| `status` | `data.type` | Trường dữ liệu |
+| --- | --- | --- |
+| `running` | `started` | `data.sessionId` và `data.turnId` của lượt đã sẵn sàng nhận steer. Chỉ có khi dùng `--steerable`. |
+| `running` | `answer_delta` | `data.text` là toàn bộ câu trả lời tích lũy đến thời điểm đó. |
+| `running` | `input_required` | `sessionId`, `turnId`, `requestId`, `questions` và `expiresAtMs` nằm trong `data`. Chỉ phát khi bật tương tác và provider thực sự hỏi. |
+| `success` | `completed` | `data.sessionId` là ID để tiếp tục phiên, `data.answer` là câu trả lời cuối. |
+| `failed` | | `code` và `message` nằm ở cấp gốc. `data` là `null`. |
 
 ### Điều hướng lượt đang chạy
 
 Bật `--steerable` khi bắt đầu lượt. Khi adapter sẵn sàng nhận chỉ dẫn, đầu ra
-JSONL có sự kiện `{"type":"started","sessionId":"…","turnId":"…"}`. Ở chế độ
+JSONL có phản hồi `{"status":"running","code":"in_progress","message":null,"data":{"type":"started","sessionId":"…","turnId":"…"}}`. Ở chế độ
 text, hai ID hiển thị trên stderr trước khi người dùng gửi chỉ dẫn.
 
 ```sh
@@ -265,7 +385,7 @@ Chạy bộ [test hỏi đáp](../tests/chat_input.rs) bằng `cargo test --lock
 | --- | --- |
 | `0` | Lệnh thành công hoặc đã in trợ giúp hay phiên bản. |
 | `1` | Lỗi khi thực thi. Chi tiết trên stderr ở chế độ văn bản hoặc trong `failed` trên stdout với `--json`. |
-| `2` | Sai cú pháp dòng lệnh. Chi tiết nằm trên stderr. |
+| `2` | Sai cú pháp dòng lệnh. Chi tiết trên stderr ở chế độ văn bản hoặc trong phản hồi `failed` trên stdout với `--json`. |
 | `130` | Lượt chat bị hủy. Mã lỗi là `cancelled`. |
 
 ## API tra cứu
@@ -282,7 +402,7 @@ Chạy bộ [test hỏi đáp](../tests/chat_input.rs) bằng `cargo test --lock
 Ví dụ kết quả với một ID model minh họa.
 
 ```json
-{"providerId":"codex","models":[{"id":"model-a","name":"Model A","effortLevels":["low","medium"]}]}
+{"status":"success","code":"ok","message":null,"data":{"providerId":"codex","models":[{"id":"model-a","name":"Model A","effortLevels":["low","medium"]}]}}
 ```
 
 ### Trạng thái provider
@@ -303,7 +423,7 @@ agkit --json p s -p codex
 
 Khi provider cần đăng nhập, `agkit` mở thẳng luồng đăng nhập. Nếu thông tin xác thực đã có hoặc chưa xác minh được trạng thái, như với OpenCode, `agkit` hỏi `[y/N]`. Nhập `y` hoặc `yes` để tiếp tục, `n`, `no` hoặc Enter để bỏ qua. Dùng `-y` hoặc `--yes` để xác nhận trước. Khi cần xác nhận mà stdin không phải terminal, lệnh trả lỗi `confirmation_required` và hướng dẫn dùng `--yes`.
 
-Thêm `--json` để nhận một đối tượng `{ providerId, name, completed }` trên stdout. Lời nhắc tương tác đi qua stderr. `completed: true` phản ánh mã thoát thành công của luồng đăng nhập. Khi người dùng bỏ qua, lệnh trả `completed: false` và mã thoát `0`. `providers status` kiểm tra trạng thái riêng. Lỗi đăng nhập trả `failed` với mã `authentication`. Khi hủy luồng đăng nhập, mã thoát là `130` và mã lỗi là `cancelled`.
+Thêm `--json` để nhận `{ providerId, name, completed }` trong `data`. Lời nhắc tương tác đi qua stderr. `completed: true` phản ánh mã thoát thành công của luồng đăng nhập. Khi người dùng bỏ qua, lệnh trả `completed: false` và mã thoát `0`. `providers status` kiểm tra trạng thái riêng. Lỗi đăng nhập trả `failed` với mã `authentication`. Khi hủy luồng đăng nhập, mã thoát là `130` và mã lỗi là `cancelled`.
 
 ```sh
 agkit p log -p opencode
@@ -344,7 +464,7 @@ usage/1d  1-day usage  usage  none       none      none    150    50      200   
 
 Luôn dùng cùng thứ tự cột. Các cột `INPUT` và `OUTPUT` tính theo token. Ô thiếu dữ liệu hiển thị `none`. Giờ reset hiển thị theo múi giờ máy chạy, kèm độ lệch UTC. Khi danh sách rỗng, in `No quota or usage data available.` dưới tiêu đề bảng.
 
-**JSON với `--json`**
+**Trường `data` khi truy vấn quota thành công**
 
 | Trường | Kiểu | Quy ước |
 | --- | --- | --- |
@@ -432,7 +552,7 @@ Luôn dùng cùng thứ tự cột. Các cột `INPUT` và `OUTPUT` tính theo t
 }
 ```
 
-Adapter chuẩn hóa ID, kỳ, số liệu và thời điểm từ CLI gốc. Agent Kit gọi adapter đã chọn. Lớp CLI in bảng hoặc JSON từ cùng kết quả. Hợp đồng quota hiện có của SDK giữ nguyên.
+Adapter chuẩn hóa ID, kỳ, số liệu và thời điểm từ CLI gốc. Agent Kit gọi adapter đã chọn. Lớp CLI in bảng hoặc đặt cùng kết quả vào `data` của phản hồi JSON.
 
 ### Đọc phiên và lịch sử
 

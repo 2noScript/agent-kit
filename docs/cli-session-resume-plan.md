@@ -80,7 +80,7 @@ Tên repo là `agent-kit`. `agkit` là CLI độc lập để chạy trực ti�
 
 Lệnh và cờ không hợp lệ trả mã thoát khác 0, đưa thông báo chẩn đoán qua stderr và không khởi chạy provider. `--help` và `--version` trả mã thoát 0. Các lệnh con quản lý provider, model hoặc phiên sẽ được chốt khi thiết kế từng tính năng.
 
-**Khi app gọi CLI:** client khởi chạy `agkit --json chat` và gửi JSON qua stdin. CLI đọc một đối tượng JSON đến EOF và trả JSONL với cờ `--json`. Sự kiện `answer_delta` chứa câu trả lời tích lũy, `completed` chứa `sessionId` và câu trả lời cuối, còn `failed` chứa mã và thông báo. Xem [định dạng đầu ra và mã thoát](cli-api.md#định-dạng-đầu-ra) trong tài liệu CLI.
+**Khi app gọi CLI:** client khởi chạy `agkit --json chat` và gửi JSON qua stdin. CLI đọc một đối tượng JSON đến EOF và trả JSONL với cờ `--json`. `data.type: "answer_delta"` chứa câu trả lời tích lũy trong `data.text`, `data.type: "completed"` chứa `data.sessionId` và `data.answer`, còn `status: "failed"` chứa mã và thông báo ở cấp gốc. Xem [định dạng đầu ra và mã thoát](cli-api.md#định-dạng-đầu-ra) trong tài liệu CLI.
 
 **Đánh đổi.** Một bản triển khai giúp mọi client có cùng hành vi và chỉ phải sửa hoặc test logic phiên ở một nơi. So với SDK chạy trong cùng tiến trình, cách này thêm chi phí khởi chạy và yêu cầu phân phối binary phù hợp. App cần quản lý việc tìm binary, cập nhật phiên bản và xử lý lỗi/hủy tiến trình.
 
