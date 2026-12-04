@@ -1,3 +1,4 @@
+mod import;
 mod input;
 pub mod queries;
 mod sessions;
@@ -20,12 +21,15 @@ pub use sessions::{HistoryTurn, ProviderSession, Turn};
 pub use steering::SteerStatus;
 
 const DATABASE_FILE: &str = "agkit.sqlite3";
-const SCHEMA_VERSION: i64 = 4;
+const SCHEMA_VERSION: i64 = 5;
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 
 fn validate_page(limit: u16) -> Result<(), Failure> {
     if !(1..=100).contains(&limit) {
-        return Err(Failure::new("invalid_request", "Limit must be between 1 and 100"));
+        return Err(Failure::new(
+            "invalid_request",
+            "Limit must be between 1 and 100",
+        ));
     }
     Ok(())
 }
@@ -94,6 +98,13 @@ impl Store {
             transaction
                 .execute_batch(include_str!(
                     "../../../migrations/004_create_turn_input.sql"
+                ))
+                .map_err(Failure::storage)?;
+        }
+        if version < 5 {
+            transaction
+                .execute_batch(include_str!(
+                    "../../../migrations/005_create_session_imports.sql"
                 ))
                 .map_err(Failure::storage)?;
         }

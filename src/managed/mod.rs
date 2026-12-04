@@ -28,9 +28,9 @@ pub use sessions::delete as delete_session;
 pub use steering::send as steer;
 pub use storage::queries::{has_session, list_sessions, session_history};
 pub use types::{
-    parse_session_id, supported_effort, ChatEvent, ChatProvider, ChatRequest, Failure,
-    FinishedTurn, HistoryPage, InputReply, InputResult, ManagedError, SessionPage, SessionSummary,
-    SteerResult, TurnError,
+    parse_session_id, supported_effort, ChatEvent, ChatProvider, ChatRequest, ChatSetup, Failure,
+    FinishedTurn, HistoryPage, ImportedTurn, InputReply, InputResult, ManagedError, SessionPage,
+    SessionSummary, SteerResult, TurnError, TurnOutcome,
 };
 
 #[cfg_attr(feature = "uniffi-bindings", derive(uniffi::Object))]
@@ -56,21 +56,7 @@ impl AgkitClient {
 #[cfg_attr(feature = "uniffi-bindings", uniffi::export)]
 impl AgkitClient {
     pub fn start_chat(&self, request: ChatRequest) -> Result<Arc<ChatTurn>, ManagedError> {
-        let (send, events) = mpsc::unbounded_channel();
-        let (cancel, cancellation) = watch::channel(false);
-        runtime()?
-            .jobs
-            .send(Job::Chat(StartTurn {
-                data_dir: self.data_dir.clone(),
-                request,
-                events: send,
-                cancel: cancellation,
-            }))
-            .map_err(|_| runtime_error())?;
-        Ok(Arc::new(ChatTurn {
-            events: Mutex::new(events),
-            cancel,
-        }))
+        self.start_chat_with_setup(request, ChatSetup::default())
     }
 
     pub async fn answer(
@@ -128,6 +114,125 @@ impl AgkitClient {
 }
 
 impl AgkitClient {
+    pub fn start_chat_with_setup(
+        &self,
+        request: ChatRequest,
+        setup: ChatSetup,
+    ) -> Result<Arc<ChatTurn>, ManagedError> {
+        let (send, events) = mpsc::unbounded_channel();
+        let (cancel, cancellation) = watch::channel(false);
+        runtime()?
+            .jobs
+            .send(Job::Chat(StartTurn {
+                data_dir: self.data_dir.clone(),
+                request,
+                setup,
+                events: send,
+                cancel: cancellation,
+            }))
+            .map_err(|_| runtime_error())?;
+        Ok(Arc::new(ChatTurn {
+            events: Mutex::new(events),
+            cancel,
+        }))
+    }
+
+    pub async fn import_history(
+        &self,
+        source_id: String,
+        turns: Vec<ImportedTurn>,
+    ) -> Result<String, ManagedError> {
+        let directory = self.data_dir.clone();
+        tokio::task::spawn_blocking(move || {
+            storage::Store::open(&directory)?.import_history(source_id, turns)
+        })
+        .await
+        .map_err(|_| runtime_error())?
+        .map_err(Into::into)
+    }
+
+    pub async fn read_turn(
+        &self,
+        turn_id: uuid::Uuid,
+    ) -> Result<Option<TurnOutcome>, ManagedError> {
+        let directory = self.data_dir.clone();
+        tokio::task::spawn_blocking(move || storage::queries::read_turn(&directory, turn_id))
+            .await
+            .map_err(|_| runtime_error())?
+            .map_err(Into::into)
+    }
+
+    pub async fn history(
+        &self,
+        session_id: String,
+        limit: u16,
+        before_sequence: Option<i64>,
+    ) -> Result<HistoryPage, ManagedError> {
+        let directory = self.data_dir.clone();
+        tokio::task::spawn_blocking(move || {
+            session_history(&directory, &session_id, limit, before_sequence)
+        })
+        .await
+        .map_err(|_| runtime_error())?
+        .map_err(Into::into)
+    }
+
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    pub async fn install_mcp_if_current(
+        &self,
+        target: String,
+        config: JsonValue,
+        previous: Option<JsonValue>,
+        replace: bool,
+    ) -> Result<crate::mcp_agents::McpInstallChanges, ManagedError> {
+        tokio::task::spawn_blocking(move || {
+            let target = api::mcp::target(&target)?;
+            target
+                .install_if_current(&config, replace, previous.as_ref())
+                .map_err(|error| Failure::new(error.code(), error.to_string()))
+        })
+        .await
+        .map_err(|_| runtime_error())?
+        .map_err(Into::into)
+    }
+
+    /// Desktop readiness and MCP attachment for a provider exposed by this client.
+    pub async fn provider_descriptor(
+        &self,
+        provider: api::types::Provider,
+        mcp_name: &str,
+    ) -> Result<crate::providers::types::AgentProviderDescriptor, ManagedError> {
+        let mut descriptor = crate::providers::inspect_provider(
+            provider.adapter_id(),
+            &crate::providers::types::AgentProviderConfig::default(),
+            mcp_name,
+        )
+        .await
+        .map_err(|error| Failure::provider(error, false))?;
+        descriptor.id = provider.id().to_owned();
+        Ok(descriptor)
+    }
+
+    /// Model-aware quota snapshot for an embedding application's existing quota UI.
+    pub async fn quota_snapshot(
+        &self,
+        provider: api::types::Provider,
+        model: Option<&str>,
+    ) -> Result<crate::providers::types::AgentQuotaSnapshot, ManagedError> {
+        use crate::providers::types::AgentProviderConfig;
+        let config = AgentProviderConfig {
+            provider: provider.adapter_id().into(),
+            model: model.unwrap_or_default().into(),
+            ..Default::default()
+        };
+        let mut snapshot =
+            crate::providers::inspect_provider_quota(provider.adapter_id(), &config, None)
+                .await
+                .map_err(|error| Failure::provider(error, false))?;
+        snapshot.provider_id = provider.id().to_owned();
+        Ok(snapshot)
+    }
+
     pub fn new(data_dir: String) -> Result<Arc<Self>, ManagedError> {
         Ok(Arc::new(Self::from_path(PathBuf::from(data_dir))?))
     }
@@ -176,6 +281,7 @@ impl Drop for ChatTurn {
 struct StartTurn {
     data_dir: PathBuf,
     request: ChatRequest,
+    setup: ChatSetup,
     events: mpsc::UnboundedSender<ChatEvent>,
     cancel: watch::Receiver<bool>,
 }
@@ -213,6 +319,7 @@ fn runtime() -> Result<&'static Runtime, Failure> {
                                         if let Err(error) = chat::run(
                                             &turn.data_dir,
                                             turn.request,
+                                            turn.setup,
                                             &turn.events,
                                             turn.cancel,
                                         )

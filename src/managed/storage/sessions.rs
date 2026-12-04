@@ -103,13 +103,33 @@ impl Store {
     }
 
     /// The caller holds the per-session lock across this transaction and the provider turn.
-    pub fn begin(&mut self, id: Uuid, new: bool, request: &ChatRequest) -> Result<Turn, Failure> {
+    pub fn begin(
+        &mut self,
+        id: Uuid,
+        new: bool,
+        request: &ChatRequest,
+        turn_id: Uuid,
+    ) -> Result<Turn, Failure> {
         let now = Utc::now().timestamp_millis();
         let session_id = id.to_string();
         let tx = self
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(Failure::storage)?;
+        let turn_id = turn_id.to_string();
+        if tx
+            .query_row(
+                "SELECT EXISTS (SELECT 1 FROM turns WHERE turn_id = ?1)",
+                [&turn_id],
+                |row| row.get::<_, bool>(0),
+            )
+            .map_err(Failure::storage)?
+        {
+            return Err(Failure::new(
+                "turn_exists",
+                "The turn was already submitted",
+            ));
+        }
         if !new
             && tx
                 .query_row(
@@ -149,7 +169,6 @@ impl Store {
             params![session_id, now],
         )
         .map_err(Failure::storage)?;
-        let turn_id = Uuid::new_v4().to_string();
         tx.execute(
             "INSERT INTO turns (session_id, sequence, turn_id, provider_id, model_id, effort, prompt, status, started_at_ms)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'running', ?8)",

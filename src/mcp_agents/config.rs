@@ -133,6 +133,23 @@ impl McpConfigTarget {
         input: &Value,
         replace: bool,
     ) -> Result<McpInstallChanges, McpConfigError> {
+        self.install_if_current(input, replace, None)
+    }
+
+    pub(crate) fn install_if_current(
+        &self,
+        input: &Value,
+        replace: bool,
+        previous: Option<&Value>,
+    ) -> Result<McpInstallChanges, McpConfigError> {
+        let mut expected = BTreeMap::new();
+        if let Some(previous) = previous {
+            for (name, transport) in
+                parse_mcp_servers_config(previous).map_err(McpConfigError::InvalidRequest)?
+            {
+                expected.insert(name.clone(), native_entry(self.spec, &name, &transport));
+            }
+        }
         let entries = parse_mcp_servers_config(input).map_err(McpConfigError::InvalidRequest)?;
         let mut names = BTreeSet::new();
         let mut requested = Vec::with_capacity(entries.len());
@@ -158,19 +175,27 @@ impl McpConfigTarget {
 
         let mut changes = McpInstallChanges::default();
         let mut updates = Vec::new();
+        let mut conflicts = Vec::new();
         for (name, entry) in requested {
             match existing.compare(&name, &entry)? {
                 Some(true) => {
                     changes.unchanged.push(name);
                     continue;
                 }
-                Some(false) => changes.overwritten.push(name.clone()),
+                Some(false) => {
+                    changes.overwritten.push(name.clone());
+                    if !replace
+                        && !matches!(expected.get(&name), Some(old) if existing.compare(&name, old)? == Some(true))
+                    {
+                        conflicts.push(name.clone());
+                    }
+                }
                 None => changes.installed.push(name.clone()),
             }
             updates.push((name, entry));
         }
-        if !replace && !changes.overwritten.is_empty() {
-            return Err(McpConfigError::ConflictingServers(changes.overwritten));
+        if !conflicts.is_empty() {
+            return Err(McpConfigError::ConflictingServers(conflicts));
         }
         if !updates.is_empty() {
             for (name, entry) in &updates {
@@ -656,4 +681,38 @@ fn write_config(path: &Path, original: Option<&str>, updated: &str) -> Result<()
         })?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rotates_only_the_previously_installed_mcp_configuration() {
+        let root = tempfile::tempdir().unwrap();
+        let target = McpConfigTarget {
+            spec: mcp_agent("codex").unwrap(),
+            path: root.path().join("config.toml"),
+        };
+        let config = |suffix: &str| {
+            json!({"mcpServers": {"browser": {
+                "url": format!("http://127.0.0.1:8080/mcp/{suffix}")
+            }}})
+        };
+        let first = config("first");
+        let second = config("second");
+        target.install(&first, false).unwrap();
+        let updated = target
+            .install_if_current(&second, false, Some(&first))
+            .unwrap();
+        assert_eq!(updated.overwritten, ["browser"]);
+        assert!(matches!(
+            target.install_if_current(&config("next"), false, Some(&first)),
+            Err(McpConfigError::ConflictingServers(_))
+        ));
+        assert_eq!(
+            target.install(&second, false).unwrap().unchanged,
+            ["browser"]
+        );
+    }
 }

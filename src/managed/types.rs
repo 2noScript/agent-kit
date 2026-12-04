@@ -1,6 +1,6 @@
 use std::io;
 
-use serde::{Serialize, Serializer};
+use serde::Serialize;
 use uuid::Uuid;
 
 use crate::{
@@ -43,13 +43,6 @@ impl ChatProvider {
     }
 }
 
-fn serialize_cli_provider<S: Serializer>(
-    provider: &ChatProvider,
-    ser: S,
-) -> Result<S::Ok, S::Error> {
-    ser.serialize_str(provider.cli_id())
-}
-
 #[derive(Clone)]
 #[cfg_attr(feature = "uniffi-bindings", derive(uniffi::Record))]
 pub struct ChatRequest {
@@ -61,6 +54,36 @@ pub struct ChatRequest {
     pub stream: bool,
     pub steerable: bool,
     pub interactive: bool,
+}
+
+/// Configuration supplied by the embedding application. System context is not stored in history.
+#[derive(Default)]
+pub struct ChatSetup {
+    pub system_context: String,
+    pub auto_approve_tools: bool,
+    /// Stable UUID for the application's submission. An existing UUID is never executed twice.
+    pub turn_id: Option<Uuid>,
+}
+
+pub struct ImportedTurn {
+    pub turn_id: String,
+    pub steering: Vec<String>,
+    pub provider_id: String,
+    pub model: Option<String>,
+    pub effort: Option<String>,
+    pub prompt: String,
+    pub answer: Option<String>,
+    pub status: String,
+    pub error: Option<TurnError>,
+    pub started_at_ms: i64,
+    pub finished_at_ms: i64,
+}
+
+pub struct TurnOutcome {
+    pub session_id: String,
+    pub status: String,
+    pub answer: Option<String>,
+    pub error: Option<TurnError>,
 }
 
 pub enum InputReply {
@@ -127,8 +150,9 @@ pub struct HistoryPage {
 #[serde(rename_all = "camelCase")]
 pub struct FinishedTurn {
     pub sequence: i64,
-    #[serde(serialize_with = "serialize_cli_provider")]
-    pub provider_id: ChatProvider,
+    #[serde(skip)]
+    pub turn_id: String,
+    pub provider_id: String,
     pub model: Option<String>,
     pub effort: Option<String>,
     pub status: String,

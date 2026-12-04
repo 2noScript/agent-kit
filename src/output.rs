@@ -351,7 +351,7 @@ impl WriteText for HistoryPage {
                 output,
                 "\nTurn {}  {}",
                 turn.sequence,
-                turn.provider_id.cli_id()
+                turn.provider_id.as_str()
             )?;
             if let Some(model) = &turn.model {
                 write!(output, "  Model: {model}")?;

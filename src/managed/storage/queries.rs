@@ -1,6 +1,6 @@
 use std::{fs, io::ErrorKind, path::Path};
 
-use rusqlite::{params, types::Type, Connection, OpenFlags};
+use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
 use uuid::Uuid;
 
 use super::{
@@ -8,7 +8,7 @@ use super::{
 };
 use crate::managed::types::{
     parse_session_id, ChatProvider, Failure, FinishedTurn, HistoryPage, SessionPage,
-    SessionSummary, TurnError,
+    SessionSummary, TurnError, TurnOutcome,
 };
 
 pub fn list_sessions(
@@ -84,7 +84,7 @@ pub fn session_history(
     let mut statement = snapshot
         .prepare(
             "SELECT sequence, provider_id, model_id, effort, status, prompt, answer,
-                    error_code, error_message, started_at_ms, finished_at_ms
+                    error_code, error_message, started_at_ms, finished_at_ms, turn_id
              FROM turns WHERE session_id = ?1 AND sequence <= ?2 AND status <> 'running'
              ORDER BY sequence DESC LIMIT ?3",
         )
@@ -95,19 +95,14 @@ pub fn session_history(
             params![session_id, last_sequence, i64::from(limit) + 1],
             |row| {
                 let adapter_id: String = row.get(1)?;
-                let provider_id = ChatProvider::from_id(&adapter_id).ok_or_else(|| {
-                    rusqlite::Error::FromSqlConversionFailure(
-                        1,
-                        Type::Text,
-                        std::io::Error::new(ErrorKind::InvalidData, "Unknown stored provider ID")
-                            .into(),
-                    )
-                })?;
+                let provider_id = ChatProvider::from_id(&adapter_id)
+                    .map_or(adapter_id.clone(), |provider| provider.cli_id().to_owned());
                 let code: Option<String> = row.get(7)?;
                 let message: Option<String> = row.get(8)?;
                 Ok(FinishedTurn {
                     sequence: row.get(0)?,
                     provider_id,
+                    turn_id: row.get(11)?,
                     model: row.get(2)?,
                     effort: row.get(3)?,
                     status: row.get(4)?,
@@ -135,6 +130,26 @@ pub fn session_history(
         turns,
         next_before_sequence,
     })
+}
+
+pub fn read_turn(root: &Path, id: Uuid) -> Result<Option<TurnOutcome>, Failure> {
+    let Some(connection) = open_existing(root)? else {
+        return Ok(None);
+    };
+    connection.query_row(
+        "SELECT session_id, status, answer, error_code, error_message FROM turns WHERE turn_id = ?1",
+        [id.to_string()],
+        |row| {
+            let code: Option<String> = row.get(3)?;
+            let message: Option<String> = row.get(4)?;
+            Ok(TurnOutcome {
+                session_id: row.get(0)?,
+                status: row.get(1)?,
+                answer: row.get(2)?,
+                error: code.zip(message).map(|(code, message)| TurnError { code, message }),
+            })
+        },
+    ).optional().map_err(Failure::storage)
 }
 
 fn open_existing(root: &Path) -> Result<Option<Connection>, Failure> {

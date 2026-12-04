@@ -16,7 +16,7 @@ use super::{
     sessions::profile_key,
     steering,
     storage::{HistoryTurn, ProviderSession, Store, Turn},
-    types::{parse_session_id, supported_effort, ChatEvent, ChatRequest, Failure},
+    types::{parse_session_id, supported_effort, ChatEvent, ChatRequest, ChatSetup, Failure},
 };
 
 const MAX_PROMPT_BYTES: usize = 24 * 1024;
@@ -25,10 +25,17 @@ const TURN_TIMEOUT: Duration = Duration::from_secs(300);
 pub async fn run(
     data_dir: &Path,
     mut request: ChatRequest,
+    setup: ChatSetup,
     events: &mpsc::UnboundedSender<ChatEvent>,
     cancel: watch::Receiver<bool>,
 ) -> Result<(), Failure> {
     validate(&mut request)?;
+    if setup.system_context.contains('\0') {
+        return Err(Failure::new(
+            "invalid_request",
+            "System context cannot contain NUL",
+        ));
+    }
     let requested = request
         .session_id
         .as_deref()
@@ -40,7 +47,8 @@ pub async fn run(
         return Err(Failure::unknown_session());
     }
     let _lock = store.lock_session(id, cancel.clone()).await?;
-    let turn = store.begin(id, requested.is_none(), &request)?;
+    let turn_id = setup.turn_id.unwrap_or_else(Uuid::new_v4);
+    let turn = store.begin(id, requested.is_none(), &request, turn_id)?;
     let provider = request.provider_id.id();
     let result = async {
         let client = AgentClient::new("agkit");
@@ -60,6 +68,19 @@ pub async fn run(
         }
         let prompt = assemble_prompt(&store, &turn, &request.prompt, saved.as_ref())?;
         let working_dir = store.working_dir(id, provider)?;
+        let limit = if cfg!(windows) {
+            12 * 1024
+        } else {
+            MAX_PROMPT_BYTES
+        };
+        if !setup.system_context.is_empty()
+            && setup.system_context.len().saturating_add(prompt.len()) > limit.saturating_sub(32)
+        {
+            return Err(Failure::new(
+                "context_too_large",
+                "The context and prompt exceed the command size",
+            ));
+        }
         let expected = saved.as_ref().map(|saved| saved.id.as_str());
 
         let req = AgentTurnRequest {
@@ -67,7 +88,8 @@ pub async fn run(
             model: request.model.clone(),
             effort: request.effort.clone(),
             working_dir,
-            // Keep each provider's normal restrictions.
+            system_context: setup.system_context,
+            auto_approve_tools: setup.auto_approve_tools,
             ..AgentTurnRequest::new(prompt)
         };
         let (provider_session_id, answer) = execute(
