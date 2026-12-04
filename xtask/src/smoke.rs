@@ -92,8 +92,7 @@ fn test_environment(command: &mut Command, data: &Path) {
         .env("HOME", data)
         .env("LOCALAPPDATA", data)
         .env("XDG_DATA_HOME", data)
-        .env_remove("CODEX_HOME")
-        .env("AGKIT_SDK_SMOKE_DATA", data.join("explicit"));
+        .env_remove("CODEX_HOME");
 }
 
 const PYTHON_SMOKE: &str = r#"
@@ -102,57 +101,38 @@ import os
 import agent_kit as kit
 
 async def main():
-    client = kit.AgkitClient(os.environ["AGKIT_SDK_SMOKE_DATA"])
-    turn = client.start_chat(kit.ChatRequest(
-        session_id=None, provider_id=kit.ChatProvider.CODEX, model="fixture",
-        effort="default", prompt="Ask a question", stream=True,
-        steerable=False, interactive=True,
-    ))
-    question = await turn.next_event()
-    assert question.is_input_required(), question
-    option = question.questions[0].options[0]
-    assert option.label == "Oak"
-    reply = await client.answer(question.request_id, {"tree": [option.value]})
-    assert reply.submitted
-    try:
-        await client.answer(question.request_id, {"tree": ["Oak"]})
-    except kit.ManagedError.Failed as error:
-        assert error.code == "input_not_pending"
-    else:
-        raise AssertionError("An answer was accepted twice")
-    while True:
-        event = await turn.next_event()
-        if event.is_completed():
-            assert event.session_id == question.session_id
-            assert event.answer == "Oak"
-            break
-        assert event.is_answer_delta(), event
-    assert await turn.next_event() is None
-
     default_client = kit.AgkitClient()
+    assert not hasattr(default_client, "chat") and not hasattr(default_client, "start_chat")
 
     async def run(command, **fields):
-        response = await default_client.run({"command": command, **fields})
+        operation = default_client.run({"command": command, **fields})
+        response = await operation.read_event()
+        assert await operation.read_event() is None
         assert response["status"] == "success" and response["code"] == "ok", response
         assert response["message"] is None
         return response["data"]
 
-    failure = await default_client.run({"command": "sessions list", "limit": 0})
+    failure = await default_client.run({"command": "sessions list", "limit": 0}).read_event()
     assert failure["status"] == "failed" and failure["code"] == "invalid_request"
     assert failure["data"] is None and isinstance(failure["message"], str)
 
     assert (await run("sessions list"))["sessions"] == []
 
     assert "codex" in [entry["providerId"] for entry in (await run("providers list"))["providers"]]
-    streamed = default_client.chat({
-        "providerId": "codex", "model": "fixture", "effort": "default",
+    streamed = default_client.run({
+        "command": "chat", "providerId": "codex", "model": "fixture", "effort": "default",
         "prompt": "Ask a question", "interactive": True,
     })
     response = await streamed.read_event()
     assert response["status"] == "running" and response["code"] == "in_progress"
     question = response["data"]
     assert question["type"] == "input_required"
-    assert (await run("chat answer", requestId=question["requestId"], answers={"tree": ["Oak"]}))["submitted"]
+    answers = {"tree": [question["questions"][0]["options"][0]["value"]]}
+    assert (await run("chat answer", requestId=question["requestId"], answers=answers))["submitted"]
+    duplicate = await default_client.run({
+        "command": "chat answer", "requestId": question["requestId"], "answers": answers,
+    }).read_event()
+    assert duplicate["code"] == "input_not_pending"
     while True:
         response = await streamed.read_event()
         event = response["data"]
@@ -167,58 +147,39 @@ async def main():
     assert history["turns"][0]["answer"] == "Oak"
 
 asyncio.run(asyncio.wait_for(main(), timeout=20))
-print("Python wheel: typed chat and JSON API verified")
+print("Python wheel: command and chat streams verified")
 "#;
 
 const NODE_SMOKE: &str = r#"
 import assert from "node:assert/strict";
-import { ChatProvider, AgkitClient } from "@2noscript/agent-kit";
+import { AgkitClient } from "@2noscript/agent-kit";
 
 const deadline = setTimeout(() => {
   console.error("Node SDK smoke test timed out");
   process.exit(1);
 }, 20_000);
 try {
-  const client = new AgkitClient(process.env.AGKIT_SDK_SMOKE_DATA);
-  const turn = client.startChat({
-    sessionId: undefined, providerId: ChatProvider.Codex, model: "fixture",
-    effort: "default", prompt: "Ask a question", stream: true,
-    steerable: false, interactive: true,
-  });
-  const question = await turn.nextEvent();
-  assert.equal(question.tag, "InputRequired");
-  const { requestId, sessionId, questions } = question.inner;
-  assert.equal(questions[0].options[0].label, "Oak");
-  const submitted = await client.answer(requestId, new Map([["tree", ["Oak"]]]));
-  assert.equal(submitted.submitted, true);
-  await assert.rejects(client.answer(requestId, new Map([["tree", ["Oak"]]])));
-  for (;;) {
-    const event = await turn.nextEvent();
-    if (event?.tag === "Completed") {
-      assert.equal(event.inner.sessionId, sessionId);
-      assert.equal(event.inner.answer, "Oak");
-      break;
-    }
-    assert.equal(event?.tag, "AnswerDelta");
-  }
-  assert.equal(await turn.nextEvent(), undefined);
   const defaultClient = new AgkitClient();
+  assert.equal(typeof defaultClient.chat, "undefined");
+  assert.equal(typeof defaultClient.startChat, "undefined");
   const run = async (command, fields = {}) => {
-    const response = await defaultClient.run({ command, ...fields });
+    const operation = defaultClient.run({ command, ...fields });
+    const response = await operation.readEvent();
+    assert.equal(await operation.readEvent(), undefined);
     assert.equal(response.status, "success");
     assert.equal(response.code, "ok");
     assert.equal(response.message, null);
     return response.data;
   };
-  const failure = await defaultClient.run({ command: "sessions list", limit: 0 });
+  const failure = await defaultClient.run({ command: "sessions list", limit: 0 }).readEvent();
   assert.equal(failure.status, "failed");
   assert.equal(failure.code, "invalid_request");
   assert.equal(failure.data, null);
   assert.equal(typeof failure.message, "string");
   assert.deepEqual((await run("sessions list")).sessions, []);
   assert.ok((await run("providers list")).providers.some(p => p.providerId === "codex"));
-  const streamed = defaultClient.chat({
-    providerId: "codex", model: "fixture", effort: "default",
+  const streamed = defaultClient.run({
+    command: "chat", providerId: "codex", model: "fixture", effort: "default",
     prompt: "Ask a question", interactive: true,
   });
   const response = await streamed.readEvent();
@@ -226,9 +187,12 @@ try {
   assert.equal(response.code, "in_progress");
   const input = response.data;
   assert.equal(input.type, "input_required");
-  assert.equal((await run("chat answer", {
-    requestId: input.requestId, answers: { tree: ["Oak"] },
-  })).submitted, true);
+  const answers = { tree: [input.questions[0].options[0].value] };
+  assert.equal((await run("chat answer", { requestId: input.requestId, answers })).submitted, true);
+  const duplicate = await defaultClient.run({
+    command: "chat answer", requestId: input.requestId, answers,
+  }).readEvent();
+  assert.equal(duplicate.code, "input_not_pending");
   for (;;) {
     const response = await streamed.readEvent();
     const event = response.data;
@@ -246,25 +210,20 @@ try {
   assert.equal(await streamed.readEvent(), undefined);
   const history = await run("sessions history", { sessionId: input.sessionId });
   assert.equal(history.turns[0].answer, "Oak");
-  console.log("Node package: typed chat and JSON API verified");
+  console.log("Node package: command and chat streams verified");
 } finally {
   clearTimeout(deadline);
 }
 "#;
 
 const TYPESCRIPT_SMOKE: &str = r#"
-import { AgkitClient, ChatProvider, type ChatRequest } from "@2noscript/agent-kit";
+import { AgkitClient, type CommandRunLike } from "@2noscript/agent-kit";
 const client = new AgkitClient();
-const response: Record<string, unknown> = await client.run({ command: "providers list" });
-const jsonEvent: Record<string, unknown> | undefined = await client.chat({}).readEvent();
-const request: ChatRequest = {
-  sessionId: undefined, providerId: ChatProvider.Codex, model: undefined,
-  effort: undefined, prompt: "Ask a question", stream: true,
-  steerable: false, interactive: true,
-};
-const event = await client.startChat(request).nextEvent();
-if (event?.tag === "InputRequired") {
-  const question = event.inner.questions[0];
-  await client.answer(event.inner.requestId, new Map([[question.id, ["Oak"]]]));
-}
+const command: CommandRunLike = client.run({ command: "providers list" });
+const response: Record<string, unknown> | undefined = await command.readEvent();
+const turn: CommandRunLike = client.run({
+  command: "chat", providerId: "codex", prompt: "Ask a question", interactive: true,
+});
+const event: Record<string, unknown> | undefined = await turn.readEvent();
+turn.cancel();
 "#;

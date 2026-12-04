@@ -316,7 +316,7 @@ pub enum ChatCommand {
 }
 
 impl ChatArgs {
-    pub fn request(self) -> Result<managed::ChatRequest, Failure> {
+    pub fn request(self) -> Result<ChatInput, Failure> {
         let mut request = if let (Some(provider_id), Some(model), Some(prompt)) =
             (self.provider, self.model, self.prompt)
         {
@@ -339,7 +339,7 @@ impl ChatArgs {
         request.stream |= self.stream;
         request.steerable |= self.steerable;
         request.interactive |= self.interactive;
-        Ok(request.into())
+        Ok(request)
     }
 }
 

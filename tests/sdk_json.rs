@@ -8,7 +8,7 @@ use std::{
     time::Duration,
 };
 
-use agent_kit::managed::{AgkitClient, ChatTurn};
+use agent_kit::managed::{AgkitClient, CommandRun};
 use serde_json::{json, Value};
 
 #[path = "fixtures/json_response.rs"]
@@ -136,7 +136,8 @@ async fn embedded_json_api_covers_cli_commands_and_streaming() {
     );
     assert_eq!(invoke(&client, status).await["configured"], false);
 
-    let turn = client.chat(json!({
+    let turn = client.run(json!({
+        "command":"chat",
         "providerId":"codex","model":"model-a","prompt":"Remember cedar","effort":"default",
     }));
     let done = event(&turn, "completed").await;
@@ -176,11 +177,11 @@ async fn embedded_json_api_covers_cli_commands_and_streaming() {
         })
     );
     assert_eq!(
-        client
-            .run(json!({
-                "command":"sessions delete","sessionId":session,"yes":true,
-            }))
-            .await,
+        response(
+            &client,
+            json!({"command":"sessions delete","sessionId":session,"yes":true}),
+        )
+        .await,
         json!({
             "status":"success","code":"ok","message":null,
             "data":{"sessionId":session,"deleted":true},
@@ -189,7 +190,8 @@ async fn embedded_json_api_covers_cli_commands_and_streaming() {
 
     let codex = bin.join("codex");
     install_fixture(&fixtures().join("chat-steering/provider-cli"), &codex);
-    let turn = client.chat(json!({
+    let turn = client.run(json!({
+        "command":"chat",
         "providerId":"codex","model":"fixture","prompt":"Wait for steering","effort":"default","steerable":true,
     }));
     let start = event(&turn, "started").await;
@@ -200,7 +202,8 @@ async fn embedded_json_api_covers_cli_commands_and_streaming() {
 
     install_fixture(&fixtures().join("chat-input/provider-cli"), &codex);
     env::set_var("AGKIT_TEST_QUESTIONS", "one");
-    let turn = client.chat(json!({
+    let turn = client.run(json!({
+        "command":"chat",
         "providerId":"codex","model":"fixture","prompt":"Ask a question","effort":"default","interactive":true,
     }));
     let question = event(&turn, "input_required").await;
@@ -214,7 +217,8 @@ async fn embedded_json_api_covers_cli_commands_and_streaming() {
     assert!(turn.read_event().await.is_none());
 
     env::set_var("AGKIT_TEST_QUESTIONS", "approval");
-    let turn = client.chat(json!({
+    let turn = client.run(json!({
+        "command":"chat",
         "sessionId":question["sessionId"],"providerId":"codex","model":"fixture",
         "prompt":"Read the active page","effort":"default","interactive":true,
     }));
@@ -225,7 +229,8 @@ async fn embedded_json_api_covers_cli_commands_and_streaming() {
         "command":"chat answer","requestId":approval["requestId"],"answers":{(approval_id):["allowSession"]},
     })).await, json!({"requestId":approval["requestId"],"submitted":true}));
     assert_eq!(event(&turn, "completed").await["answer"], "Snapshot read");
-    let turn = client.chat(json!({
+    let turn = client.run(json!({
+        "command":"chat",
         "sessionId":question["sessionId"],"providerId":"codex","model":"fixture",
         "prompt":"Read again","effort":"default","interactive":true,
     }));
@@ -245,7 +250,7 @@ async fn embedded_json_api_covers_cli_commands_and_streaming() {
         assert_eq!(failed["status"], "failed");
         assert_eq!(failed["code"], "invalid_request");
     }
-    let invalid = client.chat(json!({}));
+    let invalid = client.run(json!({"command":"chat"}));
     assert_eq!(event(&invalid, "failed").await["code"], "invalid_request");
     assert!(invalid.read_event().await.is_none());
     assert_eq!(
@@ -253,9 +258,9 @@ async fn embedded_json_api_covers_cli_commands_and_streaming() {
         env!("CARGO_PKG_VERSION")
     );
     let help = invoke(&client, json!({"command":"help"})).await;
-    assert_eq!(help["stream"], "chat");
     let commands = help["commands"].as_array().unwrap();
-    assert_eq!(commands.len(), 16);
+    assert_eq!(commands.len(), 17);
+    assert!(commands.contains(&json!("chat")));
     assert!(commands.contains(&json!("sessions delete")));
 }
 
@@ -279,13 +284,24 @@ fn cli(args: &[&str]) -> Value {
 }
 
 async fn invoke(client: &AgkitClient, request: Value) -> Value {
-    let response = tokio::time::timeout(Duration::from_secs(8), client.run(request))
-        .await
-        .expect("SDK request timed out");
-    response_data(response)
+    response_data(response(client, request).await)
 }
 
-async fn event(turn: &ChatTurn, expected: &str) -> Value {
+async fn response(client: &AgkitClient, request: Value) -> Value {
+    let command = client.run(request);
+    tokio::time::timeout(Duration::from_secs(8), async {
+        let response = command
+            .read_event()
+            .await
+            .expect("Expected one command response");
+        assert!(command.read_event().await.is_none());
+        response
+    })
+    .await
+    .expect("SDK request timed out")
+}
+
+async fn event(turn: &CommandRun, expected: &str) -> Value {
     tokio::time::timeout(Duration::from_secs(8), async {
         loop {
             let event = response_data(turn.read_event().await.expect("Expected JSON event"));

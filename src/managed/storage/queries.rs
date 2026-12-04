@@ -1,6 +1,6 @@
 use std::{fs, io::ErrorKind, path::Path};
 
-use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
+use rusqlite::{params, Connection, OpenFlags};
 use uuid::Uuid;
 
 use super::{
@@ -8,7 +8,7 @@ use super::{
 };
 use crate::managed::types::{
     parse_session_id, ChatProvider, Failure, FinishedTurn, HistoryPage, SessionPage,
-    SessionSummary, TurnError, TurnOutcome,
+    SessionSummary, TurnError,
 };
 
 pub fn list_sessions(
@@ -130,26 +130,6 @@ pub fn session_history(
         turns,
         next_before_sequence,
     })
-}
-
-pub fn read_turn(root: &Path, id: Uuid) -> Result<Option<TurnOutcome>, Failure> {
-    let Some(connection) = open_existing(root)? else {
-        return Ok(None);
-    };
-    connection.query_row(
-        "SELECT session_id, status, answer, error_code, error_message FROM turns WHERE turn_id = ?1",
-        [id.to_string()],
-        |row| {
-            let code: Option<String> = row.get(3)?;
-            let message: Option<String> = row.get(4)?;
-            Ok(TurnOutcome {
-                session_id: row.get(0)?,
-                status: row.get(1)?,
-                answer: row.get(2)?,
-                error: code.zip(message).map(|(code, message)| TurnError { code, message }),
-            })
-        },
-    ).optional().map_err(Failure::storage)
 }
 
 fn open_existing(root: &Path) -> Result<Option<Connection>, Failure> {

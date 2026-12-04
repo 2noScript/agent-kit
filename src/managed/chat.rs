@@ -16,10 +16,7 @@ use super::{
     sessions::profile_key,
     steering,
     storage::{HistoryTurn, ProviderSession, Store, Turn},
-    types::{
-        parse_session_id, supported_effort, ChatEvent, ChatProvider, ChatRequest, ChatSetup,
-        Failure,
-    },
+    types::{parse_session_id, supported_effort, ChatEvent, ChatProvider, ChatRequest, Failure},
 };
 
 const MAX_PROMPT_BYTES: usize = 24 * 1024;
@@ -28,17 +25,10 @@ const TURN_TIMEOUT: Duration = Duration::from_secs(300);
 pub async fn run(
     data_dir: &Path,
     mut request: ChatRequest,
-    setup: ChatSetup,
-    events: &mpsc::UnboundedSender<ChatEvent>,
+    events: &mpsc::UnboundedSender<serde_json::Value>,
     cancel: watch::Receiver<bool>,
 ) -> Result<(), Failure> {
     validate(&mut request)?;
-    if setup.system_context.contains('\0') {
-        return Err(Failure::new(
-            "invalid_request",
-            "System context cannot contain NUL",
-        ));
-    }
     let requested = request
         .session_id
         .as_deref()
@@ -50,7 +40,7 @@ pub async fn run(
         return Err(Failure::unknown_session());
     }
     let _lock = store.lock_session(id, cancel.clone()).await?;
-    let turn_id = setup.turn_id.unwrap_or_else(Uuid::new_v4);
+    let turn_id = Uuid::new_v4();
     let turn = store.begin(id, requested.is_none(), &request, turn_id)?;
     let provider = request.provider_id.id();
     let result = async {
@@ -71,19 +61,6 @@ pub async fn run(
         }
         let prompt = assemble_prompt(&store, &turn, &request.prompt, saved.as_ref())?;
         let working_dir = store.working_dir(id, provider)?;
-        let limit = if cfg!(windows) {
-            12 * 1024
-        } else {
-            MAX_PROMPT_BYTES
-        };
-        if !setup.system_context.is_empty()
-            && setup.system_context.len().saturating_add(prompt.len()) > limit.saturating_sub(32)
-        {
-            return Err(Failure::new(
-                "context_too_large",
-                "The context and prompt exceed the command size",
-            ));
-        }
         let expected = saved.as_ref().map(|saved| saved.id.as_str());
 
         let req = AgentTurnRequest {
@@ -91,8 +68,6 @@ pub async fn run(
             model: request.model.clone(),
             effort: request.effort.clone(),
             working_dir,
-            system_context: setup.system_context,
-            auto_approve_tools: setup.auto_approve_tools,
             ..AgentTurnRequest::new(prompt)
         };
         let (provider_session_id, answer) = execute(
@@ -217,7 +192,7 @@ async fn execute(
     adapter: &dyn AgentProvider,
     req: AgentTurnRequest,
     expected: Option<&str>,
-    events: &mpsc::UnboundedSender<ChatEvent>,
+    events: &mpsc::UnboundedSender<serde_json::Value>,
     mode: &ChatRequest,
     store: &Store,
     turn: &Turn,
@@ -328,7 +303,7 @@ fn relay(
     event: AgentStreamEvent,
     observed: &mut Option<String>,
     completed: &mut Option<(String, Option<String>)>,
-    events: &mpsc::UnboundedSender<ChatEvent>,
+    events: &mpsc::UnboundedSender<serde_json::Value>,
 ) -> Result<(), Failure> {
     match event {
         AgentStreamEvent::SessionStarted { session_id } => {
@@ -353,10 +328,10 @@ fn relay(
 }
 
 pub(super) fn emit(
-    events: &mpsc::UnboundedSender<ChatEvent>,
+    events: &mpsc::UnboundedSender<serde_json::Value>,
     event: ChatEvent,
 ) -> Result<(), Failure> {
     events
-        .send(event)
+        .send(crate::api::event_json(event))
         .map_err(|_| Failure::new("output_closed", "The client closed the chat stream"))
 }

@@ -56,7 +56,9 @@ async fn main() -> ExitCode {
                     output.enable_text_stream();
                 }
                 let client = AgkitClient::from_path(directory.clone())?;
-                let turn = client.start_chat(request)?;
+                let mut input = serde_json::to_value(request).map_err(Failure::storage)?;
+                input["command"] = json!("chat");
+                let turn = client.run(input);
                 let stop_turn = turn.clone();
                 let signals = tokio::spawn(async move {
                     stop_signal().await;
@@ -66,7 +68,7 @@ async fn main() -> ExitCode {
                 signals.abort();
                 if result.is_err() {
                     turn.cancel();
-                    while turn.next_event().await.is_some() {}
+                    while turn.read_event().await.is_some() {}
                 }
                 result
             }

@@ -38,7 +38,7 @@ Khởi tạo bằng `new AgkitClient()` trong TypeScript, `AgkitClient()` trong 
 
 ### Kiểu đầu vào
 
-`client.run(input)` nhận `command` là tên lệnh đầy đủ của CLI sau `agkit`, ví dụ `"models list"` cho `agkit models list -p codex`. Mỗi từ cách nhau một dấu cách, còn tham số của lệnh nằm ở các trường riêng ngay cùng cấp. Dùng `"version"` và `"help"` cho hai thao tác thông tin. `client.chat(input)` nhận trực tiếp các trường của lượt chat. Dùng key `camelCase` và chỉ truyền các trường đã định nghĩa. Mỗi object có giới hạn 1 MiB khi mã hóa JSON.
+`client.run(input)` nhận `command` là tên lệnh đầy đủ của CLI sau `agkit`, ví dụ `"models list"` cho `agkit models list -p codex`. Mỗi từ cách nhau một dấu cách, còn tham số của lệnh nằm ở các trường riêng ngay cùng cấp. Dùng `"version"` và `"help"` cho hai thao tác thông tin. Lượt chat dùng `command: "chat"` và các trường của `ChatInput`. Dùng key `camelCase` và chỉ truyền các trường đã định nghĩa. Mỗi object có giới hạn 1 MiB khi mã hóa JSON.
 
 Các kiểu dưới đây mô tả hợp đồng để dùng trong code ứng dụng. Binding TypeScript nhận `Record<string, unknown>` và Rust kiểm tra payload khi gọi hàm.
 
@@ -54,6 +54,7 @@ type McpServer =
   | { command: string; args?: string[]; env?: Record<string, string>; url?: never };
 
 type RequestInput =
+  | ({ command: "chat" } & ChatInput)
   | { command: "providers list" }
   | { command: "providers status"; providerId?: ProviderId | null }
   | { command: "providers login"; providerId: ProviderId; yes?: boolean }
@@ -101,7 +102,7 @@ type ChatInput = {
 
 ### Kiểu đầu ra
 
-`run()`, `readEvent()` và CLI với `--json` dùng chung bốn trường `status`, `code`, `message`, `data`. `status` cho biết kết quả hoặc tiến độ. `code` là mã dạng chuỗi để ứng dụng xử lý. `message` chứa thông báo khi lỗi. `data` chứa dữ liệu của thao tác hoặc sự kiện. Trong `data`, trường kiểu `T | null` có mặt với giá trị `null` khi thiếu dữ liệu. Danh sách rỗng trả `[]`. Trường có dấu `?` có thể vắng mặt.
+`run()` trả một `CommandRun`. Đọc kết quả bằng `readEvent()` trong TypeScript hoặc `read_event()` trong Rust và Python. Lệnh thường phát một kết quả, còn chat có thể phát nhiều sự kiện. Mỗi kết quả hoặc sự kiện dùng chung với CLI `--json` bốn trường `status`, `code`, `message`, `data`. `status` cho biết kết quả hoặc tiến độ. `code` là mã dạng chuỗi để ứng dụng xử lý. `message` chứa thông báo khi lỗi. `data` chứa dữ liệu của thao tác hoặc sự kiện. Trong `data`, trường kiểu `T | null` có mặt với giá trị `null` khi thiếu dữ liệu. Danh sách rỗng trả `[]`. Trường có dấu `?` có thể vắng mặt.
 
 Ví dụ hai kết quả của `sessions delete`.
 
@@ -176,10 +177,10 @@ type RequestResults = {
   "mcp install": { targetId: string; installed: string[]; overwritten: string[]; unchanged: string[] };
   "mcp remove": { targetId: string; name: string; removed: boolean };
   version: { version: string };
-  help: { stream: "chat"; commands: RequestInput["command"][] };
+  help: { commands: RequestInput["command"][] };
 };
 
-type RequestOutput<C extends RequestInput["command"]> = Success<RequestResults[C]> | Failure;
+type RequestOutput<C extends keyof RequestResults> = Success<RequestResults[C]> | Failure;
 
 type InputQuestion = {
   id: string;
@@ -211,7 +212,7 @@ type ChatOutputEvent =
 
 - SDK trả `confirmation_required` nếu `sessions delete` thiếu xác nhận. CLI trả `data.deleted: false` và `status: "success"` nếu người dùng từ chối tại lời nhắc, vì lệnh đã xử lý xong lựa chọn.
 - `readEvent()` đọc một `ChatOutputEvent` mỗi lần. Sau phản hồi có `status` là `success` hoặc `failed`, lần đọc tiếp theo trả `undefined` trong TypeScript hoặc `None` trong Python và Rust.
-- Các kiểu trên là kiểu tham chiếu để dùng trong ứng dụng. Binding TypeScript trả `Record<string, unknown>`. `agkit --version --json` trả `data.version`. `agkit --help --json` trả nội dung trợ giúp trong `data.text`. `run({ command: "help" })` liệt kê tên lệnh trong `data.commands`.
+- Các kiểu trên là kiểu tham chiếu để dùng trong ứng dụng. Binding TypeScript trả `Record<string, unknown>`. `agkit --version --json` trả `data.version`. `agkit --help --json` trả nội dung trợ giúp trong `data.text`. Kết quả của `run({ command: "help" })` liệt kê tên lệnh trong `data.commands`.
 
 ### Gọi từ code
 
@@ -219,10 +220,11 @@ type ChatOutputEvent =
 import { AgkitClient } from "@2noscript/agent-kit";
 
 const client = new AgkitClient();
-const result = (await client.run({
+const models = client.run({
   command: "models list",
   providerId: "codex",
-} satisfies RequestInput)) as RequestOutput<"models list">;
+} satisfies RequestInput);
+const result = await models.readEvent() as RequestOutput<"models list">;
 
 if (result.status === "failed") {
   console.error(result.code, result.message);
@@ -230,16 +232,17 @@ if (result.status === "failed") {
   console.log(result.data.models);
 }
 
-const turn = client.chat({
+const turn = client.run({
+  command: "chat",
   providerId: "codex",
   prompt: "Ghi nhớ từ cedar",
   stream: true,
-} satisfies ChatInput);
+} satisfies RequestInput);
 
 const firstEvent = await turn.readEvent();
 ```
 
-Trong Python, truyền `dict` với `await client.run({"command": "models list", "providerId": "codex"})`. Trong Rust, truyền `serde_json::Value` với `client.run(json!({"command": "models list", "providerId": "codex"})).await`. Hai ngôn ngữ dùng `read_event()` để đọc stream. Khi `data.type` là `input_required`, gửi `chat answer` qua `run(...)` rồi tiếp tục đọc luồng ban đầu đến `status: "success"` hoặc `status: "failed"`.
+Trong Python, truyền `dict` vào `client.run({...})` rồi gọi `await command.read_event()`. Trong Rust, truyền `serde_json::Value` vào `client.run(json!({...}))` rồi gọi `command.read_event().await`. Sau kết quả cuối, lần đọc tiếp theo trả `None` trong Rust và Python hoặc `undefined` trong TypeScript. Khi `data.type` là `input_required`, gửi `chat answer` qua `run(...)` rồi tiếp tục đọc luồng ban đầu đến `status: "success"` hoặc `status: "failed"`.
 
 ## Lệnh
 

@@ -22,14 +22,9 @@ agent-kit = { path = "../agent-kit" }
 
 ### Managed chat
 
-Use `agent_kit::managed::AgkitClient` when the application needs the same persistent sessions and interactive input as the CLI. Create a `ChatRequest` and call `start_chat`. Read `ChatTurn::next_event().await` until `Completed` or `Failed`. On `InputRequired`, collect a value for each question ID and call `client.answer(request_id, answers).await`. Use the `session_id` from `Completed` to continue the session.
+Use `agent_kit::managed::AgkitClient` for managed sessions and interactive input. Pass `json!({"command":"chat", "providerId":"codex", "prompt":"..."})` to `client.run(...)` and read each JSON response with `read_event().await`. If an event has `data.type: "input_required"`, submit a new command with `"command": "chat answer"`, `requestId` and `answers`. Use the `sessionId` returned by chat to continue the session or call `sessions history`. [CLI and SDK contract](cli-api.md)
 
-The same API is exported as `agent_kit.AgkitClient` in Python and `AgkitClient` from `@2noscript/agent-kit` on Node.js. [Build and install the generated packages](library-bindings.md).
-
-Use `run` for command objects and `chat` with `read_event` for streaming event objects. `AgkitClient::open(None)` opens the same data directory as the CLI. [SDK JSON commands](cli-api.md#tích-hợp-qua-sdk-bằng-json)
-
-An embedded Rust app can call `start_chat_with_setup` to keep application context separate from the stored prompt and submit a stable UUID. A second submission with that UUID fails with `turn_exists`. Call `read_turn` to reconcile an existing submission after an app restart and `history` to page through its transcript. `import_history` imports finished turns once per source ID. The next chat uses a newly created provider session for imported history.
-
+The same `run` API is available in Python and Node.js. [Build and install the generated packages](library-bindings.md)
 
 ### 1. Inspect a provider & run a local CLI turn
 

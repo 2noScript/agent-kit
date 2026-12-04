@@ -28,7 +28,7 @@ pub fn parse_request_id(id: &str) -> Result<Uuid, Failure> {
 pub async fn begin(
     store: &Store,
     turn: &Turn,
-    events: &mpsc::UnboundedSender<ChatEvent>,
+    events: &mpsc::UnboundedSender<serde_json::Value>,
     approval_profile: Option<&str>,
     request: InputRequest,
 ) -> Result<(), Failure> {

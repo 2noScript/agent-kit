@@ -4,7 +4,7 @@ use std::{
 };
 
 use agent_kit::{
-    managed::{self, valid_answer, ChatTurn, InputReply},
+    managed::{self, valid_answer, CommandRun, InputReply},
     providers::input::{InputAnswers, InputQuestion},
 };
 use tokio::sync::oneshot;
@@ -16,14 +16,14 @@ use crate::{
 
 pub async fn consume(
     data_dir: &Path,
-    turn: &ChatTurn,
+    turn: &CommandRun,
     output: &mut Output<impl Write>,
 ) -> Result<(), Failure> {
     let direct = !output.is_json() && io::stdin().is_terminal();
     let mut terminal: Option<futures_util::future::LocalBoxFuture<'_, Result<(), Failure>>> = None;
     loop {
         let event = tokio::select! {
-            event = turn.next_event() => event,
+            event = turn.read_event() => event,
             result = async { terminal.as_mut().unwrap().as_mut().await }, if terminal.is_some() => {
                 result?;
                 terminal = None;
@@ -36,9 +36,19 @@ pub async fn consume(
                 "The chat stream closed before the turn finished",
             ));
         };
-        if let Event::Failed { code, message } = event {
-            return Err(Failure::new(code, message));
+        #[derive(serde::Deserialize)]
+        #[serde(tag = "status", rename_all = "snake_case")]
+        enum ChatResponse {
+            Running { data: Event },
+            Success { data: Event },
+            Failed { code: String, message: String },
         }
+        let response = serde_json::from_value(event)
+            .map_err(|error| Failure::new("upstream", format!("Invalid chat response: {error}")))?;
+        let event = match response {
+            ChatResponse::Running { data } | ChatResponse::Success { data } => data,
+            ChatResponse::Failed { code, message } => return Err(Failure::new(code, message)),
+        };
         output.event(&event)?;
         if matches!(event, Event::Completed { .. }) {
             return Ok(());

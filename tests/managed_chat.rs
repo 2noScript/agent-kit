@@ -1,12 +1,9 @@
 #![cfg(unix)]
 
-use std::{
-    collections::HashMap, env, fs, os::unix::fs::PermissionsExt, path::Path, time::Duration,
-};
+use std::{env, fs, os::unix::fs::PermissionsExt, path::Path, time::Duration};
 
-use agent_kit::managed::{
-    AgkitClient, ChatEvent, ChatProvider, ChatRequest, ChatSetup, ChatTurn, ManagedError,
-};
+use agent_kit::managed::{AgkitClient, CommandRun};
+use serde_json::{json, Value};
 
 #[tokio::test]
 async fn embedded_client_answers_and_cancels_native_input_requests() {
@@ -27,85 +24,55 @@ async fn embedded_client_answers_and_cancels_native_input_requests() {
     env::set_var("AGKIT_TEST_QUESTIONS", "one");
 
     let client = AgkitClient::from_path(directory.path().join("data")).unwrap();
-    let request = ChatRequest {
-        session_id: None,
-        provider_id: ChatProvider::Codex,
-        model: Some("fixture".into()),
-        effort: Some("default".into()),
-        prompt: "Ask a question".into(),
-        stream: true,
-        steerable: false,
-        interactive: true,
+    let request = json!({
+        "command":"chat", "providerId":"codex", "model":"fixture", "effort":"default",
+        "prompt":"Ask a question", "stream":true, "interactive":true,
+    });
+    let turn = client.run(request.clone());
+    let question = event(&turn).await;
+    assert_eq!(question["data"]["type"], "input_required");
+    let answers = |question: &Value| {
+        json!({
+            "command":"chat answer", "requestId":question["data"]["requestId"],
+            "answers":{"tree":["Cedar"]},
+        })
     };
-    let submission = uuid::Uuid::new_v4();
-    let turn = client
-        .start_chat_with_setup(
-            request.clone(),
-            ChatSetup {
-                system_context: "Application-only context".into(),
-                turn_id: Some(submission),
-                ..Default::default()
-            },
-        )
-        .unwrap();
-    let ChatEvent::InputRequired {
-        request_id,
-        session_id,
-        ..
-    } = event(&turn).await
-    else {
-        panic!("Expected a native question");
-    };
-    let answers = HashMap::from([("tree".into(), vec!["Cedar".into()])]);
-    assert!(
-        client
-            .answer(request_id.clone(), answers.clone())
-            .await
-            .unwrap()
-            .submitted
+    assert_eq!(
+        event(&client.run(answers(&question))).await["data"]["submitted"],
+        true
     );
-    assert!(matches!(
-        client.answer(request_id, answers.clone()).await,
-        Err(ManagedError::Failed { code, .. }) if code == "input_not_pending"
-    ));
-    assert!(matches!(event(&turn).await, ChatEvent::AnswerDelta { .. }));
-    assert!(matches!(
-        event(&turn).await, ChatEvent::Completed { session_id: id, answer }
-        if id == session_id && answer == "received"
-    ));
-    assert!(turn.next_event().await.is_none());
-    let settled = client.read_turn(submission).await.unwrap().unwrap();
-    assert_eq!(settled.session_id, session_id);
-    assert_eq!(settled.status, "completed");
-    let history = client.history(session_id, 20, None).await.unwrap();
-    assert_eq!(history.turns[0].prompt, "Ask a question");
-    let duplicate = client
-        .start_chat_with_setup(
-            request.clone(),
-            ChatSetup {
-                turn_id: Some(submission),
-                ..Default::default()
-            },
-        )
-        .unwrap();
-    assert!(
-        matches!(event(&duplicate).await, ChatEvent::Failed { code, .. } if code == "turn_exists")
+    assert_eq!(
+        event(&client.run(answers(&question))).await["code"],
+        "input_not_pending"
+    );
+    assert_eq!(event(&turn).await["data"]["type"], "answer_delta");
+    let done = event(&turn).await;
+    assert_eq!(done["data"]["type"], "completed");
+    assert_eq!(done["data"]["sessionId"], question["data"]["sessionId"]);
+    assert_eq!(done["data"]["answer"], "received");
+    assert!(turn.read_event().await.is_none());
+    let history = client.run(json!({
+        "command":"sessions history", "sessionId":done["data"]["sessionId"],
+    }));
+    assert_eq!(
+        event(&history).await["data"]["turns"][0]["prompt"],
+        "Ask a question"
     );
 
-    let turn = client.start_chat(request).unwrap();
-    let ChatEvent::InputRequired { request_id, .. } = event(&turn).await else {
-        panic!("Expected a native question");
-    };
+    let turn = client.run(request);
+    let question = event(&turn).await;
+    assert_eq!(question["data"]["type"], "input_required");
     turn.cancel();
-    assert!(matches!(event(&turn).await, ChatEvent::Failed { code, .. } if code == "cancelled"));
-    assert!(matches!(
-        client.answer(request_id, answers).await,
-        Err(ManagedError::Failed { code, .. }) if code == "input_not_pending"
-    ));
+    assert_eq!(event(&turn).await["code"], "cancelled");
+    assert!(turn.read_event().await.is_none());
+    assert_eq!(
+        event(&client.run(answers(&question))).await["code"],
+        "input_not_pending"
+    );
 }
 
-async fn event(turn: &ChatTurn) -> ChatEvent {
-    tokio::time::timeout(Duration::from_secs(8), turn.next_event())
+async fn event(command: &CommandRun) -> Value {
+    tokio::time::timeout(Duration::from_secs(8), command.read_event())
         .await
         .unwrap()
         .unwrap()

@@ -33,6 +33,8 @@ uniffi::custom_type!(JsonValue, String, {
 #[derive(Deserialize)]
 #[serde(tag = "command", rename_all_fields = "camelCase", deny_unknown_fields)]
 pub(crate) enum Request {
+    #[serde(rename = "chat")]
+    Chat(types::ChatInput),
     #[serde(rename = "providers list")]
     ProvidersList {},
     #[serde(rename = "providers status")]
@@ -114,13 +116,6 @@ pub(crate) fn decode<T: DeserializeOwned>(request: Value) -> Result<T, Failure> 
         .map_err(|error| Failure::new("invalid_request", format!("Invalid JSON request: {error}")))
 }
 
-pub(crate) fn failure_event(error: Failure) -> ChatEvent {
-    ChatEvent::Failed {
-        code: error.code,
-        message: error.message,
-    }
-}
-
 pub(crate) fn response_json(result: Result<Value, Failure>) -> Value {
     match result {
         Ok(data) => response_value(Response::success(data)),
@@ -165,6 +160,10 @@ pub fn session_to_delete(data_dir: &Path, session_id: &str) -> Result<uuid::Uuid
 
 pub(crate) async fn dispatch(data_dir: &Path, request: Request) -> Result<Value, Failure> {
     match request {
+        Request::Chat(_) => Err(Failure::new(
+            "invalid_request",
+            "Chat requires a command stream",
+        )),
         Request::ProvidersList {} => value(discovery::list_providers()?),
         Request::ProvidersStatus { provider_id } => {
             value(discovery::providers_status(provider_id).await?)
@@ -271,9 +270,8 @@ pub(crate) async fn dispatch(data_dir: &Path, request: Request) -> Result<Value,
         )),
         Request::Version {} => Ok(json!({"version": env!("CARGO_PKG_VERSION")})),
         Request::Help {} => Ok(json!({
-            "stream": "chat",
             "commands": [
-                "chat answer", "chat steer", "providers list", "providers status",
+                "chat", "chat answer", "chat steer", "providers list", "providers status",
                 "providers login", "models list", "quota show", "sessions list",
                 "sessions history", "sessions delete", "mcp list", "mcp status",
                 "mcp install", "mcp remove", "version", "help"

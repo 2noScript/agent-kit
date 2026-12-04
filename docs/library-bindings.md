@@ -27,7 +27,7 @@ agent-kit/
 │   ├── bin/
 │   │   └── uniffi-bindgen.rs         # Điểm vào Rust cho trình sinh binding Python
 │   ├── managed/
-│   │   ├── mod.rs                    # AgkitClient và ChatTurn
+│   │   ├── mod.rs                    # AgkitClient và CommandRun
 │   │   ├── types.rs                  # Kiểu chung cho Rust, Python và TypeScript
 │   │   ├── chat.rs                   # Thực thi, streaming và hủy lượt chat
 │   │   ├── input.rs                  # Câu hỏi và câu trả lời theo requestId
@@ -60,16 +60,11 @@ Giữ `agent-kit` là package gốc để các dependency dùng `path` hoặc Gi
 | API Rust | Hành vi |
 | --- | --- |
 | `AgkitClient::open(None)` | Dùng kho dữ liệu mặc định của CLI. Python gọi `AgkitClient()` và TypeScript gọi `new AgkitClient()`. |
-| `AgkitClient::run(object).await` | Gọi thao tác và nhận kết quả dưới dạng object theo hợp đồng JSON của CLI. |
-| `AgkitClient::chat(object)` | Bắt đầu lượt chat từ object và đọc từng sự kiện JSON qua `read_event` hoặc `readEvent`. |
-| `AgkitClient::start_chat(request)` | Bắt đầu lượt và trả về `ChatTurn`. `session_id` có thể dùng lại để tiếp tục phiên. |
-| `ChatTurn::next_event().await` | Đọc từng sự kiện theo thứ tự. Sau sự kiện cuối `Completed` hoặc `Failed`, lần đọc tiếp theo trả `None`. |
-| `AgkitClient::answer(request_id, answers).await` | Xác thực và nhận câu trả lời cho yêu cầu đang chờ. Kết quả provider tiếp tục xuất hiện trên luồng gốc. |
-| `ChatTurn::cancel()` | Yêu cầu hủy lượt. Runtime giải phóng yêu cầu hỏi đáp, tiến trình provider và khóa phiên. |
+| `AgkitClient::run(object)` | Chạy lệnh CLI theo trường `command` và trả về `CommandRun`. |
+| `CommandRun::read_event().await` | Đọc kết quả JSON. Chat có thể phát sự kiện trong lúc chạy. Sau kết quả cuối, lần đọc tiếp theo trả `None`. |
+| `CommandRun::cancel()` | Yêu cầu hủy lệnh. |
 
-Các loại request, event, kết quả và lỗi SDK được định nghĩa trong `src/managed/types.rs`. Các adapter và SDK dùng cùng `InputQuestion` và `InputOption` từ `src/providers/input.rs`. Feature `uniffi-bindings` bật sinh binding từ các kiểu Rust này. ID dùng chuỗi và câu trả lời dùng ánh xạ ID câu hỏi sang mảng chuỗi. [Kiểu dữ liệu UniFFI](https://mozilla.github.io/uniffi-rs/latest/proc_macro/index.html)
-
-Rust quản lý runtime Tokio cho I/O, timer và tiến trình provider khi được gọi từ Python hoặc Node.js. `next_event` đọc từng sự kiện bất đồng bộ và trả quyền điều khiển về ứng dụng trong lúc chờ. Mỗi lượt có một bên đọc stream. `answer` đi vào cùng bộ xác thực và lưu trữ mà CLI sử dụng. Thiết kế này cũng cho phép tiến trình CLI thứ hai gửi `chat answer` bằng `requestId` từ luồng JSONL. [UniFFI và runtime Tokio](https://mozilla.github.io/uniffi-rs/next/internals/async-overview.html)
+Rust, Python và TypeScript dùng cùng hợp đồng JSON với CLI. Mỗi lệnh có một bên đọc luồng. Khi nhận `input_required`, dùng `run({ command: "chat answer", ... })` để gửi quyết định và tiếp tục đọc luồng chat đã mở. Feature `uniffi-bindings` bật sinh binding từ Rust. [Hợp đồng CLI và SDK](cli-api.md)
 
 Giữ `AgentClient` hiện tại cho các caller Rust. API managed dùng ID provider theo chuẩn Rust. CLI tiếp tục nhận `agy` và ánh xạ sang `antigravity` ở biên. Tách event sở hữu dữ liệu trong Rust khỏi việc trình bày trên terminal. CLI tiếp tục dùng tên trường JSON, ID phiên và mã lỗi theo [hợp đồng CLI](cli-api.md).
 
@@ -118,7 +113,7 @@ ubrn generate napi bindings \
   --no-format
 ```
 
-`sdk smoke` cài wheel và gói npm trong môi trường tạm. Mỗi SDK kiểm tra API có kiểu dữ liệu và API dùng object, gồm khởi tạo mặc định, trả lời câu hỏi trong lượt chat và đọc lịch sử. Provider giả lập là một binary Rust. Bộ test Rust đối chiếu kết quả SDK và CLI trên cùng kho dữ liệu.
+`sdk smoke` cài wheel và gói npm trong môi trường tạm. Mỗi SDK kiểm tra API `run`, gồm khởi tạo mặc định, trả lời câu hỏi trong lượt chat và đọc lịch sử. Provider giả lập là một binary Rust. Bộ test Rust đối chiếu kết quả SDK và CLI trên cùng kho dữ liệu.
 
 ## Cài thử các gói đã build
 

@@ -1,6 +1,6 @@
 use std::io;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::{
@@ -12,7 +12,6 @@ use crate::{
 };
 
 #[derive(Clone, Copy, Debug)]
-#[cfg_attr(feature = "uniffi-bindings", derive(uniffi::Enum))]
 pub enum ChatProvider {
     Codex,
     Opencode,
@@ -44,7 +43,6 @@ impl ChatProvider {
 }
 
 #[derive(Clone)]
-#[cfg_attr(feature = "uniffi-bindings", derive(uniffi::Record))]
 pub struct ChatRequest {
     pub session_id: Option<String>,
     pub provider_id: ChatProvider,
@@ -54,36 +52,6 @@ pub struct ChatRequest {
     pub stream: bool,
     pub steerable: bool,
     pub interactive: bool,
-}
-
-/// Configuration supplied by the embedding application. System context is not stored in history.
-#[derive(Default)]
-pub struct ChatSetup {
-    pub system_context: String,
-    pub auto_approve_tools: bool,
-    /// Stable UUID for the application's submission. An existing UUID is never executed twice.
-    pub turn_id: Option<Uuid>,
-}
-
-pub struct ImportedTurn {
-    pub turn_id: String,
-    pub steering: Vec<String>,
-    pub provider_id: String,
-    pub model: Option<String>,
-    pub effort: Option<String>,
-    pub prompt: String,
-    pub answer: Option<String>,
-    pub status: String,
-    pub error: Option<TurnError>,
-    pub started_at_ms: i64,
-    pub finished_at_ms: i64,
-}
-
-pub struct TurnOutcome {
-    pub session_id: String,
-    pub status: String,
-    pub answer: Option<String>,
-    pub error: Option<TurnError>,
 }
 
 pub enum InputReply {
@@ -293,13 +261,12 @@ impl Failure {
     }
 }
 
-#[derive(Serialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(
     tag = "type",
     rename_all = "snake_case",
     rename_all_fields = "camelCase"
 )]
-#[cfg_attr(feature = "uniffi-bindings", derive(uniffi::Enum))]
 pub enum ChatEvent {
     Started {
         session_id: String,
@@ -335,7 +302,6 @@ pub struct SteerResult {
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-#[cfg_attr(feature = "uniffi-bindings", derive(uniffi::Record))]
 pub struct InputResult {
     pub request_id: String,
     pub submitted: bool,

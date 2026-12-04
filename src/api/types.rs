@@ -43,7 +43,7 @@ impl Provider {
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ChatInput {
     pub session_id: Option<String>,
