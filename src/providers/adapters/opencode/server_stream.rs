@@ -4,8 +4,7 @@ use futures_util::future::BoxFuture;
 use reqwest::{Client, Method, Response, Url};
 use serde_json::{json, Value};
 use tokio::{
-    io::{AsyncBufReadExt, BufReader},
-    process::{Child, Command},
+    process::Command,
     sync::{mpsc, oneshot, watch},
 };
 use uuid::Uuid;
@@ -15,6 +14,7 @@ use super::{
     AgentTurnRequest, OpenCodeProvider,
 };
 use crate::providers::adapters::http::sse::SseDecoder;
+use crate::providers::cli_common::{finish_cli_cancel, separate_cli_process_group};
 use crate::providers::input::InputRequest;
 use crate::providers::provider::TurnSteering;
 
@@ -24,59 +24,39 @@ const STARTUP_TIMEOUT: Duration = Duration::from_secs(15);
 const USERNAME: &str = "opencode";
 
 pub(super) struct Server {
-    _child: Child,
     base: Url,
     password: String,
     client: Client,
 }
 
 impl Server {
-    async fn start(binary: &Path, cwd: &Path) -> Result<Self, AgentError> {
-        let password = Uuid::new_v4().to_string();
-        let mut child = Command::new(binary)
-            .args(["serve", "--hostname", "127.0.0.1", "--port", "0"])
-            .current_dir(cwd)
-            .env("PATH", augmented_path_env())
-            .env("OPENCODE_SERVER_USERNAME", USERNAME)
-            .env("OPENCODE_SERVER_PASSWORD", &password)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .kill_on_drop(true)
-            .spawn()
-            .map_err(|error| upstream(error.to_string()))?;
-        let stdout = child
-            .stdout
-            .take()
-            .ok_or_else(|| upstream("OpenCode Server stdout is unavailable"))?;
-        let mut lines = BufReader::new(stdout).lines();
-        let base = loop {
-            let line = lines
-                .next_line()
-                .await
-                .map_err(|error| upstream(error.to_string()))?
-                .ok_or_else(|| upstream("OpenCode Server exited before listening"))?;
-            if let Some(address) = line.trim().strip_prefix("server listening on ") {
-                let url = Url::parse(address)
-                    .map_err(|_| upstream("OpenCode Server returned an invalid address"))?;
-                if url.scheme() != "http"
-                    || url.host_str() != Some("127.0.0.1")
-                    || url.port().is_none()
-                    || !url.username().is_empty()
-                    || url.password().is_some()
-                    || url.path() != "/"
-                    || url.query().is_some()
-                    || url.fragment().is_some()
-                {
-                    return Err(upstream(
-                        "OpenCode Server did not bind to the expected loopback address",
-                    ));
-                }
-                break url;
-            }
-        };
-        // Drain the startup pipe until the short-lived server is stopped.
-        tokio::spawn(async move { while let Ok(Some(_)) = lines.next_line().await {} });
+    async fn connect(binary: &Path, cwd: &Path) -> Result<Self, AgentError> {
+        let disabled = service_command(binary, cwd, &["service", "get", "disabled"]).await?;
+        if disabled.trim() != "false" {
+            return Err(upstream(
+                "OpenCode background service is disabled or unavailable",
+            ));
+        }
+        // With default discovery, the CLI starts the shared service on demand.
+        let info = service_command(binary, cwd, &["api", "GET", "/api/info"]).await?;
+        let info: Value =
+            serde_json::from_str(&info).map_err(|_| upstream("Invalid OpenCode service info"))?;
+        let base = info
+            .get("urls")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .filter_map(|address| Url::parse(address).ok())
+            .find(is_local_service)
+            .ok_or_else(|| upstream("OpenCode did not report a loopback service address"))?;
+        let password = service_command(binary, cwd, &["service", "get", "password"]).await?;
+        let password = password.trim_end_matches(['\r', '\n']).to_owned();
+        if password.is_empty() {
+            return Err(upstream(
+                "OpenCode background service password is unavailable",
+            ));
+        }
         let client = Client::builder()
             .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
@@ -84,7 +64,6 @@ impl Server {
             .build()
             .map_err(|error| upstream(error.to_string()))?;
         Ok(Self {
-            _child: child,
             base,
             password,
             client,
@@ -95,12 +74,13 @@ impl Server {
         let bypass_proxy = env::var("NO_PROXY")
             .or_else(|_| env::var("no_proxy"))
             .map_or_else(
-                |_| "127.0.0.1".to_owned(),
-                |existing| format!("{existing},127.0.0.1"),
+                |_| "127.0.0.1,::1".to_owned(),
+                |existing| format!("{existing},127.0.0.1,::1"),
             );
-        command
+        separate_cli_process_group(command)
             .arg("--server")
             .arg(self.base.as_str())
+            .env("OPENCODE_PASSWORD", &self.password)
             .env("OPENCODE_SERVER_USERNAME", USERNAME)
             .env("OPENCODE_SERVER_PASSWORD", &self.password)
             .env("NO_PROXY", &bypass_proxy)
@@ -220,6 +200,99 @@ impl Server {
         }
         Ok(())
     }
+
+    async fn create_session(&self, cwd: &Path) -> Result<String, AgentError> {
+        let result = self
+            .request(
+                Method::POST,
+                "/api/session",
+                "application/json",
+                Some(json!({"location": {"directory": cwd}})),
+            )
+            .await?;
+        let session: Value = result.json().await.map_err(|error| {
+            AgentError::from_reqwest("opencode", "OpenCode session creation", &error)
+        })?;
+        if session
+            .pointer("/data/location/directory")
+            .and_then(Value::as_str)
+            .map(Path::new)
+            != Some(cwd)
+        {
+            return Err(upstream(
+                "OpenCode did not confirm the requested working directory",
+            ));
+        }
+        let id = session
+            .pointer("/data/id")
+            .and_then(Value::as_str)
+            .ok_or_else(|| upstream("OpenCode did not return a session ID"))?;
+        validate_session_id(id)?;
+        Ok(id.to_owned())
+    }
+
+    async fn interrupt(&self, binary: &Path, cwd: &Path, session: &str) -> Result<(), AgentError> {
+        validate_session_id(session)?;
+        let mut command = Command::new(binary);
+        command
+            .current_dir(cwd)
+            .env("PATH", augmented_path_env())
+            .args([
+                "api",
+                "session.interrupt",
+                "--param",
+                &format!("sessionID={session}"),
+                "--param",
+                "resume=false",
+            ])
+            .stdin(Stdio::null())
+            .kill_on_drop(true);
+        self.attach(&mut command);
+        let output = command
+            .output()
+            .await
+            .map_err(|error| upstream(error.to_string()))?;
+        if !output.status.success() {
+            return Err(upstream("OpenCode CLI rejected the interrupt request"));
+        }
+        let response: Value = serde_json::from_slice(&output.stdout)
+            .map_err(|_| upstream("OpenCode CLI returned an invalid interrupt response"))?;
+        if response.get("interrupted").and_then(Value::as_bool) == Some(true) {
+            Ok(())
+        } else {
+            Err(upstream("OpenCode did not confirm interruption"))
+        }
+    }
+}
+
+fn is_local_service(url: &Url) -> bool {
+    url.scheme() == "http"
+        && matches!(url.host_str(), Some("127.0.0.1" | "[::1]"))
+        && url.port().is_some()
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.path() == "/"
+        && url.query().is_none()
+        && url.fragment().is_none()
+}
+
+async fn service_command(binary: &Path, cwd: &Path, args: &[&str]) -> Result<String, AgentError> {
+    let mut command = Command::new(binary);
+    let output = separate_cli_process_group(&mut command)
+        .current_dir(cwd)
+        .env("PATH", augmented_path_env())
+        .args(args)
+        .stdin(Stdio::null())
+        .kill_on_drop(true)
+        .output()
+        .await
+        .map_err(|error| upstream(error.to_string()))?;
+    if !output.status.success() {
+        return Err(upstream(
+            "OpenCode CLI could not connect to its background service",
+        ));
+    }
+    String::from_utf8(output.stdout).map_err(|_| upstream("Invalid OpenCode CLI response"))
 }
 
 struct EventStream {
@@ -279,28 +352,39 @@ pub(super) async fn stream_turn(
         .working_dir
         .canonicalize()
         .map_err(|error| upstream(error.to_string()))?;
-    let (server, mut stream, mut session) = tokio::time::timeout(STARTUP_TIMEOUT, async {
-        let server = Server::start(binary, &req.working_dir).await?;
-        if let Some(session) = &req.session_id {
-            server.verify_session(session).await?;
-        }
+    let mut stop = cancel.clone();
+    let startup = async {
+        let server = Server::connect(binary, &req.working_dir).await?;
         let stream = EventStream::connect(&server).await?;
-        let session = if input.is_some() {
-            let session = input::start(&server, &req).await?;
-            let _ = events.send(AgentStreamEvent::SessionStarted { session_id: session.clone() });
-            Some(session)
+        let session = if let Some(session) = &req.session_id {
+            server.verify_session(session).await?;
+            session.clone()
         } else {
-            req.session_id.clone()
+            server.create_session(&req.working_dir).await?
         };
         Ok::<_, AgentError>((server, stream, session))
-    })
-    .await
-    .map_err(|_| AgentError::timeout("opencode", "OpenCode Server stream startup timed out"))??;
+    };
+    let (server, mut stream, session) = tokio::select! {
+        biased;
+        _ = stop.wait_for(|value| *value) => return Err(AgentError::cancelled("OpenCode turn was cancelled")),
+        result = tokio::time::timeout(STARTUP_TIMEOUT, startup) =>
+            result.map_err(|_| AgentError::timeout("opencode", "OpenCode Server stream startup timed out"))??,
+    };
 
+    let _ = events.send(AgentStreamEvent::SessionStarted {
+        session_id: session.clone(),
+    });
+    req.session_id = Some(session.clone());
     let cwd = req.working_dir.clone();
-    let mut stop = cancel.clone();
-    let run = OpenCodeProvider::run_turn(binary, req, events, cancel, Some(&server));
+    let run = async {
+        if input.is_some() {
+            input::start(&server, &req, &session).await
+        } else {
+            OpenCodeProvider::run_turn(binary, req, events, cancel, Some(&server)).await
+        }
+    };
     tokio::pin!(run);
+    let mut run_pending = true;
     let mut text = String::new();
     let mut text_start = 0;
     let (mut ready, mut requests) = match steering {
@@ -314,8 +398,8 @@ pub(super) async fn stream_turn(
     let result = loop {
         tokio::select! {
             biased;
-            _ = async { let _ = stop.wait_for(|value| *value).await; }, if requests.is_some() => {
-                break Err(AgentError::cancelled("OpenCode turn was cancelled"));
+            _ = async { let _ = stop.wait_for(|value| *value).await; } => {
+                break Err(finish_cli_cancel("opencode", server.interrupt(binary, &cwd, &session)).await);
             }
             event = stream.next() => {
                 let event = match event {
@@ -325,10 +409,9 @@ pub(super) async fn stream_turn(
                 let kind = event.get("type").and_then(Value::as_str);
                 let Some(data) = event.get("data") else { continue };
                 if let Some(input) = input.as_ref().filter(|_| active) {
-                    let session = session.as_deref().unwrap_or_default();
                     if kind == Some("form.created") {
                         let Some(form) = data.get("form").filter(|form| {
-                            form.get("sessionID").and_then(Value::as_str) == Some(session)
+                            form.get("sessionID").and_then(Value::as_str) == Some(session.as_str())
                         }) else { continue };
                         if form_reply.is_some() && !form_acknowledged {
                             break Err(upstream("OpenCode sent overlapping input requests"));
@@ -338,33 +421,23 @@ pub(super) async fn stream_turn(
                             Err(error) => break Err(error),
                         };
                         let id = form.id.clone();
-                        let session = session.to_owned();
                         let server = &server;
+                        let session = &session;
                         form_acknowledged = false;
-                        form_reply = Some((id, Box::pin(async move { form.reply(input, server, &session).await })));
+                        form_reply = Some((id, Box::pin(async move { form.reply(input, server, session).await })));
                         continue;
                     }
                     if kind == Some("permission.asked") {
-                        if data.get("sessionID").and_then(Value::as_str) != Some(session) {
+                        if data.get("sessionID").and_then(Value::as_str) != Some(session.as_str()) {
                             continue;
                         }
-                        if let Err(error) = server.reject_permission(session, data).await {
+                        if let Err(error) = server.reject_permission(&session, data).await {
                             break Err(error);
                         }
                         continue;
                     }
                 }
-                let Some(id) = data.get("sessionID").and_then(Value::as_str) else { continue };
-                if session.is_none() && kind == Some("session.created")
-                    && data.pointer("/location/directory").or_else(|| event.pointer("/location/directory"))
-                        .and_then(Value::as_str).is_some_and(|directory| Path::new(directory) == cwd)
-                    && data.get("parentID").is_none_or(Value::is_null)
-                {
-                    validate_session_id(id)?;
-                    session = Some(id.to_owned());
-                    let _ = events.send(AgentStreamEvent::SessionStarted { session_id: id.to_owned() });
-                }
-                if session.as_deref() != Some(id) {
+                if data.get("sessionID").and_then(Value::as_str) != Some(session.as_str()) {
                     continue;
                 }
                 match kind {
@@ -390,7 +463,7 @@ pub(super) async fn stream_turn(
                                 Some("session.execution.succeeded") => {
                                     let _ = events.send(AgentStreamEvent::Completed {
                                         answer: text,
-                                        session_id: Some(id.to_owned()),
+                                        session_id: Some(session.clone()),
                                     });
                                     break Ok(());
                                 }
@@ -432,28 +505,40 @@ pub(super) async fn stream_turn(
                     break Err(error);
                 }
             }
-            result = &mut run, if input.is_none() => break result,
+            result = &mut run, if run_pending => {
+                run_pending = false;
+                if input.is_none() || result.is_err() {
+                    break result;
+                }
+            }
             request = async { requests.as_mut().unwrap().recv().await }, if requests.is_some() && ready.is_none() && pending.is_none() => {
                 let Some(request) = request else { requests = None; continue };
-                let Some(session) = session.as_deref().filter(|_| active) else {
+                if !active {
                     let _ = request.reply.send(Err(AgentError::invalid_request("There is no active OpenCode turn")));
                     continue;
-                };
+                }
                 let message = format!("msg_{}", Uuid::new_v4().simple());
-                match server.steer(session, &message, request.prompt).await {
+                match server.steer(&session, &message, request.prompt).await {
                     Ok(()) => pending = Some((message, request.reply)),
                     Err(error) => {
-                        let _ = server.remove_pending_steer(session, &message).await;
+                        let _ = server.remove_pending_steer(&session, &message).await;
                         let _ = request.reply.send(Err(error));
                     }
                 }
             }
         }
     };
-    if let (Some((message, reply)), Some(session)) = (pending, session.as_deref()) {
-        if let Err(error) = server.remove_pending_steer(session, &message).await {
+    if let Some((message, reply)) = pending {
+        if let Err(error) = server.remove_pending_steer(&session, &message).await {
             let _ = reply.send(Err(error));
         }
+    }
+    if active
+        && result
+            .as_ref()
+            .is_err_and(|error| error.code != crate::AgentErrorCode::Cancelled)
+    {
+        let _ = finish_cli_cancel("opencode", server.interrupt(binary, &cwd, &session)).await;
     }
     result
 }

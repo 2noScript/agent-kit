@@ -83,10 +83,15 @@ pub async fn begin(
         .map_err(|_| Failure::new("input_not_pending", "The provider closed the input request"))
 }
 
-pub fn submit(data_dir: &Path, id: Uuid, reply: InputReply) -> Result<InputResult, Failure> {
+pub fn submit(
+    data_dir: &Path,
+    client_id: &str,
+    id: Uuid,
+    reply: InputReply,
+) -> Result<InputResult, Failure> {
     let id = id.to_string();
     let store = Store::open(data_dir)?;
-    let (session, questions) = store.input_questions(&id)?;
+    let (session, questions) = store.input_questions(client_id, &id)?;
     let session = Uuid::parse_str(&session).map_err(Failure::storage)?;
     let answers = match reply {
         InputReply::Text(answer) if questions.len() == 1 && !questions[0].multiple => {

@@ -3,12 +3,12 @@
 use std::{
     fs,
     io::{BufRead, BufReader},
-    os::unix::fs::PermissionsExt,
+    os::unix::{fs::PermissionsExt, process::CommandExt},
     path::{Path, PathBuf},
     process::{Child, Command, Output, Stdio},
     sync::mpsc::{self, Receiver},
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use rusqlite::Connection;
@@ -119,6 +119,62 @@ fn opencode_removes_undelivered_input_when_the_turn_finishes() {
     server.finish();
 }
 
+#[test]
+fn opencode_cancels_the_active_turn_through_its_cli() {
+    let fixture = Fixture::new();
+    fs::write(fixture.root().join("expect-cancel"), "").unwrap();
+    let server = OpenCodeServer::start(fixture.root().to_owned());
+    let mut chat = fixture.start("opencode", false, Some(&server.url));
+    chat.started();
+
+    // A foreground terminal sends Ctrl+C to the process group.
+    assert!(Command::new("/bin/kill")
+        .args(["-INT", "--", &format!("-{}", chat.child.id())])
+        .status()
+        .unwrap()
+        .success());
+    let request = fixture.root().join("cancel-request");
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while !request.exists() {
+        assert!(Instant::now() < deadline, "Missing native CLI interrupt");
+        thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(fs::read_to_string(request).unwrap().trim(), "interrupt");
+    assert!(matches!(
+        chat.events.recv_timeout(Duration::from_millis(100)),
+        Err(mpsc::RecvTimeoutError::Timeout)
+    ));
+    fs::write(fixture.root().join("finish-cancel"), "continue").unwrap();
+    assert_eq!(chat.events.recv_timeout(WAIT).unwrap()["code"], "cancelled");
+    assert_eq!(chat.child.wait().unwrap().code(), Some(130));
+    assert!(fixture.root().join("cancel-confirmed").is_file());
+    server.finish();
+}
+
+#[test]
+fn opencode_reuses_the_shared_service_across_cli_processes() {
+    let fixture = Fixture::new();
+    fs::write(fixture.root().join("expect-reuse"), "").unwrap();
+    let server = OpenCodeServer::start(fixture.root().to_owned());
+
+    for answer in ["cedar", "oak"] {
+        let mut chat = fixture.start("opencode", false, Some(&server.url));
+        let ids = chat.started();
+        fixture.finish_opencode(answer);
+        chat.assert_completed(&ids, answer);
+        fs::remove_file(fixture.root().join("finish-turn")).unwrap();
+        fs::remove_file(fixture.root().join("run-dir")).unwrap();
+        server.deliver.send(true).unwrap();
+    }
+
+    let connections = fs::read_to_string(fixture.root().join("service-connections")).unwrap();
+    assert_eq!(
+        connections.lines().collect::<Vec<_>>(),
+        [&server.url, &server.url]
+    );
+    server.finish();
+}
+
 struct Fixture {
     directory: TempDir,
 }
@@ -166,6 +222,7 @@ impl Fixture {
     fn start(&self, provider: &str, handoff: bool, server: Option<&str>) -> RunningChat {
         let mut command = self.command();
         command
+            .process_group(0)
             .args([
                 "chat",
                 "--steerable",

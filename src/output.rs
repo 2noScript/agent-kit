@@ -11,6 +11,20 @@ use crate::protocol::{
     ProviderStatuses, QuotaReport, SessionDeletion, SessionPage, SteerResult,
 };
 
+impl WriteText for agent_kit::managed::ClientRegistration {
+    fn write_text(&self, output: &mut impl Write) -> io::Result<()> {
+        let status = if self.created { "registered" } else { "already registered" };
+        writeln!(output, "{}: {status}", self.client_id)
+    }
+}
+
+impl WriteText for agent_kit::managed::ClientDeletion {
+    fn write_text(&self, output: &mut impl Write) -> io::Result<()> {
+        let status = if self.deleted { "deleted" } else { "kept" };
+        writeln!(output, "{}: {status}", self.client_id)
+    }
+}
+
 pub struct Output<W> {
     writer: W,
     json: bool,

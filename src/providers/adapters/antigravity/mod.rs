@@ -1003,19 +1003,14 @@ impl AntigravityProvider {
     fn run_acp(
         req: AgentTurnRequest,
         events: mpsc::UnboundedSender<AgentStreamEvent>,
-        mut cancel: watch::Receiver<bool>,
+        cancel: watch::Receiver<bool>,
         steering: Option<TurnSteering>,
         input: Option<mpsc::Sender<InputRequest>>,
     ) -> BoxFuture<'static, Result<(), AgentError>> {
         Box::pin(async move {
             let binary =
                 require_cli_binary_for_turn("antigravity", "Antigravity CLI (`agy`)", &events)?;
-            let run = acp::run(&binary, req, &events, steering, input);
-            let result = tokio::select! {
-                biased;
-                _ = cancel.wait_for(|value| *value) => Err(AgentError::cancelled("Antigravity turn was cancelled")),
-                result = run => result,
-            };
+            let result = acp::run(&binary, req, &events, cancel, steering, input).await;
             invalidate_agy_quota_cache().await;
             result.inspect_err(|error| {
                 let _ = events.send(AgentStreamEvent::failed(error));

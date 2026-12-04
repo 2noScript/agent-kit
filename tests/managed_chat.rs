@@ -10,11 +10,13 @@ async fn embedded_client_answers_and_cancels_native_input_requests() {
     let directory = tempfile::tempdir().unwrap();
     let bin = directory.path().join("bin");
     fs::create_dir(&bin).unwrap();
-    let codex = bin.join("codex");
     let fixture =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/chat-input/provider-cli");
-    fs::copy(fixture, &codex).unwrap();
-    fs::set_permissions(codex, fs::Permissions::from_mode(0o700)).unwrap();
+    for provider in ["codex", "agy"] {
+        let binary = bin.join(provider);
+        fs::copy(&fixture, &binary).unwrap();
+        fs::set_permissions(binary, fs::Permissions::from_mode(0o700)).unwrap();
+    }
     let path = env::join_paths(
         std::iter::once(bin).chain(env::split_paths(&env::var_os("PATH").unwrap_or_default())),
     )
@@ -23,7 +25,8 @@ async fn embedded_client_answers_and_cancels_native_input_requests() {
     env::set_var("PATH", path);
     env::set_var("AGKIT_TEST_QUESTIONS", "one");
 
-    let client = AgkitClient::from_path(directory.path().join("data")).unwrap();
+    let client =
+        AgkitClient::from_client_path(directory.path().join("data"), "agkit".into()).unwrap();
     let request = json!({
         "command":"chat", "providerId":"codex", "model":"fixture", "effort":"default",
         "prompt":"Ask a question", "stream":true, "interactive":true,
@@ -37,6 +40,16 @@ async fn embedded_client_answers_and_cancels_native_input_requests() {
             "answers":{"tree":["Cedar"]},
         })
     };
+    let other =
+        AgkitClient::from_client_path(directory.path().join("data"), "viewer".into()).unwrap();
+    assert_eq!(
+        event(&other.run(json!({"command":"clients register"}))).await["data"]["created"],
+        true
+    );
+    assert_eq!(
+        event(&other.run(answers(&question))).await["code"],
+        "input_not_pending"
+    );
     assert_eq!(
         event(&client.run(answers(&question))).await["data"]["submitted"],
         true
@@ -59,16 +72,37 @@ async fn embedded_client_answers_and_cancels_native_input_requests() {
         "Ask a question"
     );
 
-    let turn = client.run(request);
-    let question = event(&turn).await;
-    assert_eq!(question["data"]["type"], "input_required");
-    turn.cancel();
-    assert_eq!(event(&turn).await["code"], "cancelled");
-    assert!(turn.read_event().await.is_none());
-    assert_eq!(
-        event(&client.run(answers(&question))).await["code"],
-        "input_not_pending"
-    );
+    for provider in ["codex", "agy"] {
+        let received = directory.path().join(format!("cancel-{provider}"));
+        env::set_var("AGKIT_TEST_CANCEL_ACK", &received);
+        let mut request = request.clone();
+        request["providerId"] = json!(provider);
+        let turn = client.run(request);
+        let question = event(&turn).await;
+        assert_eq!(question["data"]["type"], "input_required");
+        turn.cancel();
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while !received.exists() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("The provider did not receive the native cancellation");
+        assert_eq!(fs::read_to_string(&received).unwrap().trim(), provider);
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), turn.read_event())
+                .await
+                .is_err(),
+            "Turn ended before the provider confirmed cancellation"
+        );
+        fs::write(received.with_extension("release"), "continue").unwrap();
+        assert_eq!(event(&turn).await["code"], "cancelled");
+        assert!(turn.read_event().await.is_none());
+        assert_eq!(
+            event(&client.run(answers(&question))).await["code"],
+            "input_not_pending"
+        );
+    }
 }
 
 async fn event(command: &CommandRun) -> Value {

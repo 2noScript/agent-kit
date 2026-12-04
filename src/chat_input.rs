@@ -16,6 +16,7 @@ use crate::{
 
 pub async fn consume(
     data_dir: &Path,
+    client_id: &str,
     turn: &CommandRun,
     output: &mut Output<impl Write>,
 ) -> Result<(), Failure> {
@@ -64,7 +65,7 @@ pub async fn consume(
                     let id = uuid::Uuid::parse_str(&request_id).map_err(Failure::storage)?;
                     let answers = read_terminal(questions).await?;
                     let reply = InputReply::Answers(answers);
-                    managed::submit(data_dir, id, reply)?;
+                    managed::submit(data_dir, client_id, id, reply)?;
                     Ok(())
                 }));
             } else if !output.is_json() {
@@ -74,7 +75,7 @@ pub async fn consume(
                 }
                 writeln!(
                     stderr,
-                    "Reply with agkit chat answer --request-id {request_id} using the same data directory."
+                    "Reply with agkit --client {client_id} chat answer --request-id {request_id} using the same data directory."
                 ).map_err(Failure::output)?;
             }
         }

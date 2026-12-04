@@ -14,6 +14,7 @@ const ACK_TIMEOUT: Duration = Duration::from_secs(15);
 
 pub async fn send(
     directory: &Path,
+    client_id: &str,
     session: &str,
     expected_turn: Option<&str>,
     prompt: String,
@@ -31,7 +32,7 @@ pub async fn send(
             "Steering text must be nonempty, contain no NUL, and be at most 8 KiB",
         ));
     }
-    if !super::storage::queries::has_session(directory, session)? {
+    if !super::storage::queries::has_session(directory, client_id, session)? {
         return Err(Failure::unknown_session());
     }
     let store = Store::open(directory)?;

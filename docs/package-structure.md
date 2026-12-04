@@ -32,7 +32,8 @@ agent-kit/
 ## 2. Module Boundaries
 
 - Keep CLI parsing and rendering in the CLI layer. SDK bindings expose the same core operations to application code. The core owns session storage and provider selection. Both entry points use the same data directory by default.
-- Keep provider-specific flags, configuration, and event parsing in `src/providers/adapters/`.
+- Keep each provider in its own directory under `src/providers/adapters/`, with a `mod.rs` entry point. Keep provider-specific flags, configuration, event parsing, and cancellation in that directory.
+- Use `gemini/` for provider ID `gemini-cli` and `grok/` for provider ID `grok-cli`.
 - Edit [src/catalog.json](../src/catalog.json) for provider IDs, binaries, OS paths, and MCP targets. Rust embeds this file directly.
 - Use `snake_case` for Rust module filenames and lower-case directory names.
 

@@ -1,4 +1,5 @@
 use std::env;
+use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::process::{Output, Stdio};
 use std::time::Duration;
@@ -6,6 +7,30 @@ use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::Command;
 use tokio::sync::watch;
+
+/// Keep the native CLI alive when Ctrl+C tells Agent Kit to interrupt the turn.
+pub(super) fn separate_cli_process_group(command: &mut Command) -> &mut Command {
+    #[cfg(unix)]
+    command.process_group(0);
+    #[cfg(windows)]
+    {
+        const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+        command.creation_flags(CREATE_NEW_PROCESS_GROUP);
+    }
+    command
+}
+
+/// Give the native interrupt a chance to complete before dropping the local CLI.
+pub(super) async fn finish_cli_cancel(
+    provider: &str,
+    interrupt: impl Future<Output = Result<(), crate::AgentError>>,
+) -> crate::AgentError {
+    let message = match tokio::time::timeout(Duration::from_secs(3), interrupt).await {
+        Ok(Ok(())) => "The provider confirmed cancellation",
+        Ok(Err(_)) | Err(_) => "Cancellation was not confirmed before stopping the local CLI",
+    };
+    crate::AgentError::cancelled(message).with_provider(provider)
+}
 
 pub fn resolve_cli_binary(provider_id: &str) -> Option<PathBuf> {
     let spec = crate::catalog::cli_provider(provider_id);

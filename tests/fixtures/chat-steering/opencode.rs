@@ -53,31 +53,28 @@ fn serve(
     decision: Receiver<bool>,
     shutdown: Receiver<()>,
 ) {
-    let (mut stream, request, _) = receive_request(&listener);
-    assert_eq!(request, "GET /api/event");
-    write!(
-        stream,
-        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n"
-    )
-    .unwrap();
-    event(&mut stream, json!({"type":"server.connected"}));
-    let directory = wait_for_run_directory(root);
-    event(
-        &mut stream,
-        json!({"type":"session.created","data":{"sessionID":SESSION,"location":{"directory":directory}}}),
-    );
-    event(
-        &mut stream,
-        json!({"type":"session.execution.started","data":{"sessionID":SESSION}}),
-    );
+    if root.join("expect-reuse").is_file() {
+        for session in ["ses_steer_fixture1", "ses_steer_fixture2"] {
+            let _stream = start_turn(&listener, root, session);
+            assert!(decision.recv_timeout(WAIT).unwrap());
+        }
+        return;
+    }
+
+    let mut stream = start_turn(&listener, root, SESSION);
+    if root.join("expect-cancel").is_file() {
+        shutdown.recv_timeout(WAIT).unwrap();
+        return;
+    }
 
     let (mut http, request, body) = receive_request(&listener);
     assert_eq!(request, format!("POST /api/session/{SESSION}/prompt"));
     let prompt: Value = serde_json::from_slice(&body).unwrap();
     let message = prompt["id"].as_str().unwrap();
-    let response =
-        json!({"data":{"id":message,"sessionID":SESSION,"delivery":"steer"}}).to_string();
-    write!(http, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{response}", response.len()).unwrap();
+    response(
+        &mut http,
+        json!({"data":{"id":message,"sessionID":SESSION,"delivery":"steer"}}),
+    );
     drop(http);
     event(
         &mut stream,
@@ -103,6 +100,46 @@ fn serve(
         );
         write!(http, "HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n").unwrap();
     }
+}
+
+fn start_turn(listener: &TcpListener, root: &Path, session: &str) -> TcpStream {
+    let (mut stream, request, _) = receive_request(listener);
+    assert_eq!(request, "GET /api/event");
+    write!(
+        stream,
+        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n"
+    )
+    .unwrap();
+    event(&mut stream, json!({"type":"server.connected"}));
+
+    let (mut http, request, body) = receive_request(listener);
+    assert_eq!(request, "POST /api/session");
+    let create: Value = serde_json::from_slice(&body).unwrap();
+    let directory = create["location"]["directory"].as_str().unwrap();
+    event(
+        &mut stream,
+        json!({"type":"session.created","data":{"sessionID":"ses_unrelated","location":{"directory":directory}}}),
+    );
+    event(
+        &mut stream,
+        json!({"type":"session.execution.started","data":{"sessionID":"ses_unrelated"}}),
+    );
+    response(
+        &mut http,
+        json!({"data":{"id":session,"location":{"directory":directory}}}),
+    );
+    drop(http);
+    assert_eq!(wait_for_run_directory(root), directory);
+    event(
+        &mut stream,
+        json!({"type":"session.execution.started","data":{"sessionID":session}}),
+    );
+    stream
+}
+
+fn response(http: &mut TcpStream, data: Value) {
+    let body = data.to_string();
+    write!(http, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
 }
 
 fn event(stream: &mut TcpStream, value: Value) {

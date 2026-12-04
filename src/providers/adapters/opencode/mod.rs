@@ -511,18 +511,16 @@ impl OpenCodeProvider {
     ) -> BoxFuture<'_, Result<(), AgentError>> {
         Box::pin(async move {
             let binary = require_cli_binary_for_turn("opencode", "OpenCode CLI", &events)?;
-            let steerable = steering.is_some();
-            let run = async {
-                self.prepare_managed_model(&mut req).await;
-                server_stream::stream_turn(&binary, req, &events, cancel.clone(), steering, input).await
-            };
             let mut stop = cancel.clone();
-            let result = tokio::select! {
-                biased;
-                _ = stop.wait_for(|value| *value), if !steerable => Err(AgentError::cancelled("OpenCode turn was cancelled")),
-                result = run => result,
+            let result = async {
+                tokio::select! {
+                    biased;
+                    _ = stop.wait_for(|value| *value) => return Err(AgentError::cancelled("OpenCode turn was cancelled")),
+                    _ = self.prepare_managed_model(&mut req) => {},
+                }
+                server_stream::stream_turn(&binary, req, &events, cancel, steering, input).await
             };
-            result.inspect_err(|error| {
+            result.await.inspect_err(|error| {
                 let _ = events.send(AgentStreamEvent::failed(error));
             })
         })

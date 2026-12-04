@@ -4,7 +4,8 @@ use rusqlite::{params, Connection, OpenFlags};
 use uuid::Uuid;
 
 use super::{
-    sessions::session_exists, unsupported_schema, BUSY_TIMEOUT, DATABASE_FILE, SCHEMA_VERSION,
+    sessions::session_exists, unsupported_schema, Store, BUSY_TIMEOUT, DATABASE_FILE,
+    SCHEMA_VERSION,
 };
 use crate::managed::types::{
     parse_session_id, ChatProvider, Failure, FinishedTurn, HistoryPage, SessionPage,
@@ -13,6 +14,7 @@ use crate::managed::types::{
 
 pub fn list_sessions(
     root: &Path,
+    client_id: &str,
     limit: u16,
     cursor: Option<&str>,
 ) -> Result<SessionPage, Failure> {
@@ -28,13 +30,13 @@ pub fn list_sessions(
     let mut statement = connection
         .prepare(
             "SELECT session_id, created_at_ms, updated_at_ms FROM sessions
-             WHERE ?1 IS NULL OR (created_at_ms, session_id) < (?1, ?2)
-             ORDER BY created_at_ms DESC, session_id DESC LIMIT ?3",
+             WHERE client_id = ?1 AND (?2 IS NULL OR (created_at_ms, session_id) < (?2, ?3))
+             ORDER BY created_at_ms DESC, session_id DESC LIMIT ?4",
         )
         .map_err(Failure::storage)?;
     let mut sessions = statement
         .query_map(
-            params![created_at_ms, session_id, i64::from(limit) + 1],
+            params![client_id, created_at_ms, session_id, i64::from(limit) + 1],
             |row| {
                 Ok(SessionSummary {
                     session_id: row.get(0)?,
@@ -62,6 +64,7 @@ pub fn list_sessions(
 
 pub fn session_history(
     root: &Path,
+    client_id: &str,
     session_id: &str,
     limit: u16,
     before_sequence: Option<i64>,
@@ -77,7 +80,7 @@ pub fn session_history(
     let session_id = parse_session_id(session_id)?.to_string();
     let mut connection = open_existing(root)?.ok_or_else(Failure::unknown_session)?;
     let snapshot = connection.transaction().map_err(Failure::storage)?;
-    if !session_exists(&snapshot, &session_id)? {
+    if !session_exists(&snapshot, client_id, &session_id)? {
         return Err(Failure::unknown_session());
     }
 
@@ -132,7 +135,7 @@ pub fn session_history(
     })
 }
 
-fn open_existing(root: &Path) -> Result<Option<Connection>, Failure> {
+pub(crate) fn open_existing(root: &Path) -> Result<Option<Connection>, Failure> {
     let database = root.join(DATABASE_FILE);
     match fs::metadata(&database) {
         Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
@@ -157,14 +160,18 @@ fn open_existing(root: &Path) -> Result<Option<Connection>, Failure> {
             "unsupported_schema",
             "The database does not have an agkit schema version",
         )),
-        (1..=SCHEMA_VERSION, _) => Ok(Some(connection)),
+        (SCHEMA_VERSION, _) => Ok(Some(connection)),
+        (1..SCHEMA_VERSION, _) => {
+            drop(connection);
+            Ok(Some(Store::open(root)?.connection))
+        }
         _ => Err(unsupported_schema()),
     }
 }
 
-pub fn has_session(root: &Path, id: Uuid) -> Result<bool, Failure> {
+pub fn has_session(root: &Path, client_id: &str, id: Uuid) -> Result<bool, Failure> {
     match open_existing(root)? {
-        Some(connection) => session_exists(&connection, &id.to_string()),
+        Some(connection) => session_exists(&connection, client_id, &id.to_string()),
         None => Ok(false),
     }
 }

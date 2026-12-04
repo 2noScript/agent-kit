@@ -40,16 +40,15 @@ impl CodexProvider {
     ) -> BoxFuture<'static, Result<(), AgentError>> {
         Box::pin(async move {
             let binary = require_cli_binary_for_turn("codex", "Codex CLI", &events)?;
-            let run = async {
-                apply_managed_effort(&mut req).await;
-                app_server::stream_turn(&binary, req, &events, steering, input).await
+            let result = async {
+                tokio::select! {
+                    biased;
+                    _ = cancel.wait_for(|value| *value) => return Err(AgentError::cancelled("Codex turn was cancelled")),
+                    _ = apply_managed_effort(&mut req) => {},
+                }
+                app_server::stream_turn(&binary, req, &events, cancel, steering, input).await
             };
-            let result = tokio::select! {
-                biased;
-                _ = cancel.wait_for(|value| *value) => Err(AgentError::cancelled("Codex turn was cancelled")),
-                result = run => result,
-            };
-            result.inspect_err(|error| {
+            result.await.inspect_err(|error| {
                 let _ = events.send(AgentStreamEvent::failed(error));
             })
         })

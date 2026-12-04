@@ -859,6 +859,92 @@ fn mcp_input(f: &Fixture, args: &[&str], input: &str) -> Output {
 }
 
 #[test]
+fn client_registration_and_deletion_scope_chat_sessions() {
+    let f = Fixture::new();
+    let run = |id: &str, args: &[&str], code| {
+        read_json(f.json_command().args(["--client", id]).args(args).output().unwrap(), code)
+    };
+    assert_eq!(run("Editor", &["cl", "reg"], 1)["code"], "invalid_request");
+    assert_eq!(run("editor", &["p", "l"], 1)["code"], "client_not_registered");
+    assert_eq!(run("editor", &["cl", "reg"], 0), json!({"clientId":"editor","created":true}));
+    assert_eq!(run("editor", &["clients", "register"], 0)["created"], false);
+    assert_eq!(run("viewer", &["cl", "reg"], 0)["created"], true);
+    assert_eq!(run("agkit", &["cl", "d", "-y"], 1)["code"], "client_reserved");
+
+    let done = terminal(
+        f.json_command()
+            .args(["--client", "editor", "chat", "-p", "codex", "-m", "model-a", "private chat"])
+            .output()
+            .unwrap(),
+        true,
+    );
+    let session = done["sessionId"].as_str().unwrap();
+    assert_eq!(run("editor", &["s", "l"], 0)["sessions"][0]["sessionId"], session);
+    assert_eq!(run("viewer", &["s", "l"], 0)["sessions"], json!([]));
+    assert_eq!(run("agkit", &["s", "l"], 0)["sessions"], json!([]));
+    assert_eq!(run("viewer", &["s", "hist", "--session-id", session], 1)["code"], "unknown_session");
+    assert_eq!(run("viewer", &["s", "d", "--session-id", session, "-y"], 1)["code"], "unknown_session");
+    assert_eq!(
+        run("viewer", &["chat", "steer", "--session-id", session, "do not deliver"], 1)["code"],
+        "unknown_session"
+    );
+    assert_eq!(run("editor", &["cl", "d", "-y"], 1)["code"], "client_in_use");
+    assert_eq!(run("viewer", &["cl", "d"], 1)["code"], "confirmation_required");
+    assert_eq!(run("viewer", &["cl", "d", "-y"], 0), json!({"clientId":"viewer","deleted":true}));
+    assert_eq!(run("viewer", &["s", "l"], 1)["code"], "client_not_registered");
+    assert_eq!(run("editor", &["s", "hist", "--session-id", session], 0)["turns"][0]["prompt"], "private chat");
+}
+
+#[test]
+fn mcp_tracks_each_client_and_preserves_shared_or_externally_changed_entries() {
+    let f = Fixture::new();
+    let run = |id: &str, args: &[&str], code| {
+        read_json(f.json_command().args(["--client", id]).args(args).output().unwrap(), code)
+    };
+    for id in ["editor", "viewer"] {
+        run(id, &["cl", "reg"], 0);
+    }
+    let input = |id: &str, url: &str, replace: bool, code| {
+        let mut args = vec!["--client", id, "mc", "i", "-t", "opencode", "--json-input"];
+        if replace {
+            args.push("--replace");
+        }
+        read_json(mcp_input(&f, &args, &json!({"mcpServers":{"docs":{
+            "url":url,"headers":{"Authorization":"fixture-private-token"}
+        }}}).to_string()), code)
+    };
+    let url = "https://docs.example.test/mcp";
+    assert_eq!(input("editor", url, false, 0)["installed"], json!(["docs"]));
+    let list = |id| run(id, &["mc", "ls", "-t", "opencode"], 0);
+    assert_eq!(list("viewer")["servers"], json!([]));
+    let registered = list("editor");
+    assert_eq!(registered["servers"][0]["endpointHost"], "docs.example.test");
+    assert_eq!(registered["servers"][0]["state"], "configured");
+    assert!(!registered.to_string().contains("fixture-private-token"));
+    assert_eq!(run("viewer", &["mc", "r", "-t", "opencode", "-n", "docs"], 1)["code"], "mcp_not_managed");
+    assert_eq!(input("viewer", url, false, 0)["unchanged"], json!(["docs"]));
+    assert_eq!(input("editor", "https://new.example.test/mcp", true, 1)["code"], "mcp_server_conflict");
+    assert_eq!(run("editor", &["cl", "d", "-y"], 1)["code"], "client_in_use");
+
+    let args = ["mc", "r", "-t", "opencode", "-n", "docs"];
+    let released = run("editor", &args, 0);
+    assert_eq!(released["released"], true);
+    assert_eq!(released["removed"], false);
+    assert_eq!(list("editor")["servers"], json!([]));
+    assert_eq!(run("editor", &["cl", "d", "-y"], 0)["deleted"], true);
+    let path = f.root.join(".config/opencode/opencode.json");
+    let original = fs::read_to_string(&path).unwrap();
+    let changed = original.replace("docs.example.test", "changed.example.test");
+    fs::write(&path, &changed).unwrap();
+    assert_eq!(list("viewer")["servers"][0]["state"], "changed");
+    assert_eq!(run("viewer", &args, 1)["code"], "mcp_server_conflict");
+    assert_eq!(fs::read_to_string(&path).unwrap(), changed);
+    fs::write(&path, original).unwrap();
+    assert_eq!(run("viewer", &args, 0)["removed"], true);
+    assert_eq!(run("viewer", &["cl", "d", "-y"], 0)["deleted"], true);
+}
+
+#[test]
 fn mcp_installs_from_file_and_stdin_and_preserves_config_until_replace() {
     let f = Fixture::new();
     let config = f.root.join(".config/opencode/opencode.json");
@@ -1170,6 +1256,8 @@ fn advertises_short_commands_at_each_level() {
         let help = String::from_utf8(output.stdout).unwrap();
         let shortcuts = help.split_once("Command shortcuts:\n").unwrap().1;
         for (full, short) in [
+            ("agkit clients register", "agkit cl reg"),
+            ("agkit clients delete", "agkit cl d"),
             ("agkit chat", "agkit c"),
             ("agkit providers list", "agkit p l"),
             ("agkit providers status", "agkit p s"),
@@ -1177,6 +1265,7 @@ fn advertises_short_commands_at_each_level() {
             ("agkit models list", "agkit m l"),
             ("agkit quota show", "agkit q s"),
             ("agkit mcp list", "agkit mc l"),
+            ("agkit mcp installed", "agkit mc ls"),
             ("agkit mcp status", "agkit mc s"),
             ("agkit mcp install", "agkit mc i"),
             ("agkit mcp remove", "agkit mc r"),
@@ -1199,6 +1288,7 @@ fn advertises_short_commands_at_each_level() {
             &["--help"][..],
             &[
                 "chat",
+                "--client <ID>",
                 "[alias: c]",
                 "[alias: p]",
                 "[alias: m]",

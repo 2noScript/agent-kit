@@ -32,9 +32,75 @@ Khi thêm lệnh, cập nhật cú pháp đầy đủ và rút gọn trong tài 
 
 ## Tích hợp qua SDK bằng JSON
 
+### Đăng ký và phân phạm vi theo client
+
+`clientId` là ID cố định của app tích hợp, ví dụ `editor`. App đăng ký
+một lần trên kho SQLite đang dùng. Lệnh an toàn khi chạy lại và có thể gọi
+mỗi lần app khởi động. CLI truyền `--client` hoặc tự dùng ID local
+`agkit`. SDK gắn ID từ lúc khởi tạo vào mọi request.
+
+```json
+{"command":"clients register","clientId":"editor"}
+```
+
+```json
+{"status":"success","code":"ok","message":null,"data":{"clientId":"editor","created":true}}
+```
+
+Lệnh CLI là `agkit --client editor clients register`, viết ngắn
+`agkit --client editor cl reg`.
+ID có từ 1 đến 64 ký tự ASCII. Ký tự đầu và cuối là chữ thường hoặc số.
+Phần giữa có thể thêm dấu chấm, gạch ngang và gạch dưới. ID được dùng
+nguyên dạng. Đăng ký lại trả `created: false`.
+
+`agkit --client editor clients delete --yes` xóa ID `editor` khỏi kho
+đang dùng. Tên ngắn là `agkit --client editor cl d -y`. Qua SDK dùng
+`{"command":"clients delete","clientId":"editor","yes":true}`. Core chỉ
+xóa khi client đã gỡ hết các phiên và mục MCP do nó quản lý. Thành công
+trả `data: { clientId, deleted: true }`. CLI hỏi xác nhận khi thiếu
+`--yes` và trả `deleted: false` nếu người dùng từ chối.
+
+| Mã | Khi nào trả về |
+| --- | --- |
+| `invalid_request` | Thiếu `clientId`, giá trị sai định dạng hoặc khác ID đã gắn vào SDK. |
+| `client_not_registered` | ID hợp lệ và chưa đăng ký trong kho đang dùng. |
+| `confirmation_required` | Yêu cầu xóa client qua SDK thiếu `yes: true`, hoặc CLI thiếu xác nhận khi stdin bị chuyển hướng. |
+| `client_reserved` | Yêu cầu xóa client local `agkit`. |
+| `client_in_use` | Client còn phiên chat hoặc mục MCP trong sổ theo dõi. |
+| `storage_error` | Agent Kit không thể mở hoặc ghi kho đăng ký. |
+| `unknown_session` | Phiên không tồn tại trong phạm vi client đang gọi. |
+| `input_not_pending` | Yêu cầu nhập không còn chờ hoặc thuộc client khác. |
+| `mcp_not_managed` | Client hiện tại không có quyền quản lý mục MCP đang tồn tại. |
+| `mcp_server_conflict` | Mục cùng tên khác cấu hình, đang được client khác dùng hoặc đã thay đổi bên ngoài. |
+
+Khi chạy qua backend, backend xác thực app rồi lấy `clientId` từ ánh xạ
+nội bộ. Client ID dùng để định tuyến dữ liệu trong Agent Kit.
+
+Các bước triển khai và kiểm thử
+
+1. Thêm bảng client vào SQLite. Gán phiên có sẵn cho ID local `agkit` để
+   giữ đường dẫn workspace, lịch sử và liên kết provider.
+2. Dùng chung bước kiểm tra ID cho CLI và SDK, kể cả đăng ký và đọc
+   danh mục. Phạm vi client áp dụng cho chat, lịch sử, steer, trả lời câu
+   hỏi và xóa phiên.
+3. Ghi nhận `clientId`, `targetId`, đường dẫn config, tên MCP, kiểu kết nối,
+   thông tin cài đặt có thể hiển thị, dấu kiểm tra cấu hình và thời điểm
+   vào SQLite. Config gốc giữ thông tin kết nối. Hai client có thể dùng
+   chung cấu hình giống nhau. Xóa mục vật lý khi người quản lý cuối cùng
+   gỡ và cấu hình vẫn khớp. Khi chưa có bản ghi quản lý, giữ mục config cũ
+   và trả `mcp_not_managed`.
+4. Kiểm tra đăng ký lặp, xóa client, ID thiếu/sai/chưa đăng ký, migration dữ liệu cũ,
+   truy cập chéo phiên, sở hữu MCP chung và thay đổi config từ bên ngoài.
+
 Agent Kit xử lý lệnh, chọn adapter và quản lý phiên. CLI gọi core từ terminal. SDK gọi cùng core từ code ứng dụng.
 
-Khởi tạo bằng `new AgkitClient()` trong TypeScript, `AgkitClient()` trong Python hoặc `AgkitClient::open(None)` trong Rust để dùng cùng kho dữ liệu mặc định với CLI. Nếu chọn thư mục riêng khi tạo SDK client, dùng cùng đường dẫn với `--data-dir` khi truy cập kho đó từ CLI.
+Khởi tạo bằng `new AgkitClient("editor")` trong TypeScript,
+`AgkitClient("editor")` trong Python hoặc
+`AgkitClient::for_client("editor".into(), None)` trong Rust. Gọi
+`run({ command: "clients register" })` trước các API khác. Nếu dùng
+`AgkitClient::open(None)` trong Rust, gửi `clientId` trong từng JSON request.
+Nếu chọn thư mục riêng khi tạo SDK client, dùng cùng đường dẫn với
+`--data-dir` khi truy cập kho đó từ CLI.
 
 ### Kiểu đầu vào
 
@@ -53,7 +119,9 @@ type McpServer =
   | { url: string; type?: string; headers?: Record<string, string>; command?: never }
   | { command: string; args?: string[]; env?: Record<string, string>; url?: never };
 
-type RequestInput =
+type RequestInput = { clientId?: string } & (
+    { command: "clients register" }
+  | { command: "clients delete"; yes?: boolean }
   | ({ command: "chat" } & ChatInput)
   | { command: "providers list" }
   | { command: "providers status"; providerId?: ProviderId | null }
@@ -71,6 +139,7 @@ type RequestInput =
   | { command: "chat steer"; sessionId: string; turnId?: string | null; prompt: string }
   | { command: "chat answer"; requestId: string; answers: Record<string, string[]> }
   | { command: "mcp list" }
+  | { command: "mcp installed"; targetId?: string | null }
   | { command: "mcp status"; targetId: string; name: string }
   | {
       command: "mcp install";
@@ -80,7 +149,8 @@ type RequestInput =
     }
   | { command: "mcp remove"; targetId: string; name: string }
   | { command: "version" }
-  | { command: "help" };
+  | { command: "help" }
+);
 
 type ChatInput = {
   providerId: ProviderId;
@@ -95,6 +165,7 @@ type ChatInput = {
 ```
 
 - `providerId` dùng `agy` cho Antigravity. `targetId` lấy theo `id` từ `mcp list`. Cấu hình `mcpServers` phải có ít nhất một server và mỗi server chọn `url` hoặc `command`.
+- `clientId` có thể bỏ ở đầu vào SDK đã gắn ID. Nếu truyền trường này, giá trị phải trùng ID của SDK.
 - `limit` mặc định là 20, nhận số nguyên từ 1 đến 100. Dùng `nextCursor` của trang trước cho `cursor`, hoặc `nextBeforeSequence` cho `beforeSequence` khi đọc lịch sử.
 - `sessions delete` yêu cầu `yes: true`. `providers login` gọi luồng đăng nhập của provider gốc và trả `confirmation_required` khi cần xác nhận đăng nhập lại. Bật `replace: true` khi muốn ghi đè mục MCP đã tồn tại.
 - Bỏ `sessionId` khi tạo phiên mới. Khi tiếp tục hoặc steer, dùng ID do `agkit` trả về. Mặc định các cờ `stream`, `interactive` và `steerable` là `false`. Quy tắc chọn model và effort dùng chung với [đầu vào chat](#đầu-vào-của-chat).
@@ -160,8 +231,20 @@ type FinishedTurn = {
 };
 
 type McpTarget = { id: string; name: string; category: string; detected: boolean };
+type McpInstallation = {
+  targetId: string;
+  name: string;
+  transport: "stdio" | "http";
+  packageRef: string | null;
+  endpointHost: string | null;
+  installedAtMs: number;
+  updatedAtMs: number;
+  state: "configured" | "changed" | "missing" | "unavailable";
+};
 
 type RequestResults = {
+  "clients register": { clientId: string; created: boolean };
+  "clients delete": { clientId: string; deleted: boolean };
   "providers list": { providers: ProviderEntry[] };
   "providers status": { providers: ProviderStatus[] };
   "providers login": ProviderEntry & { completed: boolean };
@@ -173,9 +256,10 @@ type RequestResults = {
   "chat steer": { sessionId: string; turnId: string; accepted: boolean };
   "chat answer": { requestId: string; submitted: boolean };
   "mcp list": { targets: McpTarget[] };
+  "mcp installed": { servers: McpInstallation[] };
   "mcp status": { targetId: string; name: string; configured: boolean };
   "mcp install": { targetId: string; installed: string[]; overwritten: string[]; unchanged: string[] };
-  "mcp remove": { targetId: string; name: string; removed: boolean };
+  "mcp remove": { targetId: string; name: string; removed: boolean; released?: true };
   version: { version: string };
   help: { commands: RequestInput["command"][] };
 };
@@ -219,7 +303,12 @@ type ChatOutputEvent =
 ```ts
 import { AgkitClient } from "@2noscript/agent-kit";
 
-const client = new AgkitClient();
+const client = new AgkitClient("editor");
+const registration = await client.run({ command: "clients register" }).readEvent();
+if (registration?.status !== "success") {
+  throw new Error(String(registration?.message ?? "Client registration failed"));
+}
+
 const models = client.run({
   command: "models list",
   providerId: "codex",
@@ -250,6 +339,8 @@ Trong Python, truyền `dict` vào `client.run({...})` rồi gọi `await comman
 
 | Trạng thái | Lệnh đầy đủ | Dạng ngắn | Dữ liệu kết quả hoặc hành vi |
 | --- | --- | --- | --- |
+| ☑ | `agkit --client <id> clients register` | `agkit --client <id> cl reg` | Đăng ký app trong kho SQLite. Trả `{ clientId, created }`. |
+| ☑ | `agkit --client <id> clients delete [--yes]` | `agkit --client <id> cl d [-y]` | Xóa client đã dọn hết dữ liệu quản lý. Trả `{ clientId, deleted }`. |
 | ☑ | `agkit chat --provider <provider> --model <model> [--stream] [--interactive] <prompt>` | `agkit c -p <provider> -m <model> [--stream] [--interactive] <prompt>` | Chạy một lượt. `--stream` nhận văn bản từ provider theo từng đoạn. `--interactive` cho phép provider hỏi người dùng. `--json` xuất sự kiện JSONL. Cả hai tên lệnh cũng nhận JSON qua stdin. |
 | ☑ | `agkit chat steer --session-id <id> [--turn-id <id>] <prompt>` | `agkit c st --session-id <id> [--turn-id <id>] <prompt>` | Gửi chỉ dẫn vào lượt đang chạy với `--steerable`. Thành công trả `{ sessionId, turnId, accepted }`. |
 | ☑ | `agkit chat answer --request-id <id> <answer>` hoặc `agkit chat answer [--request-id <id>] --stdin` | `agkit c a --request-id <id> <answer>` hoặc `agkit c a [--request-id <id>] --stdin` | Gửi câu trả lời cho yêu cầu `input_required` của lượt đang chạy. Trả `{ requestId, submitted }`. |
@@ -262,9 +353,10 @@ Trong Python, truyền `dict` vào `client.run({...})` rồi gọi `await comman
 | ☑ | `agkit providers login -p <provider> [--yes]` | `agkit p log -p <provider> [-y]` | Mở luồng đăng nhập tương tác của CLI gốc. Hỏi xác nhận nếu có thể ghi đè thông tin xác thực. |
 | ☑ | `agkit quota show -p <provider>` | `agkit q s -p <provider>` | `{ providerId, available, checkedAt, items }`. Mỗi dòng quota hoặc số liệu sử dụng có cùng bộ trường. |
 | ☑ | `agkit mcp list` | `agkit mc l` | `{ targets }` với danh sách client MCP hỗ trợ và trạng thái phát hiện trên máy. |
+| ☑ | `agkit mcp installed [--target <id>]` | `agkit mc ls [-t <id>]` | `{ servers }` với các mục MCP do `clientId` hiện tại quản lý. |
 | ☑ | `agkit mcp status --target <id> --name <name>` | `agkit mc s -t <id> -n <name>` | `{ targetId, name, configured }` với trạng thái đăng ký trong cấu hình của client. |
 | ☑ | `agkit mcp install --target <id> [--file <path> \| --json-input] [--replace]` | `agkit mc i -t <id> [-f <path> \| --json-input] [--replace]` | Nhập một server tương tác hoặc đọc cấu hình qua file hay stdin. Kết quả gồm `{ targetId, installed, overwritten, unchanged }`. |
-| ☑ | `agkit mcp remove --target <id> --name <name>` | `agkit mc r -t <id> -n <name>` | `{ targetId, name, removed }` sau khi gỡ server khỏi cấu hình client. |
+| ☑ | `agkit mcp remove --target <id> --name <name>` | `agkit mc r -t <id> -n <name>` | `{ targetId, name, removed }`. Có thêm `released: true` khi chỉ dọn bản ghi quản lý. |
 | ☑ | `agkit --help` | `agkit -h` | Hiện trợ giúp chung và danh sách tên đầy đủ, tên ngắn của các lệnh. Có thể dùng `agkit help`. |
 | ☑ | `agkit <lệnh> --help` | `agkit <lệnh> -h` | Hiện cú pháp và các cờ của lệnh, ví dụ `agkit chat --help`. |
 | ☑ | `agkit --version` | `agkit -v` | In phiên bản của binary. |
@@ -312,7 +404,13 @@ printf '%s\n' '{"providerId":"codex","prompt":"Ghi nhớ từ cedar"}' | agkit -
 
 Khi dùng `--json`, một lượt có thể phát nhiều phản hồi `running` và kết thúc bằng đúng một phản hồi `success` hoặc `failed`.
 
-Dùng `--json chat --stream` để nhận delta gốc qua JSONL. Codex dùng App Server, OpenCode dùng sự kiện từ server loopback riêng của lượt chat và Antigravity dùng `agy --output-format stream-json`. Mỗi adapter trả cùng hợp đồng bên dưới. Có thể dùng `--session-id` để tiếp tục lượt chat với `--stream`.
+Dùng `--json chat --stream` để nhận delta gốc qua JSONL. Codex dùng App Server, OpenCode dùng sự kiện từ dịch vụ nền của OpenCode và Antigravity dùng `agy --output-format stream-json`. Mỗi adapter trả cùng hợp đồng bên dưới. Có thể dùng `--session-id` để tiếp tục lượt chat với `--stream`.
+
+Với OpenCode, các lượt `--stream`, `--steerable` và `--interactive` dùng chung
+dịch vụ nền do CLI OpenCode quản lý. CLI tự khởi động dịch vụ khi có lượt mới
+và dịch vụ đã tắt. Agent Kit dùng ID phiên gốc để lọc sự kiện và định tuyến
+lệnh điều khiển trên server loopback. Nếu dịch vụ mất kết nối giữa lượt,
+Agent Kit báo lỗi cho lượt hiện tại. [Tài liệu CLI OpenCode](https://opencode.ai/docs/cli/#background-service)
 
 | `status` | `data.type` | Trường dữ liệu |
 | --- | --- | --- |
@@ -351,6 +449,22 @@ SQLite tạm và provider giả lập. Chạy riêng trên macOS hoặc Linux b�
 `cargo test --locked --test chat_steering`. OpenCode dùng một HTTP server
 loopback để kiểm tra phản hồi và sự kiện giao chỉ dẫn. Antigravity kiểm tra
 cả hai thứ tự phản hồi ACP, gồm trường hợp stream chuyển sang RPC mới.
+
+### Hủy lượt đang chạy
+
+Nhấn Ctrl+C trong terminal đang chạy `chat` hoặc gọi `CommandRun.cancel()`
+trên lượt chat trong SDK. Lệnh CLI cũng nhận SIGTERM trên Unix.
+
+| Provider | Chế độ | Cơ chế hủy |
+| --- | --- | --- |
+| Codex | `--stream`, `--steerable`, `--interactive` | Gửi `turn/interrupt` qua stdio của `codex app-server` và chờ trạng thái `interrupted`. |
+| OpenCode | `--stream`, `--steerable`, `--interactive` | Gọi `opencode api session.interrupt` với phiên gốc trên dịch vụ nền đã nhận lượt và chờ xác nhận. |
+| Antigravity | `--steerable`, `--interactive` | Gửi `session/cancel` qua stdio của `agy acp` và chờ `stopReason: "cancelled"`. |
+
+Agent Kit chờ xác nhận tối đa 3 giây. Nếu lượt dùng tiến trình CLI riêng,
+Agent Kit dừng tiến trình đó khi provider từ chối, hết thời gian chờ hoặc lượt
+chưa có ID gốc. Dịch vụ nền OpenCode tiếp tục phục vụ các lượt khác. Kết quả
+cuối trả mã lỗi `cancelled` và CLI thoát với mã `130`.
 
 ### Trả lời câu hỏi của agent
 
@@ -571,13 +685,22 @@ Adapter chuẩn hóa ID, kỳ, số liệu và thời điểm từ CLI gốc. Ag
 Catalog có 16 client MCP. Lớp cấu hình Rust đọc và ghi định dạng gốc của từng client. Ví dụ Goose lưu server theo tên dưới khóa `extensions` trong YAML. [Tài liệu cấu hình Goose](https://github.com/aaif-goose/goose/blob/main/documentation/docs/guides/config-files.md)
 
 - `mcp list` trả mỗi client với `id`, `name`, `category` và `detected`. Bảng mặc định đặt `ID` và `NAME` ở hai cột đầu. `mcp status` đọc cấu hình của một client và kiểm tra một tên server. `configured` phản ánh cấu hình trên đĩa.
+- `mcp installed` liệt kê mục do app đang gọi quản lý. Dùng `--client`
+  để chọn app và `-t` để lọc nơi cài. Bảng theo dõi dùng `clientId`
+  cho app sở hữu và `targetId` cho nơi cài, cùng dấu kiểm tra để phát
+  hiện sửa đổi ngoài Agent Kit.
+- Các app trong cùng kho có thể quản lý cùng một mục khi cấu hình
+  giống nhau. `mcp remove` chỉ bỏ bản ghi app đang gọi khi còn app khác
+  quản lý mục đó. Khi cấu hình ngoài Agent Kit thay đổi, lệnh trả
+  `mcp_server_conflict`. Mục cài trước khi có sổ theo dõi giữ nguyên
+  trong file gốc và vẫn xem được bằng `mcp status`.
 - `--target` dùng ID chính thức của client trong catalog, ví dụ `codex`, `vscode` hoặc `antigravity`. `--name` là tên server trong `mcpServers`. Cấu hình từ file và stdin có cùng dạng `{ "mcpServers": { ... } }`. HTTP dùng `url` và `headers` tùy chọn. Stdio dùng `command`, `args` và `env` tùy chọn.
 - Dùng `-t agy` cho Antigravity CLI với cấu hình `~/.gemini/config/mcp_config.json`. Dùng `-t antigravity` cho Antigravity Editor với cấu hình `~/.gemini/antigravity/mcp_config.json`.
 - `-f <path>` đọc cấu hình từ file. `--json-input` hoặc `-f -` đọc một đối tượng JSON qua stdin đến EOF, rồi kiểm tra cấu hình và thực hiện lệnh. Thư viện có thể gọi trực tiếp tiến trình `agkit`, ghi đối tượng JSON vào stdin rồi đóng stdin. Chọn một trong `--file` và `--json-input`. Giới hạn đầu vào JSON là 1 MiB. JSON không hợp lệ trả `invalid_request`.
 - Khi không chọn nguồn đầu vào và stdin là terminal, `install` hỏi từng trường theo thứ tự. Hỏi tên MCP server trước, rồi hỏi kiểu kết nối `http` hoặc `stdio`. Chọn `http` thì hỏi URL. Chọn `stdio` thì hỏi lệnh khởi chạy, rồi hỏi từng đối số, mỗi đối số một dòng. Enter ở dòng đối số trống để kết thúc.
 - Kiểm tra mỗi câu trả lời ngay tại bước nhập. Nếu giá trị không hợp lệ, hiện lý do và hỏi lại đúng trường đó, giữ các câu trả lời hợp lệ trước đó. Mỗi lượt nhập tương tác chuẩn bị cấu hình cho một server. Sau khi nhập đủ, lệnh dùng cùng bước kiểm tra và lưu như đầu vào từ file.
 - Lời nhắc tương tác đi qua stderr. `--json` chỉ điều khiển đầu ra và có thể kết hợp với `--json-input`. Khi stdin không phải terminal, truyền `--file` hoặc `--json-input`. Thiếu cả hai cờ trả `invalid_request` kèm hướng dẫn.
-- `install` thêm server mới và trả tên trong `installed`. Cấu hình trùng hoàn toàn trả tên trong `unchanged`. Nếu cấu hình cùng tên khác nội dung, mặc định trả `mcp_server_conflict` trước khi ghi. `--replace` cho phép ghi đè và trả tên trong `overwritten`. `remove` trả `removed: false` và mã thoát `0` khi tên server đã vắng mặt.
+- `install` thêm server mới và trả tên trong `installed`. Cấu hình trùng hoàn toàn của mục đã quản lý trả tên trong `unchanged`. `--replace` cho phép cập nhật mục do app hiện tại quản lý riêng và trả tên trong `overwritten`. `remove` trả `removed: false` khi mục đã vắng mặt.
 - Kiểm tra toàn bộ dữ liệu đầu vào và cấu hình hiện có trước khi ghi. Cấu hình đích sai định dạng trả `mcp_config_invalid`. Ghi nguyên tử để giữ file cũ nếu quá trình ghi bị gián đoạn. Kết quả text và JSON chỉ hiển thị thông tin client, tên server và trạng thái thao tác.
 
 ```sh

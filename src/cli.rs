@@ -31,6 +31,9 @@ pub struct Cli {
     /// Directory holding the SQLite store, locks and working directories.
     #[arg(long, global = true, value_name = "PATH")]
     pub data_dir: Option<PathBuf>,
+    /// Stable app identity. Defaults to the local agkit client.
+    #[arg(long = "client", global = true, value_name = "ID")]
+    pub client_id: Option<String>,
     /// Print JSON results or JSONL events for chat.
     #[arg(long, global = true)]
     pub json: bool,
@@ -62,6 +65,12 @@ fn command_shortcuts() -> String {
 
 #[derive(Subcommand)]
 pub enum Command {
+    /// Register or delete an app identity.
+    #[command(visible_alias = "cl")]
+    Clients {
+        #[command(subcommand)]
+        command: ClientsCommand,
+    },
     /// Run one turn. With no arguments, read the request as JSON from stdin.
     #[command(
         visible_alias = "c",
@@ -101,12 +110,33 @@ pub enum Command {
     },
 }
 
+#[derive(Subcommand)]
+pub enum ClientsCommand {
+    /// Register the selected client ID.
+    #[command(visible_alias = "reg")]
+    Register,
+    /// Delete the selected client ID after removing its sessions and MCP registrations.
+    #[command(visible_alias = "d")]
+    Delete {
+        /// Confirm deletion without prompting.
+        #[arg(short = 'y', long)]
+        yes: bool,
+    },
+}
+
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 #[derive(Subcommand)]
 pub enum McpCommand {
     /// List supported MCP targets and local detection status.
     #[command(visible_alias = "l")]
     List,
+    /// List MCP servers managed by the selected client ID.
+    #[command(visible_alias = "ls")]
+    Installed {
+        /// Only show installations for this MCP target.
+        #[arg(short = 't', long, value_name = "ID")]
+        target: Option<String>,
+    },
     /// Check whether an MCP server is registered in the target configuration.
     #[command(visible_alias = "s")]
     Status(McpServerArgs),

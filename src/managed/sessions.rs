@@ -36,10 +36,13 @@ pub fn profile_key(adapter: &dyn AgentProvider) -> Result<String, Failure> {
     })
 }
 
-pub async fn delete(root: &Path, id: Uuid) -> Result<(), Failure> {
+pub async fn delete(root: &Path, client_id: &str, id: Uuid) -> Result<(), Failure> {
     let store = Store::open(root)?;
+    if !store.exists(client_id, id)? {
+        return Err(Failure::unknown_session());
+    }
     let _lock = store.try_lock_session(id)?;
-    if !store.exists(id)? {
+    if !store.exists(client_id, id)? {
         return Err(Failure::unknown_session());
     }
     store.validate_deletion_workspace(id)?;

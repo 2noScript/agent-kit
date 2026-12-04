@@ -5,7 +5,7 @@ use std::{
 };
 
 use agent_kit::{
-    api::mcp::{self, InstallResult, RemoveResult, ServerStatus, TargetList},
+    api::mcp::{self, InstallationList, InstallResult, RemoveResult, ServerStatus, TargetList},
     mcp_agents::{validate_mcp_http_url, validate_mcp_server_name},
 };
 use serde_json::{json, Value};
@@ -16,16 +16,41 @@ use crate::{
     protocol::Failure,
 };
 
-pub fn run(command: McpCommand, output: &mut Output<impl Write>) -> Result<(), Failure> {
+pub fn run(
+    data_dir: &Path,
+    client_id: &str,
+    command: McpCommand,
+    output: &mut Output<impl Write>,
+) -> Result<(), Failure> {
     match command {
         McpCommand::List => output.query(&mcp::list()),
+        McpCommand::Installed { target } => {
+            output.query(&mcp::installed(data_dir, client_id, target.as_deref())?)
+        }
         McpCommand::Status(args) => output.query(&mcp::status(&args.target, &args.name)?),
         McpCommand::Install { target, file, json_input, replace } => {
             let target = mcp::target(&target)?;
             let config = install_input(file.as_deref(), json_input)?;
-            output.query(&mcp::install(&target, &config, replace)?)
+            output.query(&mcp::install(data_dir, client_id, &target, &config, replace)?)
         }
-        McpCommand::Remove(args) => output.query(&mcp::remove(&args.target, &args.name)?),
+        McpCommand::Remove(args) => {
+            output.query(&mcp::remove(data_dir, client_id, &args.target, &args.name)?)
+        }
+    }
+}
+
+impl WriteText for InstallationList {
+    fn write_text(&self, output: &mut impl Write) -> io::Result<()> {
+        let rows: Vec<_> = self.servers.iter().map(|server| {
+            [
+                server.target_id.as_str(),
+                server.name.as_str(),
+                server.transport.as_str(),
+                server.package_ref.as_deref().or(server.endpoint_host.as_deref()).unwrap_or("-"),
+                server.state,
+            ]
+        }).collect();
+        write_table(output, ["TARGET ID", "NAME", "TRANSPORT", "PACKAGE OR HOST", "STATUS"], &rows)
     }
 }
 
@@ -209,7 +234,13 @@ impl WriteText for InstallResult {
 
 impl WriteText for RemoveResult<'_> {
     fn write_text(&self, output: &mut impl Write) -> io::Result<()> {
-        let status = if self.removed { "removed" } else { "missing" };
+        let status = if self.removed {
+            "removed"
+        } else if self.released == Some(true) {
+            "released"
+        } else {
+            "missing"
+        };
         write_table(
             output,
             ["TARGET ID", "NAME", "STATUS"],

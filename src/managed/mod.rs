@@ -1,10 +1,11 @@
 //! Managed conversations backed by the shared Agent Kit session store.
 
 mod chat;
+mod clients;
 mod input;
 mod sessions;
 mod steering;
-mod storage;
+pub(crate) mod storage;
 mod types;
 
 use std::{
@@ -22,6 +23,11 @@ use tokio::{
 use crate::api::{self, JsonValue};
 
 pub use crate::providers::input::{InputOption, InputQuestion};
+pub(crate) use clients::validate_client_id;
+pub use clients::{
+    delete_client, register_client, require_client, ClientDeletion, ClientRegistration,
+    LOCAL_CLIENT_ID,
+};
 pub use input::{parse_request_id, submit, valid_answer};
 pub use sessions::delete as delete_session;
 pub use steering::send as steer;
@@ -35,6 +41,7 @@ pub use types::{
 #[cfg_attr(feature = "uniffi-bindings", derive(uniffi::Object))]
 pub struct AgkitClient {
     data_dir: PathBuf,
+    client_id: Option<String>,
 }
 
 #[cfg_attr(feature = "uniffi-bindings", derive(uniffi::Object))]
@@ -47,8 +54,11 @@ pub struct CommandRun {
 #[uniffi::export]
 impl AgkitClient {
     #[uniffi::constructor(name = "new", default(data_dir = None))]
-    fn new_for_bindings(data_dir: Option<String>) -> Result<Arc<Self>, ManagedError> {
-        Self::open(data_dir)
+    fn new_for_bindings(
+        client_id: String,
+        data_dir: Option<String>,
+    ) -> Result<Arc<Self>, ManagedError> {
+        Self::for_client(client_id, data_dir)
     }
 }
 
@@ -58,16 +68,19 @@ impl AgkitClient {
     pub fn run(&self, input: JsonValue) -> Arc<CommandRun> {
         let (send, events) = mpsc::unbounded_channel();
         let (cancel, cancellation) = watch::channel(false);
-        let result = api::decode(input).and_then(|request| {
-            runtime()?
-                .send(Job {
-                    data_dir: self.data_dir.clone(),
-                    request,
-                    events: send.clone(),
-                    cancel: cancellation,
-                })
-                .map_err(|_| runtime_error())
-        });
+        let result = api::decode_command(input, self.client_id.as_deref()).and_then(
+            |(client_id, request)| {
+                runtime()?
+                    .send(Job {
+                        data_dir: self.data_dir.clone(),
+                        client_id,
+                        request,
+                        events: send.clone(),
+                        cancel: cancellation,
+                    })
+                    .map_err(|_| runtime_error())
+            },
+        );
         if let Err(error) = result {
             let _ = send.send(api::response_json(Err(error)));
         }
@@ -89,6 +102,22 @@ impl AgkitClient {
         Ok(Arc::new(Self::from_path(data_dir)?))
     }
 
+    /// Open an SDK client that attaches its identity to every command.
+    pub fn for_client(
+        client_id: String,
+        data_dir: Option<String>,
+    ) -> Result<Arc<Self>, ManagedError> {
+        let path = resolve_data_dir(data_dir.map(PathBuf::from))?;
+        Ok(Arc::new(Self::from_client_path(path, client_id)?))
+    }
+
+    pub fn from_client_path(data_dir: PathBuf, client_id: String) -> Result<Self, Failure> {
+        validate_client_id(&client_id)?;
+        let mut client = Self::from_path(data_dir)?;
+        client.client_id = Some(client_id);
+        Ok(client)
+    }
+
     pub fn from_path(data_dir: PathBuf) -> Result<Self, Failure> {
         if data_dir.as_os_str().is_empty() {
             return Err(Failure::new(
@@ -97,7 +126,10 @@ impl AgkitClient {
             ));
         }
         let data_dir = std::path::absolute(data_dir).map_err(Failure::storage)?;
-        Ok(Self { data_dir })
+        Ok(Self {
+            data_dir,
+            client_id: None,
+        })
     }
 }
 
@@ -122,6 +154,7 @@ impl Drop for CommandRun {
 
 struct Job {
     data_dir: PathBuf,
+    client_id: String,
     request: api::Request,
     events: mpsc::UnboundedSender<JsonValue>,
     cancel: watch::Receiver<bool>,
@@ -129,9 +162,21 @@ struct Job {
 
 impl Job {
     async fn execute(mut self) {
+        if !matches!(self.request, api::Request::ClientsRegister {}) {
+            if let Err(error) = require_client(&self.data_dir, &self.client_id) {
+                let _ = self.events.send(api::response_json(Err(error)));
+                return;
+            }
+        }
         if let api::Request::Chat(input) = self.request {
-            if let Err(error) =
-                chat::run(&self.data_dir, input.into(), &self.events, self.cancel).await
+            if let Err(error) = chat::run(
+                &self.data_dir,
+                &self.client_id,
+                input.into(),
+                &self.events,
+                self.cancel,
+            )
+            .await
             {
                 let _ = self.events.send(api::response_json(Err(error)));
             }
@@ -141,7 +186,7 @@ impl Job {
             biased;
             _ = self.cancel.wait_for(|cancelled| *cancelled) =>
                 Err(Failure::new("cancelled", "The command was cancelled")),
-            result = api::dispatch(&self.data_dir, self.request) => result,
+            result = api::dispatch(&self.data_dir, &self.client_id, self.request) => result,
         };
         let _ = self.events.send(api::response_json(result));
     }

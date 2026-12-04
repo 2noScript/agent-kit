@@ -11,9 +11,10 @@ use crate::catalog::{
 };
 
 mod config;
+pub(crate) use config::{list_installations, Removal};
 pub use config::{
     list_mcp_targets, validate_mcp_http_url, validate_mcp_server_name, McpConfigError,
-    McpConfigTarget, McpInstallChanges, McpTarget,
+    McpConfigTarget, McpInstallChanges, McpInstallation, McpTarget,
 };
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -105,6 +105,7 @@ impl Store {
     /// The caller holds the per-session lock across this transaction and the provider turn.
     pub fn begin(
         &mut self,
+        client_id: &str,
         id: Uuid,
         new: bool,
         request: &ChatRequest,
@@ -117,6 +118,9 @@ impl Store {
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(Failure::storage)?;
         let turn_id = turn_id.to_string();
+        if !new && !session_exists(&tx, client_id, &session_id)? {
+            return Err(Failure::unknown_session());
+        }
         if tx
             .query_row(
                 "SELECT EXISTS (SELECT 1 FROM turns WHERE turn_id = ?1)",
@@ -145,9 +149,17 @@ impl Store {
             ));
         }
         if new {
+            if !tx.query_row(
+                "SELECT EXISTS (SELECT 1 FROM clients WHERE client_id = ?1)",
+                [client_id],
+                |row| row.get::<_, bool>(0),
+            ).map_err(Failure::storage)? {
+                return Err(super::super::clients::client_not_registered());
+            }
             tx.execute(
-                "INSERT INTO sessions (session_id, created_at_ms, updated_at_ms) VALUES (?1, ?2, ?2)",
-                params![session_id, now],
+                "INSERT INTO sessions (session_id, created_at_ms, updated_at_ms, client_id)
+                 VALUES (?1, ?2, ?2, ?3)",
+                params![session_id, now, client_id],
             ).map_err(Failure::storage)?;
         }
         let sequence: i64 = tx
@@ -183,8 +195,8 @@ impl Store {
         })
     }
 
-    pub fn exists(&self, id: Uuid) -> Result<bool, Failure> {
-        session_exists(&self.connection, &id.to_string())
+    pub fn exists(&self, client_id: &str, id: Uuid) -> Result<bool, Failure> {
+        session_exists(&self.connection, client_id, &id.to_string())
     }
 
     pub fn providers_pending_deletion(
@@ -313,11 +325,15 @@ impl Store {
     }
 }
 
-pub(super) fn session_exists(connection: &rusqlite::Connection, id: &str) -> Result<bool, Failure> {
+pub(super) fn session_exists(
+    connection: &rusqlite::Connection,
+    client_id: &str,
+    id: &str,
+) -> Result<bool, Failure> {
     connection
         .query_row(
-            "SELECT EXISTS (SELECT 1 FROM sessions WHERE session_id = ?1)",
-            [id],
+            "SELECT EXISTS (SELECT 1 FROM sessions WHERE session_id = ?1 AND client_id = ?2)",
+            params![id, client_id],
             |row| row.get(0),
         )
         .map_err(Failure::storage)

@@ -6,11 +6,12 @@ use serde_json::{json, Value};
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines},
     process::{Child, ChildStdin, ChildStdout, Command},
-    sync::mpsc,
+    sync::{mpsc, watch},
 };
 
 use super::{augmented_path_env, AgentError, AgentStreamEvent, AgentTurnRequest};
 use crate::providers::{
+    cli_common::{finish_cli_cancel, separate_cli_process_group},
     input::{
         self, InputAnswers, InputOption, InputQuestion, InputRequest, ALLOW_MCP_SESSION,
         MCP_APPROVAL_PREFIX,
@@ -77,7 +78,10 @@ impl AppServer {
         if interactive {
             cmd.args(["--enable", "default_mode_request_user_input"]);
         }
-        let mut child = cmd.current_dir(cwd).spawn().map_err(io_error)?;
+        let mut child = separate_cli_process_group(&mut cmd)
+            .current_dir(cwd)
+            .spawn()
+            .map_err(io_error)?;
         let input = child
             .stdin
             .take()
@@ -182,6 +186,38 @@ impl AppServer {
             None => self.read_frame().await,
         }
     }
+
+    async fn interrupt(
+        &mut self,
+        id: u64,
+        thread_id: &str,
+        turn_id: &str,
+    ) -> Result<(), AgentError> {
+        self.send(json!({
+            "id": id, "method": "turn/interrupt",
+            "params": {"threadId": thread_id, "turnId": turn_id},
+        }))
+        .await?;
+        loop {
+            let event = self.next_event().await?;
+            if event.get("id").and_then(Value::as_u64) == Some(id) && event.get("error").is_some() {
+                return Err(upstream("Codex rejected the interrupt request"));
+            }
+            if event.get("method").and_then(Value::as_str) == Some("turn/completed")
+                && event.pointer("/params/threadId").and_then(Value::as_str) == Some(thread_id)
+                && event.pointer("/params/turn/id").and_then(Value::as_str) == Some(turn_id)
+            {
+                return if event.pointer("/params/turn/status").and_then(Value::as_str)
+                    == Some("interrupted")
+                {
+                    Ok(())
+                } else {
+                    Err(upstream("Codex ended the turn without confirming interruption"))
+                };
+            }
+            self.handle_server_request(&event).await?;
+        }
+    }
 }
 
 pub(super) async fn delete_thread(binary: &Path, cwd: &Path, id: &str) -> Result<(), AgentError> {
@@ -201,16 +237,17 @@ pub(super) async fn stream_turn(
     binary: &Path,
     req: AgentTurnRequest,
     events: &mpsc::UnboundedSender<AgentStreamEvent>,
+    mut cancel: watch::Receiver<bool>,
     steering: Option<TurnSteering>,
     input: Option<mpsc::Sender<InputRequest>>,
 ) -> Result<(), AgentError> {
     let mut server = AppServer::start(binary, &req.working_dir, input.is_some())?;
-    let (thread_id, turn_id) =
-        tokio::time::timeout(STARTUP_TIMEOUT, start_turn(&mut server, &req, events))
-            .await
-            .map_err(|_| {
-                AgentError::timeout("codex", "App Server did not start the turn in time")
-            })??;
+    let (thread_id, turn_id) = tokio::select! {
+        biased;
+        _ = cancel.wait_for(|value| *value) => return Err(AgentError::cancelled("Codex turn was cancelled")),
+        result = tokio::time::timeout(STARTUP_TIMEOUT, start_turn(&mut server, &req, events)) =>
+            result.map_err(|_| AgentError::timeout("codex", "App Server did not start the turn in time"))??,
+    };
     let mut answer = String::new();
     let mut item_id = None;
     let mut requests = steering.map(|steering| {
@@ -237,6 +274,9 @@ pub(super) async fn stream_turn(
         }
         let event = tokio::select! {
             biased;
+            _ = async { let _ = cancel.wait_for(|value| *value).await; } => {
+                return Err(finish_cli_cancel("codex", server.interrupt(request_id + 1, &thread_id, &turn_id)).await);
+            }
             event = server.next_event() => event?,
             answers = async { pending_input.as_mut().unwrap().2.as_mut().await }, if pending_input.is_some() => {
                 let (id, reply, _) = pending_input.take().unwrap();

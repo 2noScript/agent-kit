@@ -16,6 +16,54 @@ mod json_response;
 use json_response::response_data;
 
 #[tokio::test]
+async fn raw_and_bound_sdk_requests_require_a_registered_client() {
+    let root = tempfile::tempdir().unwrap();
+    let raw = AgkitClient::from_path(root.path().join("data")).unwrap();
+    assert_eq!(
+        response(&raw, json!({"command":"clients register"})).await["code"],
+        "invalid_request"
+    );
+    assert_eq!(
+        response(&raw, json!({"command":"version","clientId":42})).await["code"],
+        "invalid_request"
+    );
+    assert_eq!(
+        response(&raw, json!({"command":"version","clientId":"editor"})).await["code"],
+        "client_not_registered"
+    );
+    let editor = AgkitClient::from_client_path(root.path().join("data"), "editor".into()).unwrap();
+    let registration = response(&editor, json!({"command":"clients register"})).await;
+    assert_eq!(
+        registration["data"],
+        json!({"clientId":"editor","created":true})
+    );
+    assert_eq!(
+        response(
+            &editor,
+            json!({"command":"clients register","clientId":"viewer"})
+        )
+        .await["code"],
+        "invalid_request"
+    );
+    assert_eq!(
+        response(&editor, json!({"command":"version"})).await["code"],
+        "ok"
+    );
+    assert_eq!(
+        response(&editor, json!({"command":"clients delete"})).await["code"],
+        "confirmation_required"
+    );
+    assert_eq!(
+        response(&editor, json!({"command":"clients delete","yes":true})).await["data"]["deleted"],
+        true
+    );
+    assert_eq!(
+        response(&editor, json!({"command":"version"})).await["code"],
+        "client_not_registered"
+    );
+}
+
+#[tokio::test]
 async fn embedded_json_api_covers_cli_commands_and_streaming() {
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path();
@@ -40,7 +88,7 @@ async fn embedded_json_api_covers_cli_commands_and_streaming() {
         .unwrap(),
     );
 
-    let client = AgkitClient::open(None).unwrap();
+    let client = AgkitClient::for_client("agkit".into(), None).unwrap();
     for (request, cli_args) in [
         (
             json!({"command":"providers list"}),
@@ -259,7 +307,10 @@ async fn embedded_json_api_covers_cli_commands_and_streaming() {
     );
     let help = invoke(&client, json!({"command":"help"})).await;
     let commands = help["commands"].as_array().unwrap();
-    assert_eq!(commands.len(), 17);
+    assert_eq!(commands.len(), 20);
+    assert!(commands.contains(&json!("clients register")));
+    assert!(commands.contains(&json!("clients delete")));
+    assert!(commands.contains(&json!("mcp installed")));
     assert!(commands.contains(&json!("chat")));
     assert!(commands.contains(&json!("sessions delete")));
 }

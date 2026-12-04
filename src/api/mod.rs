@@ -8,7 +8,7 @@ pub mod types;
 
 use std::path::Path;
 
-use serde::{de::DeserializeOwned, Deserialize, Serialize};
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::{
@@ -33,6 +33,13 @@ uniffi::custom_type!(JsonValue, String, {
 #[derive(Deserialize)]
 #[serde(tag = "command", rename_all_fields = "camelCase", deny_unknown_fields)]
 pub(crate) enum Request {
+    #[serde(rename = "clients register")]
+    ClientsRegister {},
+    #[serde(rename = "clients delete")]
+    ClientsDelete {
+        #[serde(default)]
+        yes: bool,
+    },
     #[serde(rename = "chat")]
     Chat(types::ChatInput),
     #[serde(rename = "providers list")]
@@ -81,6 +88,8 @@ pub(crate) enum Request {
     },
     #[serde(rename = "mcp list")]
     McpList {},
+    #[serde(rename = "mcp installed")]
+    McpInstalled { target_id: Option<String> },
     #[serde(rename = "mcp status")]
     McpStatus { target_id: String, name: String },
     #[serde(rename = "mcp install")]
@@ -98,22 +107,44 @@ pub(crate) enum Request {
     Help {},
 }
 
-pub const fn default_limit() -> u16 {
-    20
-}
-
-pub(crate) fn decode<T: DeserializeOwned>(request: Value) -> Result<T, Failure> {
-    if !request.is_object() {
-        return Err(Failure::new("invalid_request", "Expected a JSON object"));
-    }
-    if request.to_string().len() as u64 > MAX_REQUEST_BYTES {
+pub(crate) fn decode_command(
+    mut input: Value,
+    bound_id: Option<&str>,
+) -> Result<(String, Request), Failure> {
+    if input.to_string().len() as u64 > MAX_REQUEST_BYTES {
         return Err(Failure::new(
             "invalid_request",
             "JSON request exceeds 1 MiB",
         ));
     }
-    serde_json::from_value(request)
-        .map_err(|error| Failure::new("invalid_request", format!("Invalid JSON request: {error}")))
+    let object = input
+        .as_object_mut()
+        .ok_or_else(|| Failure::new("invalid_request", "Expected a JSON object"))?;
+    let client_id = match (object.remove("clientId"), bound_id) {
+        (Some(Value::String(id)), _) => id,
+        (None, Some(id)) => id.to_owned(),
+        _ => {
+            return Err(Failure::new(
+                "invalid_request",
+                "Expected clientId as a string",
+            ))
+        }
+    };
+    managed::validate_client_id(&client_id)?;
+    if bound_id.is_some_and(|bound| bound != client_id) {
+        return Err(Failure::new(
+            "invalid_request",
+            "clientId does not match this AgkitClient",
+        ));
+    }
+    let request = serde_json::from_value(input).map_err(|error| {
+        Failure::new("invalid_request", format!("Invalid JSON request: {error}"))
+    })?;
+    Ok((client_id, request))
+}
+
+pub const fn default_limit() -> u16 {
+    20
 }
 
 pub(crate) fn response_json(result: Result<Value, Failure>) -> Value {
@@ -150,16 +181,32 @@ async fn blocking(
     })?
 }
 
-pub fn session_to_delete(data_dir: &Path, session_id: &str) -> Result<uuid::Uuid, Failure> {
+pub fn session_to_delete(
+    data_dir: &Path,
+    client_id: &str,
+    session_id: &str,
+) -> Result<uuid::Uuid, Failure> {
     let session = managed::parse_session_id(session_id)?;
-    if !managed::has_session(data_dir, session)? {
+    if !managed::has_session(data_dir, client_id, session)? {
         return Err(Failure::unknown_session());
     }
     Ok(session)
 }
 
-pub(crate) async fn dispatch(data_dir: &Path, request: Request) -> Result<Value, Failure> {
+pub(crate) async fn dispatch(
+    data_dir: &Path,
+    client_id: &str,
+    request: Request,
+) -> Result<Value, Failure> {
     match request {
+        Request::ClientsRegister {} => {
+            let (data_dir, client_id) = (data_dir.to_owned(), client_id.to_owned());
+            blocking(move || value(managed::register_client(&data_dir, &client_id)?)).await
+        }
+        Request::ClientsDelete { yes } => {
+            let (data_dir, client_id) = (data_dir.to_owned(), client_id.to_owned());
+            blocking(move || value(managed::delete_client(&data_dir, &client_id, yes)?)).await
+        }
         Request::Chat(_) => Err(Failure::new(
             "invalid_request",
             "Chat requires a command stream",
@@ -187,19 +234,27 @@ pub(crate) async fn dispatch(data_dir: &Path, request: Request) -> Result<Value,
         Request::ModelsList { provider_id } => value(discovery::list_models(provider_id).await?),
         Request::QuotaShow { provider_id } => value(discovery::show_quota(provider_id).await?),
         Request::SessionsList { limit, cursor } => {
-            let data_dir = data_dir.to_owned();
-            blocking(move || value(managed::list_sessions(&data_dir, limit, cursor.as_deref())?))
-                .await
+            let (data_dir, client_id) = (data_dir.to_owned(), client_id.to_owned());
+            blocking(move || {
+                value(managed::list_sessions(
+                    &data_dir,
+                    &client_id,
+                    limit,
+                    cursor.as_deref(),
+                )?)
+            })
+            .await
         }
         Request::SessionsHistory {
             session_id,
             limit,
             before_sequence,
         } => {
-            let data_dir = data_dir.to_owned();
+            let (data_dir, client_id) = (data_dir.to_owned(), client_id.to_owned());
             blocking(move || {
                 value(managed::session_history(
                     &data_dir,
+                    &client_id,
                     &session_id,
                     limit,
                     before_sequence,
@@ -208,14 +263,14 @@ pub(crate) async fn dispatch(data_dir: &Path, request: Request) -> Result<Value,
             .await
         }
         Request::SessionsDelete { session_id, yes } => {
-            let session = session_to_delete(data_dir, &session_id)?;
+            let session = session_to_delete(data_dir, client_id, &session_id)?;
             if !yes {
                 return Err(Failure::new(
                     "confirmation_required",
                     "Send yes: true to delete the session and its linked provider sessions",
                 ));
             }
-            managed::delete_session(data_dir, session).await?;
+            managed::delete_session(data_dir, client_id, session).await?;
             value(SessionDeletion {
                 session_id: session.to_string(),
                 deleted: true,
@@ -225,16 +280,19 @@ pub(crate) async fn dispatch(data_dir: &Path, request: Request) -> Result<Value,
             session_id,
             turn_id,
             prompt,
-        } => value(managed::steer(data_dir, &session_id, turn_id.as_deref(), prompt).await?),
+        } => value(
+            managed::steer(data_dir, client_id, &session_id, turn_id.as_deref(), prompt).await?,
+        ),
         Request::ChatAnswer {
             request_id,
             answers,
         } => {
             let id = managed::parse_request_id(&request_id)?;
-            let data_dir = data_dir.to_owned();
+            let (data_dir, client_id) = (data_dir.to_owned(), client_id.to_owned());
             blocking(move || {
                 value(managed::submit(
                     &data_dir,
+                    &client_id,
                     id,
                     InputReply::Answers(answers),
                 )?)
@@ -243,6 +301,12 @@ pub(crate) async fn dispatch(data_dir: &Path, request: Request) -> Result<Value,
         }
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
         Request::McpList {} => blocking(|| value(mcp::list())).await,
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        Request::McpInstalled { target_id } => {
+            let (data_dir, client_id) = (data_dir.to_owned(), client_id.to_owned());
+            blocking(move || value(mcp::installed(&data_dir, &client_id, target_id.as_deref())?))
+                .await
+        }
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
         Request::McpStatus { target_id, name } => {
             blocking(move || value(mcp::status(&target_id, &name)?)).await
@@ -253,15 +317,26 @@ pub(crate) async fn dispatch(data_dir: &Path, request: Request) -> Result<Value,
             config,
             replace,
         } => {
-            blocking(move || value(mcp::install(&mcp::target(&target_id)?, &config, replace)?))
-                .await
+            let (data_dir, client_id) = (data_dir.to_owned(), client_id.to_owned());
+            blocking(move || {
+                value(mcp::install(
+                    &data_dir,
+                    &client_id,
+                    &mcp::target(&target_id)?,
+                    &config,
+                    replace,
+                )?)
+            })
+            .await
         }
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
         Request::McpRemove { target_id, name } => {
-            blocking(move || value(mcp::remove(&target_id, &name)?)).await
+            let (data_dir, client_id) = (data_dir.to_owned(), client_id.to_owned());
+            blocking(move || value(mcp::remove(&data_dir, &client_id, &target_id, &name)?)).await
         }
         #[cfg(any(target_os = "android", target_os = "ios"))]
         Request::McpList {}
+        | Request::McpInstalled { .. }
         | Request::McpStatus { .. }
         | Request::McpInstall { .. }
         | Request::McpRemove { .. } => Err(Failure::new(
@@ -271,9 +346,9 @@ pub(crate) async fn dispatch(data_dir: &Path, request: Request) -> Result<Value,
         Request::Version {} => Ok(json!({"version": env!("CARGO_PKG_VERSION")})),
         Request::Help {} => Ok(json!({
             "commands": [
-                "chat", "chat answer", "chat steer", "providers list", "providers status",
+                "clients register", "clients delete", "chat", "chat answer", "chat steer", "providers list", "providers status",
                 "providers login", "models list", "quota show", "sessions list",
-                "sessions history", "sessions delete", "mcp list", "mcp status",
+                "sessions history", "sessions delete", "mcp list", "mcp installed", "mcp status",
                 "mcp install", "mcp remove", "version", "help"
             ]
         })),

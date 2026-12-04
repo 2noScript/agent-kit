@@ -67,15 +67,19 @@ impl Store {
         })
     }
 
-    pub fn input_questions(&self, id: &str) -> Result<(String, Vec<InputQuestion>), Failure> {
+    pub fn input_questions(
+        &self,
+        client_id: &str,
+        id: &str,
+    ) -> Result<(String, Vec<InputQuestion>), Failure> {
         let (session, questions): (String, String) = self
             .connection
             .query_row(
                 "SELECT turns.session_id, turn_input.questions
-                 FROM turn_input JOIN turns USING (turn_id)
+                 FROM turn_input JOIN turns USING (turn_id) JOIN sessions USING (session_id)
                  WHERE request_id = ?1 AND answers IS NULL AND expires_at_ms > ?2
-                       AND turns.status = 'running'",
-                params![id, Utc::now().timestamp_millis()],
+                       AND turns.status = 'running' AND sessions.client_id = ?3",
+                params![id, Utc::now().timestamp_millis(), client_id],
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .optional()

@@ -32,9 +32,10 @@ impl Server {
 
             let (mut connection, path, create) = request(&listener);
             assert_eq!(path, "POST /api/session");
+            let directory = create["location"]["directory"].as_str().unwrap();
             response(
                 &mut connection,
-                json!({"data":{"id":SESSION,"location":{"directory":create["directory"]}}}),
+                json!({"data":{"id":SESSION,"location":{"directory":directory}}}),
             );
             let (mut connection, path, select) = request(&listener);
             assert_eq!(path, format!("POST /api/session/{SESSION}/model"));

@@ -5,14 +5,16 @@ use serde_json::{json, Value};
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines},
     process::{Child, ChildStdin, ChildStdout, Command},
-    sync::{mpsc, oneshot},
+    sync::{mpsc, oneshot, watch},
 };
 
 use super::{
     load_agy_catalog, lowest_reasoning_effort, resolve_agy_model_and_effort, split_effort_suffix,
     AgentError, AgentStreamEvent, AgentTurnRequest, TurnSteering,
 };
-use crate::providers::cli_common::augmented_path_env;
+use crate::providers::cli_common::{
+    augmented_path_env, finish_cli_cancel, separate_cli_process_group,
+};
 use crate::providers::input::InputRequest;
 use crate::providers::provider::SteerRequest;
 
@@ -30,7 +32,8 @@ struct Acp {
 
 impl Acp {
     fn start(binary: &Path, cwd: &Path) -> Result<Self, AgentError> {
-        let mut child = Command::new(binary)
+        let mut command = Command::new(binary);
+        let mut child = separate_cli_process_group(&mut command)
             .arg("acp")
             .current_dir(cwd)
             .env("PATH", augmented_path_env())
@@ -131,18 +134,58 @@ impl Acp {
         )
         .await
     }
+
+    async fn cancel_prompt(
+        &mut self,
+        session: &str,
+        active_id: u64,
+        steering_id: Option<u64>,
+        form_id: Option<&Value>,
+    ) -> Result<(), AgentError> {
+        self.write(json!({
+            "jsonrpc": "2.0", "method": "session/cancel", "params": {"sessionId": session}
+        }))
+        .await?;
+        if let Some(id) = form_id {
+            self.cancel_form(id).await?;
+        }
+        loop {
+            let frame = self.read().await?;
+            if frame.get("method").and_then(Value::as_str) == Some("elicitation/create") {
+                if let Some(id) = frame.get("id") {
+                    self.cancel_form(id).await?;
+                    continue;
+                }
+            }
+            if self.handle_server_request(&frame).await? {
+                continue;
+            }
+            let id = frame.get("id").and_then(Value::as_u64);
+            if (id == Some(active_id) || id.is_some_and(|id| steering_id == Some(id)))
+                && frame.pointer("/result/stopReason").and_then(Value::as_str) == Some("cancelled")
+            {
+                return Ok(());
+            }
+        }
+    }
+
+    async fn cancel_form(&mut self, id: &Value) -> Result<(), AgentError> {
+        self.write(json!({"jsonrpc": "2.0", "id": id, "result": {"action": "cancel"}}))
+            .await
+    }
 }
 
 pub(super) async fn run(
     binary: &Path,
     request: AgentTurnRequest,
     events: &mpsc::UnboundedSender<AgentStreamEvent>,
+    mut cancel: watch::Receiver<bool>,
     steering: Option<TurnSteering>,
     input: Option<mpsc::Sender<InputRequest>>,
 ) -> Result<(), AgentError> {
     let cwd = request.working_dir.canonicalize().map_err(io_error)?;
     let mut acp = Acp::start(binary, &cwd)?;
-    let session = tokio::time::timeout(STARTUP_TIMEOUT, async {
+    let startup = async {
         let capabilities = if input.is_some() {
             json!({"elicitation": {"form": {}}})
         } else {
@@ -201,9 +244,13 @@ pub(super) async fn run(
             acp.set_option(&session, "thought_level", effort).await?;
         }
         Ok::<_, AgentError>(session)
-    })
-    .await
-    .map_err(|_| AgentError::timeout(PROVIDER, "Antigravity ACP startup timed out"))??;
+    };
+    let session = tokio::select! {
+        biased;
+        _ = cancel.wait_for(|value| *value) => return Err(AgentError::cancelled("Antigravity turn was cancelled")),
+        result = tokio::time::timeout(STARTUP_TIMEOUT, startup) =>
+            result.map_err(|_| AgentError::timeout(PROVIDER, "Antigravity ACP startup timed out"))??,
+    };
 
     let _ = events.send(AgentStreamEvent::SessionStarted {
         session_id: session.clone(),
@@ -227,6 +274,11 @@ pub(super) async fn run(
     loop {
         let frame = tokio::select! {
             biased;
+            _ = async { let _ = cancel.wait_for(|value| *value).await; } => {
+                let steering_id = pending.as_ref().map(|(id, _)| *id);
+                let form_id = form_reply.as_ref().map(|(id, _)| id);
+                return Err(finish_cli_cancel(PROVIDER, acp.cancel_prompt(&session, active_id, steering_id, form_id)).await);
+            }
             frame = acp.read() => frame?,
             result = async { form_reply.as_mut().unwrap().1.as_mut().await }, if form_reply.is_some() => {
                 let (id, _) = form_reply.take().unwrap();

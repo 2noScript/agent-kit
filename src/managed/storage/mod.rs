@@ -20,7 +20,7 @@ pub use sessions::{HistoryTurn, ProviderSession, Turn};
 pub use steering::SteerStatus;
 
 const DATABASE_FILE: &str = "agkit.sqlite3";
-const SCHEMA_VERSION: i64 = 6;
+const SCHEMA_VERSION: i64 = 8;
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 
 fn validate_page(limit: u16) -> Result<(), Failure> {
@@ -41,7 +41,7 @@ fn unsupported_schema() -> Failure {
 }
 
 pub struct Store {
-    connection: Connection,
+    pub(crate) connection: Connection,
     root: PathBuf,
 }
 
@@ -112,6 +112,16 @@ impl Store {
                 .execute_batch(include_str!(
                     "../../../migrations/006_create_session_mcp_approvals.sql"
                 ))
+                .map_err(Failure::storage)?;
+        }
+        if version < 7 {
+            transaction
+                .execute_batch(include_str!("../../../migrations/007_register_clients.sql"))
+                .map_err(Failure::storage)?;
+        }
+        if version < 8 {
+            transaction
+                .execute_batch(include_str!("../../../migrations/008_track_mcp_installations.sql"))
                 .map_err(Failure::storage)?;
         }
         if version < SCHEMA_VERSION {

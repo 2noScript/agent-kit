@@ -101,7 +101,7 @@ import os
 import agent_kit as kit
 
 async def main():
-    default_client = kit.AgkitClient()
+    default_client = kit.AgkitClient("python-smoke")
     assert not hasattr(default_client, "chat") and not hasattr(default_client, "start_chat")
 
     async def run(command, **fields):
@@ -112,6 +112,9 @@ async def main():
         assert response["message"] is None
         return response["data"]
 
+    unknown = await default_client.run({"command": "sessions list"}).read_event()
+    assert unknown["code"] == "client_not_registered"
+    assert (await run("clients register"))["created"]
     failure = await default_client.run({"command": "sessions list", "limit": 0}).read_event()
     assert failure["status"] == "failed" and failure["code"] == "invalid_request"
     assert failure["data"] is None and isinstance(failure["message"], str)
@@ -159,7 +162,7 @@ const deadline = setTimeout(() => {
   process.exit(1);
 }, 20_000);
 try {
-  const defaultClient = new AgkitClient();
+  const defaultClient = new AgkitClient("node-smoke");
   assert.equal(typeof defaultClient.chat, "undefined");
   assert.equal(typeof defaultClient.startChat, "undefined");
   const run = async (command, fields = {}) => {
@@ -171,6 +174,9 @@ try {
     assert.equal(response.message, null);
     return response.data;
   };
+  const unknown = await defaultClient.run({ command: "sessions list" }).readEvent();
+  assert.equal(unknown.code, "client_not_registered");
+  assert.equal((await run("clients register")).created, true);
   const failure = await defaultClient.run({ command: "sessions list", limit: 0 }).readEvent();
   assert.equal(failure.status, "failed");
   assert.equal(failure.code, "invalid_request");
@@ -218,7 +224,7 @@ try {
 
 const TYPESCRIPT_SMOKE: &str = r#"
 import { AgkitClient, type CommandRunLike } from "@2noscript/agent-kit";
-const client = new AgkitClient();
+const client = new AgkitClient("types-smoke");
 const command: CommandRunLike = client.run({ command: "providers list" });
 const response: Record<string, unknown> | undefined = await command.readEvent();
 const turn: CommandRunLike = client.run({

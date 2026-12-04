@@ -1,5 +1,3 @@
-use std::path::Path;
-
 use reqwest::Method;
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -9,40 +7,11 @@ use uuid::Uuid;
 use super::{upstream, validate_session_id, AgentError, AgentTurnRequest, Server};
 use crate::providers::input::{self, InputOption, InputQuestion, InputRequest};
 
-pub(super) async fn start(server: &Server, req: &AgentTurnRequest) -> Result<String, AgentError> {
-    let session = match &req.session_id {
-        Some(session) => session.clone(),
-        None => {
-            let result = server
-                .request(
-                    Method::POST,
-                    "/api/session",
-                    "application/json",
-                    Some(json!({"directory": req.working_dir})),
-                )
-                .await?;
-            let session: Value = result
-                .json()
-                .await
-                .map_err(|error| upstream(error.to_string()))?;
-            if session
-                .pointer("/data/location/directory")
-                .and_then(Value::as_str)
-                .map(Path::new)
-                != Some(req.working_dir.as_path())
-            {
-                return Err(upstream(
-                    "OpenCode did not confirm the requested working directory",
-                ));
-            }
-            session
-                .pointer("/data/id")
-                .and_then(Value::as_str)
-                .ok_or_else(|| upstream("OpenCode did not return a session ID"))?
-                .to_owned()
-        }
-    };
-    validate_session_id(&session)?;
+pub(super) async fn start(
+    server: &Server,
+    req: &AgentTurnRequest,
+    session: &str,
+) -> Result<(), AgentError> {
     if let Some(model) =
         super::super::format_opencode_model_arg(req.model.as_deref(), req.effort.as_deref())
     {
@@ -87,11 +56,11 @@ pub(super) async fn start(server: &Server, req: &AgentTurnRequest) -> Result<Str
         .await
         .map_err(|error| upstream(error.to_string()))?;
     if result.pointer("/data/id").and_then(Value::as_str) != Some(message.as_str())
-        || result.pointer("/data/sessionID").and_then(Value::as_str) != Some(session.as_str())
+        || result.pointer("/data/sessionID").and_then(Value::as_str) != Some(session)
     {
         return Err(upstream("OpenCode did not confirm the requested prompt"));
     }
-    Ok(session)
+    Ok(())
 }
 
 #[derive(Deserialize)]

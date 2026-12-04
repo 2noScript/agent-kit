@@ -67,15 +67,36 @@ case "${0##*/}:$*" in
         done
         exit 1
         ;;
-    'opencode:serve --hostname 127.0.0.1 --port 0')
-        printf 'server listening on %s\n' "$AGKIT_TEST_OPENCODE_URL"
-        exec sleep 25
+    'opencode:service get disabled') printf 'false\n' ;;
+    'opencode:service get password') printf 'fixture-password\n' ;;
+    'opencode:api GET /api/info')
+        printf '%s\n' "$AGKIT_TEST_OPENCODE_URL" >> "$AGKIT_TEST_ROOT/service-connections"
+        printf '{"urls":["%s"]}\n' "$AGKIT_TEST_OPENCODE_URL"
+        ;;
+    "opencode:api session.interrupt --param sessionID=ses_steer_fixture --param resume=false --server ${AGKIT_TEST_OPENCODE_URL:-}/")
+        printf '%s\n' 'interrupt' > "$AGKIT_TEST_ROOT/cancel-request.tmp"
+        mv "$AGKIT_TEST_ROOT/cancel-request.tmp" "$AGKIT_TEST_ROOT/cancel-request"
+        while [ ! -f "$AGKIT_TEST_ROOT/finish-cancel" ]; do
+            sleep 0.02
+        done
+        [ "$OPENCODE_PASSWORD" = fixture-password ]
+        pid=$(cat "$AGKIT_TEST_ROOT/run-pid")
+        [ "$(ps -o pgid= -p "$pid" | tr -d ' ')" = "$pid" ]
+        touch "$AGKIT_TEST_ROOT/cancel-confirmed"
+        printf '%s\n' '{"interrupted":true}'
         ;;
     'opencode:run '*)
         case "$*" in
             *"--server $AGKIT_TEST_OPENCODE_URL/"*) ;;
             *) exit 2 ;;
         esac
+        [ "$OPENCODE_PASSWORD" = fixture-password ]
+        while [ "$#" -gt 0 ] && [ "$1" != "--session" ]; do shift; done
+        case "${2:-}" in
+            ses_steer_fixture*) session="$2" ;;
+            *) exit 2 ;;
+        esac
+        printf '%s\n' "$$" > "$AGKIT_TEST_ROOT/run-pid"
         pwd -P > "$AGKIT_TEST_ROOT/run-dir.tmp"
         mv "$AGKIT_TEST_ROOT/run-dir.tmp" "$AGKIT_TEST_ROOT/run-dir"
         remaining=500
@@ -84,7 +105,7 @@ case "${0##*/}:$*" in
             remaining=$((remaining - 1))
         done
         [ -f "$AGKIT_TEST_ROOT/finish-turn" ]
-        printf '{"type":"text","sessionID":"ses_steer_fixture","text":"%s"}\n' "$(cat "$AGKIT_TEST_ROOT/finish-turn")"
+        printf '{"type":"text","sessionID":"%s","text":"%s"}\n' "$session" "$(cat "$AGKIT_TEST_ROOT/finish-turn")"
         ;;
     *) exit 2 ;;
 esac

@@ -7,11 +7,11 @@ pub mod types;
 use std::sync::OnceLock;
 
 use adapters::antigravity::AntigravityProvider;
-use adapters::http::HttpProvider;
 use adapters::claude::ClaudeCodeProvider;
 use adapters::codex::CodexProvider;
-use adapters::gemini_cli::GeminiCliProvider;
-use adapters::grok_cli::GrokCliProvider;
+use adapters::gemini::GeminiCliProvider;
+use adapters::grok::GrokCliProvider;
+use adapters::http::HttpProvider;
 use adapters::opencode::OpenCodeProvider;
 use provider::AgentProvider;
 use types::{
@@ -21,7 +21,7 @@ use types::{
 static PROVIDERS: OnceLock<Vec<Box<dyn AgentProvider>>> = OnceLock::new();
 
 /// Central registry of all built-in HTTP and external CLI agent adapters.
-/// Adding a new platform means adding one file under `adapters/` and one entry here.
+/// Each adapter has its own module directory under `adapters/`.
 fn registry() -> &'static [Box<dyn AgentProvider>] {
     PROVIDERS.get_or_init(|| {
         let mut items: Vec<Box<dyn AgentProvider>> = vec![

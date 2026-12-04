@@ -21,6 +21,10 @@ use super::{
     parse_mcp_servers_config, resolve_os_config_path, ConfigFormat, McpAgentSpec, McpTransport,
 };
 
+mod managed;
+pub(crate) use managed::list_installations;
+pub use managed::McpInstallation;
+
 #[derive(Debug)]
 pub enum McpConfigError {
     InvalidRequest(String),
@@ -28,6 +32,10 @@ pub enum McpConfigError {
     ConflictingServers(Vec<String>),
     Changed,
     Access(io::Error),
+    Storage,
+    ClientNotRegistered,
+    NotManaged,
+    ManagedConflict,
 }
 
 impl McpConfigError {
@@ -38,6 +46,10 @@ impl McpConfigError {
             Self::ConflictingServers(_) => "mcp_server_conflict",
             Self::Changed => "mcp_config_changed",
             Self::Access(_) => "mcp_config_io",
+            Self::Storage => "storage_error",
+            Self::ClientNotRegistered => "client_not_registered",
+            Self::NotManaged => "mcp_not_managed",
+            Self::ManagedConflict => "mcp_server_conflict",
         }
     }
 }
@@ -60,6 +72,12 @@ impl fmt::Display for McpConfigError {
             Self::Access(error) => write!(
                 output,
                 "Could not access the target MCP configuration: {error}"
+            ),
+            Self::Storage => output.write_str("Could not update the MCP installation store"),
+            Self::ClientNotRegistered => output.write_str("Register the clientId with clients register first"),
+            Self::NotManaged => output.write_str("This client does not manage the MCP server"),
+            Self::ManagedConflict => output.write_str(
+                "The MCP server is managed by another client or its configuration has changed outside Agent Kit",
             ),
         }
     }
@@ -99,6 +117,13 @@ pub struct McpInstallChanges {
     pub installed: Vec<String>,
     pub overwritten: Vec<String>,
     pub unchanged: Vec<String>,
+}
+
+#[derive(PartialEq, Eq)]
+pub(crate) enum Removal {
+    Absent,
+    Released,
+    Removed,
 }
 
 pub struct McpConfigTarget {
@@ -142,6 +167,26 @@ impl McpConfigTarget {
         replace: bool,
         previous: Option<&Value>,
     ) -> Result<McpInstallChanges, McpConfigError> {
+        self.install_entries(input, replace, previous, None)
+    }
+
+    pub(crate) fn install_managed(
+        &self,
+        root: &Path,
+        client_id: &str,
+        input: &Value,
+        replace: bool,
+    ) -> Result<McpInstallChanges, McpConfigError> {
+        self.install_entries(input, replace, None, Some((root, client_id)))
+    }
+
+    fn install_entries(
+        &self,
+        input: &Value,
+        replace: bool,
+        previous: Option<&Value>,
+        client: Option<(&Path, &str)>,
+    ) -> Result<McpInstallChanges, McpConfigError> {
         let mut expected = BTreeMap::new();
         if let Some(previous) = previous {
             for (name, transport) in
@@ -162,7 +207,7 @@ impl McpConfigTarget {
             }
             validate_transport(&transport)?;
             let payload = native_entry(self.spec, &name, &transport);
-            requested.push((name, payload));
+            requested.push((name, payload, transport));
         }
 
         let path = resolve_config_file(&self.path)?;
@@ -172,11 +217,16 @@ impl McpConfigTarget {
         let mut config = Config::parse(self.spec.format, original.as_deref())?;
         let key = &self.spec.config_key;
         let mut existing = config.servers(key)?;
+        let mut store = managed::open_store(client)?;
+        let ownership = managed::Ownership::begin(store.as_mut(), client, self, &path)?;
 
         let mut changes = McpInstallChanges::default();
         let mut updates = Vec::new();
         let mut conflicts = Vec::new();
-        for (name, entry) in requested {
+        for (name, entry, transport) in requested {
+            if let Some(owner) = &ownership {
+                owner.record_installation(&name, &transport, &existing, &entry, replace)?;
+            }
             match existing.compare(&name, &entry)? {
                 Some(true) => {
                     changes.unchanged.push(name);
@@ -209,32 +259,64 @@ impl McpConfigTarget {
             }
             write_config(&path, original.as_deref(), &updated)?;
         }
+        if let Some(owner) = ownership {
+            owner.commit()?;
+        }
         Ok(changes)
     }
 
     pub fn remove(&self, name: &str) -> Result<bool, McpConfigError> {
+        Ok(self.remove_entry(name, None)? == Removal::Removed)
+    }
+
+    pub(crate) fn remove_managed(
+        &self,
+        root: &Path,
+        client_id: &str,
+        name: &str,
+    ) -> Result<Removal, McpConfigError> {
+        self.remove_entry(name, Some((root, client_id)))
+    }
+
+    fn remove_entry(
+        &self,
+        name: &str,
+        client: Option<(&Path, &str)>,
+    ) -> Result<Removal, McpConfigError> {
         let name = validate_mcp_server_name(name)?;
         let path = resolve_config_file(&self.path)?;
-        if !config_parent(&path).try_exists()? {
-            return Ok(false);
-        }
-        let _lock = lock_config(&path)?;
-        let Some(original) = read_existing(&path)? else {
-            return Ok(false);
+        let _lock = config_parent(&path)
+            .try_exists()?
+            .then(|| lock_config(&path))
+            .transpose()?;
+        let original = if _lock.is_some() {
+            read_existing(&path)?
+        } else {
+            None
         };
-        let mut config = Config::parse(self.spec.format, Some(&original))?;
+        let mut config = Config::parse(self.spec.format, original.as_deref())?;
         let key = &self.spec.config_key;
         let mut expected = config.servers(key)?;
-        if !expected.remove(name) {
-            return Ok(false);
+        let mut store = managed::open_store(client)?;
+        let ownership = managed::Ownership::begin(store.as_mut(), client, self, &path)?;
+        let result = match &ownership {
+            Some(owner) => owner.release_installation(name, &expected)?,
+            None if expected.contains(name) => Removal::Removed,
+            None => Removal::Absent,
+        };
+        if result == Removal::Removed {
+            expected.remove(name);
+            config.remove(key, name)?;
+            let updated = config.serialize();
+            if Config::parse(self.spec.format, Some(&updated))?.servers(key)? != expected {
+                return Err(McpConfigError::InvalidConfig);
+            }
+            write_config(&path, original.as_deref(), &updated)?;
         }
-        config.remove(key, name)?;
-        let updated = config.serialize();
-        if Config::parse(self.spec.format, Some(&updated))?.servers(key)? != expected {
-            return Err(McpConfigError::InvalidConfig);
+        if let Some(owner) = ownership {
+            owner.commit()?;
         }
-        write_config(&path, Some(&original), &updated)?;
-        Ok(true)
+        Ok(result)
     }
 }
 

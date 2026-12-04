@@ -59,7 +59,7 @@ Giữ `agent-kit` là package gốc để các dependency dùng `path` hoặc Gi
 
 | API Rust | Hành vi |
 | --- | --- |
-| `AgkitClient::open(None)` | Dùng kho dữ liệu mặc định của CLI. Python gọi `AgkitClient()` và TypeScript gọi `new AgkitClient()`. |
+| `AgkitClient::for_client("editor".into(), None)` | Dùng kho mặc định của CLI và gắn `clientId` vào request. Python gọi `AgkitClient("editor")` và TypeScript gọi `new AgkitClient("editor")`. Gọi `clients register` trước các lệnh khác. |
 | `AgkitClient::run(object)` | Chạy lệnh CLI theo trường `command` và trả về `CommandRun`. |
 | `CommandRun::read_event().await` | Đọc kết quả JSON. Chat có thể phát sự kiện trong lúc chạy. Sau kết quả cuối, lần đọc tiếp theo trả `None`. |
 | `CommandRun::cancel()` | Yêu cầu hủy lệnh. |
@@ -113,15 +113,15 @@ ubrn generate napi bindings \
   --no-format
 ```
 
-`sdk smoke` cài wheel và gói npm trong môi trường tạm. Mỗi SDK kiểm tra API `run`, gồm khởi tạo mặc định, trả lời câu hỏi trong lượt chat và đọc lịch sử. Provider giả lập là một binary Rust. Bộ test Rust đối chiếu kết quả SDK và CLI trên cùng kho dữ liệu.
+`sdk smoke` cài wheel và gói npm trong môi trường tạm. Mỗi SDK kiểm tra API `run`, gồm đăng ký client, trả lời câu hỏi trong lượt chat và đọc lịch sử. Provider giả lập là một binary Rust. Bộ test Rust đối chiếu kết quả SDK và CLI trên cùng kho dữ liệu.
 
 ## Cài thử các gói đã build
 
-Ví dụ cho gói `0.1.0` build trên Apple Silicon.
+Ví dụ cho gói `0.2.0` build trên Apple Silicon.
 
 ```sh
-python -m pip install ./target/sdk/wheels/aarch64-apple-darwin/agent_kit-0.1.0-py3-none-macosx_11_0_arm64.whl
-npm install ./target/sdk/packages/2noscript-agent-kit-0.1.0.tgz
+python -m pip install ./target/sdk/wheels/aarch64-apple-darwin/agent_kit-0.2.0-py3-none-macosx_11_0_arm64.whl
+npm install ./target/sdk/packages/2noscript-agent-kit-0.2.0.tgz
 ```
 
 Python dùng `from agent_kit import AgkitClient`. TypeScript trên Node.js dùng `import { AgkitClient } from "@2noscript/agent-kit"`. Dự án Rust có thể dùng crate hiện tại qua dependency Git hoặc `path`. [Cách khai báo Cargo](rust-library.md#installation)

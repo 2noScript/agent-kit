@@ -24,6 +24,7 @@ const TURN_TIMEOUT: Duration = Duration::from_secs(300);
 
 pub async fn run(
     data_dir: &Path,
+    client_id: &str,
     mut request: ChatRequest,
     events: &mpsc::UnboundedSender<serde_json::Value>,
     cancel: watch::Receiver<bool>,
@@ -36,12 +37,12 @@ pub async fn run(
         .transpose()?;
     let id = requested.unwrap_or_else(Uuid::new_v4);
     let mut store = Store::open(data_dir)?;
-    if requested.is_some() && !store.exists(id)? {
+    if requested.is_some() && !store.exists(client_id, id)? {
         return Err(Failure::unknown_session());
     }
     let _lock = store.lock_session(id, cancel.clone()).await?;
     let turn_id = Uuid::new_v4();
-    let turn = store.begin(id, requested.is_none(), &request, turn_id)?;
+    let turn = store.begin(client_id, id, requested.is_none(), &request, turn_id)?;
     let provider = request.provider_id.id();
     let result = async {
         let client = AgentClient::new("agkit");
@@ -209,7 +210,7 @@ async fn execute(
             ready,
             requests: inbox,
         });
-        let process = if mode.interactive {
+        let mut process = if mode.interactive {
             adapter.interactive_managed_turn(req, tx, check_cancel, steering, input_sender)
         } else if let Some(steering) = steering {
             adapter.steerable_managed_turn(req, tx, check_cancel, steering)
@@ -218,7 +219,6 @@ async fn execute(
         } else {
             adapter.execute_managed_turn(req, tx, check_cancel)
         };
-        tokio::pin!(process);
         let bridge = async {
             if mode.steerable {
                 steering::bridge(store, turn, requests).await?;
@@ -265,6 +265,7 @@ async fn execute(
                 }
             }
         };
+        drop(process);
         if bridge_pending {
             bridge.await?;
         }
@@ -292,7 +293,8 @@ async fn execute(
     };
     tokio::select! {
         biased;
-        _ = cancel.wait_for(|stopped| *stopped), if !mode.steerable =>
+        // Live transports must be allowed to interrupt their native turn before shutdown.
+        _ = cancel.wait_for(|stopped| *stopped), if !(mode.stream || mode.interactive || mode.steerable) =>
             Err(Failure::new("cancelled", "The turn was cancelled")),
         result = tokio::time::timeout(TURN_TIMEOUT, run) =>
             result.map_err(|_| Failure::new("timeout", "The provider turn timed out"))?,
