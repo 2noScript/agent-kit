@@ -102,7 +102,7 @@ import os
 import agent_kit as kit
 
 async def main():
-    client = kit.ManagedClient(os.environ["AGKIT_SDK_SMOKE_DATA"])
+    client = kit.AgkitClient(os.environ["AGKIT_SDK_SMOKE_DATA"])
     turn = client.start_chat(kit.ChatRequest(
         session_id=None, provider_id=kit.ChatProvider.CODEX, model="fixture",
         effort="default", prompt="Ask a question", stream=True,
@@ -129,7 +129,7 @@ async def main():
         assert event.is_answer_delta(), event
     assert await turn.next_event() is None
 
-    default_client = kit.ManagedClient()
+    default_client = kit.AgkitClient()
 
     async def request(method, **fields):
         return await default_client.request({"method": method, **fields})
@@ -160,14 +160,14 @@ print("Python wheel: typed chat and JSON API verified")
 
 const NODE_SMOKE: &str = r#"
 import assert from "node:assert/strict";
-import { ChatProvider, ManagedClient } from "@2noscript/agent-kit";
+import { ChatProvider, AgkitClient } from "@2noscript/agent-kit";
 
 const deadline = setTimeout(() => {
   console.error("Node SDK smoke test timed out");
   process.exit(1);
 }, 20_000);
 try {
-  const client = new ManagedClient(process.env.AGKIT_SDK_SMOKE_DATA);
+  const client = new AgkitClient(process.env.AGKIT_SDK_SMOKE_DATA);
   const turn = client.startChat({
     sessionId: undefined, providerId: ChatProvider.Codex, model: "fixture",
     effort: "default", prompt: "Ask a question", stream: true,
@@ -190,7 +190,7 @@ try {
     assert.equal(event?.tag, "AnswerDelta");
   }
   assert.equal(await turn.nextEvent(), undefined);
-  const defaultClient = new ManagedClient();
+  const defaultClient = new AgkitClient();
   const request = (method, fields = {}) => defaultClient.request({ method, ...fields });
   assert.deepEqual((await request("sessions.list")).sessions, []);
   assert.ok((await request("providers.list")).providers.some(p => p.providerId === "codex"));
@@ -222,8 +222,8 @@ try {
 "#;
 
 const TYPESCRIPT_SMOKE: &str = r#"
-import { ManagedClient, ChatProvider, type ChatRequest } from "@2noscript/agent-kit";
-const client = new ManagedClient();
+import { AgkitClient, ChatProvider, type ChatRequest } from "@2noscript/agent-kit";
+const client = new AgkitClient();
 const response: Record<string, unknown> = await client.request({ method: "providers.list" });
 const jsonEvent: Record<string, unknown> | undefined = await client.chat({}).readEvent();
 const request: ChatRequest = {

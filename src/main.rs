@@ -9,7 +9,7 @@ use std::{io, process::ExitCode};
 
 use agent_kit::{
     api::{self, discovery},
-    managed::{self, ManagedClient},
+    managed::{self, AgkitClient},
 };
 use clap::Parser;
 
@@ -43,7 +43,7 @@ async fn main() -> ExitCode {
                 if request.stream || request.steerable || request.interactive {
                     output.enable_text_stream();
                 }
-                let client = ManagedClient::from_path(directory.clone())?;
+                let client = AgkitClient::from_path(directory.clone())?;
                 let turn = client.start_chat(request)?;
                 let stop_turn = turn.clone();
                 let signals = tokio::spawn(async move {

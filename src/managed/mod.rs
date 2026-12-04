@@ -34,7 +34,7 @@ pub use types::{
 };
 
 #[cfg_attr(feature = "uniffi-bindings", derive(uniffi::Object))]
-pub struct ManagedClient {
+pub struct AgkitClient {
     data_dir: PathBuf,
 }
 
@@ -46,7 +46,7 @@ pub struct ChatTurn {
 
 #[cfg(feature = "uniffi-bindings")]
 #[uniffi::export]
-impl ManagedClient {
+impl AgkitClient {
     #[uniffi::constructor(name = "new", default(data_dir = None))]
     fn new_for_bindings(data_dir: Option<String>) -> Result<Arc<Self>, ManagedError> {
         Self::open(data_dir)
@@ -54,7 +54,7 @@ impl ManagedClient {
 }
 
 #[cfg_attr(feature = "uniffi-bindings", uniffi::export)]
-impl ManagedClient {
+impl AgkitClient {
     pub fn start_chat(&self, request: ChatRequest) -> Result<Arc<ChatTurn>, ManagedError> {
         let (send, events) = mpsc::unbounded_channel();
         let (cancel, cancellation) = watch::channel(false);
@@ -127,7 +127,7 @@ impl ManagedClient {
     }
 }
 
-impl ManagedClient {
+impl AgkitClient {
     pub fn new(data_dir: String) -> Result<Arc<Self>, ManagedError> {
         Ok(Arc::new(Self::from_path(PathBuf::from(data_dir))?))
     }

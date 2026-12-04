@@ -27,7 +27,7 @@ agent-kit/
 │   ├── bin/
 │   │   └── uniffi-bindgen.rs         # Điểm vào Rust cho trình sinh binding Python
 │   ├── managed/
-│   │   ├── mod.rs                    # ManagedClient và ChatTurn
+│   │   ├── mod.rs                    # AgkitClient và ChatTurn
 │   │   ├── types.rs                  # Kiểu chung cho Rust, Python và TypeScript
 │   │   ├── chat.rs                   # Thực thi, streaming và hủy lượt chat
 │   │   ├── input.rs                  # Câu hỏi và câu trả lời theo requestId
@@ -59,12 +59,12 @@ Giữ `agent-kit` là package gốc để các dependency dùng `path` hoặc Gi
 
 | API Rust | Hành vi |
 | --- | --- |
-| `ManagedClient::open(None)` | Dùng kho dữ liệu mặc định của CLI. Python gọi `ManagedClient()` và TypeScript gọi `new ManagedClient()`. |
-| `ManagedClient::request(object).await` | Gọi thao tác và nhận kết quả dưới dạng object theo hợp đồng JSON của CLI. |
-| `ManagedClient::chat(object)` | Bắt đầu lượt chat từ object và đọc từng sự kiện JSON qua `read_event` hoặc `readEvent`. |
-| `ManagedClient::start_chat(request)` | Bắt đầu lượt và trả về `ChatTurn`. `session_id` có thể dùng lại để tiếp tục phiên. |
+| `AgkitClient::open(None)` | Dùng kho dữ liệu mặc định của CLI. Python gọi `AgkitClient()` và TypeScript gọi `new AgkitClient()`. |
+| `AgkitClient::request(object).await` | Gọi thao tác và nhận kết quả dưới dạng object theo hợp đồng JSON của CLI. |
+| `AgkitClient::chat(object)` | Bắt đầu lượt chat từ object và đọc từng sự kiện JSON qua `read_event` hoặc `readEvent`. |
+| `AgkitClient::start_chat(request)` | Bắt đầu lượt và trả về `ChatTurn`. `session_id` có thể dùng lại để tiếp tục phiên. |
 | `ChatTurn::next_event().await` | Đọc từng sự kiện theo thứ tự. Sau sự kiện cuối `Completed` hoặc `Failed`, lần đọc tiếp theo trả `None`. |
-| `ManagedClient::answer(request_id, answers).await` | Xác thực và nhận câu trả lời cho yêu cầu đang chờ. Kết quả provider tiếp tục xuất hiện trên luồng gốc. |
+| `AgkitClient::answer(request_id, answers).await` | Xác thực và nhận câu trả lời cho yêu cầu đang chờ. Kết quả provider tiếp tục xuất hiện trên luồng gốc. |
 | `ChatTurn::cancel()` | Yêu cầu hủy lượt. Runtime giải phóng yêu cầu hỏi đáp, tiến trình provider và khóa phiên. |
 
 Các loại request, event, kết quả và lỗi SDK được định nghĩa trong `src/managed/types.rs`. Các adapter và SDK dùng cùng `InputQuestion` và `InputOption` từ `src/providers/input.rs`. Feature `uniffi-bindings` bật sinh binding từ các kiểu Rust này. ID dùng chuỗi và câu trả lời dùng ánh xạ ID câu hỏi sang mảng chuỗi. [Kiểu dữ liệu UniFFI](https://mozilla.github.io/uniffi-rs/latest/proc_macro/index.html)
@@ -129,6 +129,6 @@ python -m pip install ./target/sdk/wheels/aarch64-apple-darwin/agent_kit-0.1.0-p
 npm install ./target/sdk/packages/2noscript-agent-kit-0.1.0.tgz
 ```
 
-Python dùng `from agent_kit import ManagedClient`. TypeScript trên Node.js dùng `import { ManagedClient } from "@2noscript/agent-kit"`. Dự án Rust có thể dùng crate hiện tại qua dependency Git hoặc `path`. [Cách khai báo Cargo](rust-library.md#installation)
+Python dùng `from agent_kit import AgkitClient`. TypeScript trên Node.js dùng `import { AgkitClient } from "@2noscript/agent-kit"`. Dự án Rust có thể dùng crate hiện tại qua dependency Git hoặc `path`. [Cách khai báo Cargo](rust-library.md#installation)
 
 Khi có tag hợp lệ, workflow SDK gom wheel, gói npm và crate vào artifact `agent-kit-sdk` của GitHub Actions. Việc phát hành lên registry là bước riêng. [Workflow SDK](../.github/workflows/sdk.yml)

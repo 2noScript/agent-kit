@@ -5,7 +5,7 @@ use std::{
 };
 
 use agent_kit::managed::{
-    ChatEvent, ChatProvider, ChatRequest, ChatTurn, ManagedClient, ManagedError,
+    ChatEvent, ChatProvider, ChatRequest, ChatTurn, AgkitClient, ManagedError,
 };
 
 #[tokio::test]
@@ -26,7 +26,7 @@ async fn embedded_client_answers_and_cancels_native_input_requests() {
     env::set_var("PATH", path);
     env::set_var("AGKIT_TEST_QUESTIONS", "one");
 
-    let client = ManagedClient::from_path(directory.path().join("data")).unwrap();
+    let client = AgkitClient::from_path(directory.path().join("data")).unwrap();
     let request = ChatRequest {
         session_id: None,
         provider_id: ChatProvider::Codex,

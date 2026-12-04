@@ -34,7 +34,7 @@ Khi thêm lệnh, cập nhật cú pháp đầy đủ và rút gọn trong tài 
 
 Agent Kit xử lý lệnh, chọn adapter và quản lý phiên. CLI gọi core từ terminal. SDK gọi cùng core từ code ứng dụng.
 
-Khởi tạo bằng `new ManagedClient()` trong TypeScript, `ManagedClient()` trong Python hoặc `ManagedClient::open(None)` trong Rust để dùng cùng kho dữ liệu mặc định với CLI. Nếu chọn thư mục riêng khi tạo SDK client, dùng cùng đường dẫn với `--data-dir` khi truy cập kho đó từ CLI.
+Khởi tạo bằng `new AgkitClient()` trong TypeScript, `AgkitClient()` trong Python hoặc `AgkitClient::open(None)` trong Rust để dùng cùng kho dữ liệu mặc định với CLI. Nếu chọn thư mục riêng khi tạo SDK client, dùng cùng đường dẫn với `--data-dir` khi truy cập kho đó từ CLI.
 
 ### Kiểu đầu vào
 
@@ -102,9 +102,9 @@ type ChatInput = {
 ### Gọi từ code
 
 ```ts
-import { ManagedClient } from "@2noscript/agent-kit";
+import { AgkitClient } from "@2noscript/agent-kit";
 
-const client = new ManagedClient();
+const client = new AgkitClient();
 const models = await client.request({
   method: "models.list",
   providerId: "codex",

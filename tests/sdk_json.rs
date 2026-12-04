@@ -8,7 +8,7 @@ use std::{
     time::Duration,
 };
 
-use agent_kit::managed::{ChatTurn, ManagedClient};
+use agent_kit::managed::{ChatTurn, AgkitClient};
 use serde_json::{json, Value};
 
 #[tokio::test]
@@ -36,7 +36,7 @@ async fn embedded_json_api_covers_cli_commands_and_streaming() {
         .unwrap(),
     );
 
-    let client = ManagedClient::open(None).unwrap();
+    let client = AgkitClient::open(None).unwrap();
     for (request, cli_args) in [
         (
             json!({"method":"providers.list"}),
@@ -219,7 +219,7 @@ fn cli(args: &[&str]) -> Value {
     serde_json::from_slice(&result.stdout).unwrap()
 }
 
-async fn invoke(client: &ManagedClient, request: Value) -> Value {
+async fn invoke(client: &AgkitClient, request: Value) -> Value {
     tokio::time::timeout(Duration::from_secs(8), client.request(request))
         .await
         .expect("SDK request timed out")
